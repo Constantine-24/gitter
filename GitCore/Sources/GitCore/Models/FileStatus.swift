@@ -43,13 +43,27 @@ public struct FileStatus: Sendable, Hashable, Identifiable {
     /// A submodule (gitlink): porcelain v2's `sub` field begins with `S`. Stash ignores one
     /// (M 14), so stash and discard refuse it.
     public let isSubmodule: Bool
+    private var stagedSubmodule: Bool
+    private var unstagedSubmodule: Bool
+
+    /// Whether either endpoint of this individual diff is a gitlink.
+    public func involvesSubmodule(staged: Bool) -> Bool {
+        staged ? stagedSubmodule : unstagedSubmodule
+    }
+
+    func withModes(head: Substring, index: Substring, worktree: Substring) -> FileStatus {
+        var file = self
+        file.stagedSubmodule = head == "160000" || index == "160000"
+        file.unstagedSubmodule = index == "160000" || worktree == "160000"
+        return file
+    }
     /// An entry added with `git add -N`: in the index with no content yet. A record would turn
     /// it into a staged empty file (M A.0), so stash and discard refuse it.
     public let isIntentToAdd: Bool
     /// An untracked directory (`? dir/`) that holds a `.git` of its own — another repository,
     /// whose files git will not look inside (M 4, 16). Set by the backend, which stats the
     /// directory: porcelain v2 does not say.
-    public let isNestedRepository: Bool
+    public private(set) var isNestedRepository: Bool
     /// The `u` record's kind and stages; nil for every path that is not unmerged. `staged` and
     /// `unstaged` stay `.unmerged` for such a path, so every existing check keeps working.
     public let conflict: ConflictedFile?
@@ -59,10 +73,9 @@ public struct FileStatus: Sendable, Hashable, Identifiable {
 
     /// The same entry with `isNestedRepository` set.
     func with(isNestedRepository: Bool) -> FileStatus {
-        FileStatus(
-            path: path, originalPath: originalPath, staged: staged, unstaged: unstaged,
-            isSubmodule: isSubmodule, isIntentToAdd: isIntentToAdd,
-            isNestedRepository: isNestedRepository, conflict: conflict)
+        var file = self
+        file.isNestedRepository = isNestedRepository
+        return file
     }
 
     public init(
@@ -74,6 +87,8 @@ public struct FileStatus: Sendable, Hashable, Identifiable {
         self.originalPath = originalPath
         self.staged = staged
         self.unstaged = unstaged
+        self.stagedSubmodule = isSubmodule
+        self.unstagedSubmodule = isSubmodule
         self.isSubmodule = isSubmodule
         self.isIntentToAdd = isIntentToAdd
         self.isNestedRepository = isNestedRepository

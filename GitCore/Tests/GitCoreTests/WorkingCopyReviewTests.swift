@@ -111,8 +111,6 @@ import Testing
     @Test func untrackedDiffHonorsGitBinaryAttributes() async throws {
         let repo = try await TestRepo.makeEmpty()
         defer { repo.cleanUp() }
-        let log = RecordingLog()
-        let backend = CLIGitBackend(commandLog: log)
         try repo.write(".gitattributes", "*.asset diff\n")
         try repo.write("nested/.gitattributes", "*.asset -diff\n")
         try repo.write("nested/image.asset", "ascii bytes marked binary\n")
@@ -122,10 +120,6 @@ import Testing
         #expect(diff.map(\.displayPath) == ["nested/image.asset"])
         #expect(diff.first?.isBinary == true)
         #expect(diff.first?.hunks.isEmpty == true)
-        // Git before 2.51 accepts only two operands in --no-index mode.
-        let command = try #require(log.all.last { $0.arguments.contains("--no-index") })
-        let separator = try #require(command.arguments.firstIndex(of: "--"))
-        #expect(command.arguments.dropFirst(separator + 1).count == 2)
     }
 
     @Test func reviewUsesTheSameCleanFilterAsGitStatusAndGitDiff() async throws {
@@ -215,6 +209,199 @@ import Testing
         try await removeBlobAndWorktreeCopy(alias, in: repo)
         let patch = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: true)
         #expect(patch.first?.hunks.first?.lines.map(\.text) == ["selected content"])
+    }
+
+    @Test func untrackedFiltersRunFromTheRepositoryWithTheSelectedPath() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write(".gitattributes", "folder/new filter=fixture\n")
+        try repo.writeExecutable("scripts/clean", "#!/bin/sh\nprintf '%s: ' \"$1\"\ntr a-z A-Z\n")
+        try await repo.git(["config", "filter.fixture.clean", "./scripts/clean %f"])
+        try await repo.git(["config", "filter.fixture.required", "true"])
+        try await repo.commitAll("base")
+        try repo.write("folder/new", "original\n")
+        let indexURL = repo.root.appendingPathComponent(".git/index")
+        let index = try Data(contentsOf: indexURL)
+        let objects = try await repo.git(["count-objects", "-v"])
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let record = try #require(files.first { $0.path == "folder/new" })
+        let diff = try await backend.workingCopyReviewDiff(at: repo.root, file: record, staged: false)
+        #expect(diff.first?.hunks.first?.lines.map(\.text) == ["folder/new: ORIGINAL"])
+        #expect(try Data(contentsOf: indexURL) == index)
+        #expect(try await repo.git(["count-objects", "-v"]) == objects)
+        #expect(try Data(contentsOf: repo.root.appendingPathComponent("folder/new")) == Data("original\n".utf8))
+    }
+
+    @Test func relativeAttributesFileAppliesToTheUntrackedLeaf() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write("local-attrs", "*.dat -diff\n")
+        try await repo.git(["config", "core.attributesFile", "local-attrs"])
+        try repo.write("new.dat", "ascii bytes\n")
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "new.dat" })
+        let diff = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        #expect(diff.first?.isBinary == true)
+    }
+
+    @Test func directoryNamedAttributesDoesNotBlockAnUntrackedSibling() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write(".gitattributes/inside", "content\n")
+        try repo.write("ordinary", "new\n")
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "ordinary" })
+        let diff = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        #expect(diff.first?.hunks.first?.lines.map(\.text) == ["new"])
+    }
+
+    @Test func caseVariantOfAttributesIsAReviewableLeaf() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write(".GITATTRIBUTES", "*.txt text\n")
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == ".GITATTRIBUTES" })
+        let diff = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        #expect(diff.map(\.displayPath) == [".GITATTRIBUTES"])
+        #expect(diff.first?.hunks.first?.lines.map(\.text) == ["*.txt text"])
+    }
+
+    @Test func safeCRLFWarningDoesNotHideAValidPreview() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write("text", "base\n")
+        try await repo.commitAll("base")
+        try await repo.git(["config", "core.autocrlf", "true"])
+        try await repo.git(["config", "core.safecrlf", "warn"])
+        try repo.write("text", "edited\n")
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "text" })
+        let diff = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        #expect(diff.first?.hunks.first?.lines.map(\.text) == ["base", "edited"])
+    }
+
+    @Test func stagedGitlinkReplacementKeepsItsRegularUnstagedEdit() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write("base", "base\n")
+        try await repo.commitAll("base")
+        let tip = try await repo.headSha()
+        try await repo.git(["update-index", "--add", "--cacheinfo", "160000," + tip + ",module"])
+        try await repo.git(["commit", "-qm", "gitlink"])
+        try repo.write("module", "replacement\n")
+        try await repo.git(["add", "--", "module"])
+        try repo.write("module", "edited again\n")
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "module" })
+        #expect(file.isSubmodule && file.staged == .typeChanged && file.unstaged == .modified)
+        #expect(file.involvesSubmodule(staged: true))
+        #expect(!file.involvesSubmodule(staged: false))
+        let staged = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: true)
+        let unstaged = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        #expect(staged.isEmpty)
+        #expect(unstaged.first?.hunks.first?.lines.map(\.text) == ["replacement", "edited again"])
+    }
+
+    @Test func refusesAReviewPatchWithTooManyLinesBeforeParsing() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write("lines", String(repeating: "a\n", count: 50_001))
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "lines" })
+        await #expect(throws: WorkingCopyReviewError.patchTooLarge) {
+            _ = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        }
+    }
+
+    @Test func refusesAStagedReviewPatchOverTheRunnerByteLimit() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write("long-line", String(repeating: "a", count: 8 * 1024 * 1024) + "\n")
+        try await repo.git(["add", "--", "long-line"])
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "long-line" })
+        await #expect(throws: WorkingCopyReviewError.patchTooLarge) {
+            _ = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: true)
+        }
+    }
+
+    @Test func unreadableTrackedLeafStillReportsGitsFailure() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write("inner/file", "base\n")
+        try await repo.commitAll("base")
+        try repo.write("inner/file", "edited\n")
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "inner/file" })
+        let directory = repo.root.appendingPathComponent("inner").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: directory)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory) }
+        await #expect {
+            _ = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        } throws: { error in
+            guard case GitError.commandFailed(_, let stderr) = error else { return false }
+            return stderr.contains("Permission denied")
+        }
+    }
+
+    @Test func aStaleUntrackedLeafCannotBecomeAGitlinkOrFIFOInThePrivateIndex() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        for path in ["nested", "pipe"] { try repo.write(path, "before\n") }
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let nested = try #require(files.first { $0.path == "nested" })
+        let pipe = try #require(files.first { $0.path == "pipe" })
+        for file in [nested, pipe] { try FileManager.default.removeItem(at: repo.root.appendingPathComponent(file.path)) }
+        try repo.write("nested/inner", "private\n")
+        let child = TestRepo(root: repo.root.appendingPathComponent("nested"))
+        try await child.git(["init", "-q"])
+        try await child.git(["config", "user.name", "Tester"])
+        try await child.git(["config", "user.email", "t@t"])
+        try await child.commitAll("base")
+        let pipePath = repo.root.appendingPathComponent("pipe").path
+        try #require(mkfifo(pipePath, 0o600) == 0)
+        for file in [nested, pipe] {
+            await #expect(throws: (any Error).self) {
+                _ = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func untrackedPreviewUsesIndexedAttributesWhenTheWorktreeCopyIsGone(splitIndex: Bool) async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        if splitIndex { try await repo.git(["config", "core.splitIndex", "true"]) }
+        try repo.write("folder/.gitattributes", "*.asset -diff\n")
+        try await repo.commitAll("attribute rules")
+        try FileManager.default.removeItem(at: repo.root.appendingPathComponent("folder/.gitattributes"))
+        try repo.write("folder/new.asset", "text marked binary\n")
+        let attributes = try await repo.git(["check-attr", "-z", "diff", "--", "folder/new.asset"])
+        #expect(attributes == Data("folder/new.asset\0diff\0unset\0".utf8))
+        let indexURL = repo.root.appendingPathComponent(".git/index")
+        let before = try Data(contentsOf: indexURL)
+        let objects = try await repo.git(["count-objects", "-v"])
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "folder/new.asset" })
+        let diff = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        #expect(diff.map(\.displayPath) == ["folder/new.asset"])
+        #expect(diff.first?.isBinary == true)
+        #expect(try Data(contentsOf: indexURL) == before)
+        #expect(try await repo.git(["count-objects", "-v"]) == objects)
+    }
+
+    @Test func aStaleUntrackedSelectionRefusesAPathAddedToTheLiveIndex() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
+        try repo.write("new", "before staging\n")
+        let files = try await backend.workingCopyReviewFiles(at: repo.root)
+        let file = try #require(files.first { $0.path == "new" && $0.isUntracked })
+        try await repo.git(["add", "--", "new"])
+        try repo.write("new", "after staging\n")
+        await #expect(throws: (any Error).self) {
+            _ = try await backend.workingCopyReviewDiff(at: repo.root, file: file, staged: false)
+        }
+        #expect(try await repo.indexContent(of: "new") == Data("before staging\n".utf8))
     }
 
     private func removeBlobAndWorktreeCopy(_ path: String, in repo: TestRepo) async throws {

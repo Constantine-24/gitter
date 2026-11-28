@@ -9,6 +9,7 @@ enum WorkingCopyReviewWording {
     static let choose = "Select a Changed File"
     static let loading = "Reading changes…"
     static let binary = "Binary file"
+    static let patchTooLarge = "This change is too large to preview."
     static let noText = "No text changes"
 
     static func summary(_ file: FileStatus, staged: Bool) -> String {
@@ -37,10 +38,10 @@ enum WorkingCopyReviewWording {
         }
     }
 
-    static func special(_ file: FileStatus) -> String? {
+    static func special(_ file: FileStatus, staged: Bool) -> String? {
         if file.conflict != nil || file.staged == .unmerged || file.unstaged == .unmerged { return "Unresolved conflict" }
         if file.isNestedRepository { return "Nested Git repository" }
-        if file.isSubmodule { return "Submodule" }
+        if file.involvesSubmodule(staged: staged) { return "Submodule" }
         return nil
     }
 }

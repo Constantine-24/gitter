@@ -163,9 +163,9 @@ on a branch, use **Compare Branches…**.
 
 ### Copy and paste diffs
 
-Open a diff and use **Copy Diff** in the file header or **Copy Hunk** in a hunk
-header. Gitter copies plain Git patch text. You can share it or paste it into a
-different Gitter window.
+In a Working Copy, commit, stash, or branch comparison diff, use **Copy Diff**
+in the file header or **Copy Hunk** in a hunk header. Gitter copies plain Git patch
+text. You can share it or paste it into a different Gitter window.
 
 For one patch across every changed file, choose **Repository → Copy All Changes**.
 In Working Copy this includes the net staged and unstaged changes from `HEAD`
@@ -204,7 +204,9 @@ selection stay as they are.
   by the `#!` line.
 - **A moment later.** The diff or the conflict appears first, plain, and the colours follow a moment
   after. In Resolve Conflicts the Result takes its colours again 150 ms after you stop typing.
-- **When a file stays plain.** A file over 1,000,000 bytes or 20,000 lines, a language not on the
+- **Review Changes.** Gitter colours the text in each hunk using the context in the patch. A patch
+  that exceeds the review’s colouring limits stays plain.
+- **When a file stays plain.** In other diff views, a file over 1,000,000 bytes or 20,000 lines, a language not on the
   list, and any line that is not the line the colours were read from, which happens with Git LFS
   pointers and clean filters. A single line over 2,000 characters, such as a minified bundle's,
   stays plain too, while the rest of its file is coloured. Plain is always the answer when Gitter

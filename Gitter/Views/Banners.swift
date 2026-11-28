@@ -25,7 +25,7 @@ struct Banner: View {
             messageView
             Spacer(minLength: 8)
             ForEach(store.workingCopyReview == nil ? actions : []) { action in
-                let perform = {
+                let perform: @MainActor @Sendable () -> Void = {
                     guard store.workingCopyReview == nil else { return }
                     action.perform()
                 }

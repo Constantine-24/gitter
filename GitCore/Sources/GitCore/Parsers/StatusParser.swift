@@ -83,7 +83,7 @@ public enum StatusParser {
             path: path, originalPath: nil,
             staged: ChangeKind.from(porcelain: x), unstaged: ChangeKind.from(porcelain: y),
             isSubmodule: isSubmodule(fields[2]), isIntentToAdd: isIntentToAdd(y)
-        )
+        ).withModes(head: fields[3], index: fields[4], worktree: fields[5])
     }
 
     /// `2 XY sub mH mI mW hH hI Xscore path`, followed separately by the original path.
@@ -97,7 +97,7 @@ public enum StatusParser {
             path: path, originalPath: originalPath,
             staged: ChangeKind.from(porcelain: x), unstaged: ChangeKind.from(porcelain: y),
             isSubmodule: isSubmodule(fields[2]), isIntentToAdd: isIntentToAdd(y)
-        )
+        ).withModes(head: fields[3], index: fields[4], worktree: fields[5])
     }
 
     /// The `sub` field: `N...` for an ordinary path, `S<c><m><u>` for a submodule.

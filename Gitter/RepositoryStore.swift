@@ -182,7 +182,13 @@ final class RepositoryStore {
     /// refuses every quit over it (M1.4).
     var activeSheet: BranchSheet? {
         didSet {
-            if isClosed, activeSheet != nil { activeSheet = nil }
+            guard activeSheet != nil else { return }
+            if isClosed {
+                activeSheet = nil
+            } else if workingCopyReview != nil {
+                // A question requested in the browser can finish preparing after review opens.
+                endWorkingCopyReview()
+            }
         }
     }
 

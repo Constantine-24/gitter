@@ -287,14 +287,14 @@ public struct CLIGitBackend: GitBackend {
     /// are private to this file (see `runStreaming`).
     func runWithEnvironment(
         _ arguments: [String], cwd: URL, extra: [String: String],
-        allowedExitCodes: Set<Int32> = []
+        allowedExitCodes: Set<Int32> = [], stdoutLimit: Int? = nil
     ) async throws -> ProcessRunner.StreamedResult {
         try await logged(arguments, cwd: cwd, outcome: { .exitCode($0.exitCode) }, stderr: { $0.stderr }) {
             try Self.checkArgumentCount(arguments)
             let environment = ProcessInfo.processInfo.environment.merging(extra) { _, added in added }
             let result = try await runner.runStreaming(
-                gitPath, arguments, cwd: cwd, allowedExitCodes: allowedExitCodes, onLaunch: nil,
-                inheritedEnvironment: environment, onStderr: { _ in })
+                gitPath, arguments, cwd: cwd, allowedExitCodes: allowedExitCodes, stdoutLimit: stdoutLimit,
+                onLaunch: nil, inheritedEnvironment: environment, onStderr: { _ in })
             try Self.refusingAKilledGit(result)
             return result
         }

@@ -1,12 +1,18 @@
-import Darwin
 import Foundation
 
+public enum WorkingCopyReviewError: Error, Equatable, Sendable {
+    case patchTooLarge
+}
+
 extension CLIGitBackend {
+    private static let reviewPatchByteLimit = 8 * 1024 * 1024
+    private static let reviewPatchLineLimit = 50_000
+
     public func workingCopyReviewFiles(at root: URL) async throws -> [FileStatus] {
         let root = root.resolvingSymlinksInPath()
         let result = try await runWithEnvironment(
             ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none",
-             "--find-renames", "--no-ahead-behind", "--"], cwd: root, extra: Self.reviewEnvironment)
+             "--find-renames", "--no-ahead-behind", "--"], cwd: root, extra: Self.reviewEnvironment())
         let data = try Self.reviewOutput(result)
         guard String(data: data, encoding: .utf8) != nil else { throw CocoaError(.fileReadInapplicableStringEncoding) }
         return Self.markingNestedRepositories(in: StatusParser.parse(data), under: root).files
@@ -14,7 +20,7 @@ extension CLIGitBackend {
 
     public func workingCopyReviewDiff(at root: URL, file: FileStatus, staged: Bool) async throws -> [FileDiff] {
         guard let kind = staged ? file.staged : file.unstaged,
-              kind != .unmerged, !file.isSubmodule, !file.isNestedRepository, !file.path.hasSuffix("/")
+              kind != .unmerged, !file.involvesSubmodule(staged: staged), !file.isNestedRepository, !file.path.hasSuffix("/")
         else { return [] }
         let root = root.resolvingSymlinksInPath()
         var paths = [file.path]
@@ -31,16 +37,41 @@ extension CLIGitBackend {
                       "--src-prefix=a/", "--dst-prefix=b/", "--full-index", "--no-relative", "-U3",
                       "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= "]
         if kind == .untracked {
-            return try await untrackedReviewDiff(path: file.path, at: root, format: format, environment: Self.reviewEnvironment)
+            // A trailing-slash exclusion on a symlink makes git add report "beyond a
+            // symbolic link". The exact glob also excludes descendants of a stale directory.
+            let pathspecs = Self.exactReviewGlob(file.path)
+            // Git falls back to indexed attributes when a worktree .gitattributes is
+            // missing. Copy the live index, then register the leaf only if still untracked.
+            return try await withClipboardExportIndex(at: root) { temporaryIndex, environment in
+                try await copyWorkingIndex(at: root, to: temporaryIndex)
+                let index = Self.reviewEnvironment(over: environment)
+                let listLeaf = ["ls-files", "--stage", "-z", "--"] + pathspecs
+                let before = try await runWithEnvironment(listLeaf, cwd: root, extra: index)
+                guard try Self.reviewOutput(before).isEmpty else { throw CocoaError(.fileReadUnknown) }
+                let add = try await registerIntentToAdd(pathspecs: pathspecs, at: root,
+                                                        temporaryIndex: temporaryIndex, environment: index)
+                _ = try Self.reviewOutput(add)
+                let list = try await runWithEnvironment(listLeaf, cwd: root, extra: index)
+                let entries = Self.indexRecords(try Self.reviewOutput(list))
+                guard entries.count == 1, let entry = entries.first, entry.stage == "0",
+                      entry.path.utf8.elementsEqual(file.path.utf8), ["100644", "100755", "120000"].contains(entry.mode)
+                else { throw CocoaError(.fileReadUnknown) }
+
+                let result = try await runWithEnvironment(format + ["--ita-invisible-in-index", "--"] + pathspecs,
+                                                          cwd: root, extra: index, stdoutLimit: Self.reviewPatchByteLimit)
+                let files = try Self.reviewPatch(result)
+                guard files.count == 1, let section = files.first, section.kind == .added,
+                      section.displayPath.utf8.elementsEqual(file.path.utf8)
+                else { throw CocoaError(.fileReadUnknown) }
+                return files
+            }
         }
 
-        var environment = Self.reviewEnvironment
-        environment["GIT_LITERAL_PATHSPECS"] = "0"
         let pathspecs = paths.flatMap { Self.reviewLeafPathspecs($0, among: paths) }
         let options = staged ? ["--cached"] : []
         let result = try await runWithEnvironment(format + options + ["--find-renames", "-l0", "--"] + pathspecs,
-                                                  cwd: root, extra: environment)
-        return DiffParser.parse(try Self.reviewOutput(result)).filter { $0.displayPath.utf8.elementsEqual(file.path.utf8) }
+                                                  cwd: root, extra: Self.reviewEnvironment(), stdoutLimit: Self.reviewPatchByteLimit)
+        return try Self.reviewPatch(result).filter { $0.displayPath.utf8.elementsEqual(file.path.utf8) }
     }
 
     private static func reviewLeafPathspecs(_ path: String, among endpoints: [String]) -> [String] {
@@ -51,9 +82,12 @@ extension CLIGitBackend {
             return [":(top,literal)" + path, ":(top,exclude,literal)" + directory]
         }
 
-        // For the ancestor in a → a/b, wildmatch the precise name by escaping the final
-        // scalar and any glob metacharacters. Git also compares the raw pattern literally:
-        // exclude that distinct spelling (e.g. a sibling named backslash-a).
+        return exactReviewGlob(path)
+    }
+
+    /// Escape the final scalar to require a wildcard match even for plain names. Git
+    /// also compares the raw pattern literally, so exclude that distinct spelling.
+    private static func exactReviewGlob(_ path: String) -> [String] {
         var spec = ""
         let scalars = path.unicodeScalars
         for index in scalars.indices {
@@ -66,12 +100,13 @@ extension CLIGitBackend {
         return [":(top,glob)" + spec, ":(top,exclude,literal)" + spec]
     }
 
-    private static var reviewEnvironment: [String: String] {
-        var environment = Self.withConfig("core.fsmonitor", "false", over: ProcessInfo.processInfo.environment)
+    private static func reviewEnvironment(over inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var environment = Self.withConfig("core.fsmonitor", "false", over: inherited)
+        environment = Self.withConfig("core.safecrlf", "false", over: environment)
         environment = Self.withConfig("diff.suppressBlankEmpty", "false", over: environment)
         environment = Self.withConfig("core.quotePath", "true", over: environment)
         environment["GIT_NO_LAZY_FETCH"] = "1"
-        environment["GIT_LITERAL_PATHSPECS"] = "1"
+        environment["GIT_LITERAL_PATHSPECS"] = "0"
         for key in ["GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"] {
             environment[key] = "0"
         }
@@ -86,95 +121,14 @@ extension CLIGitBackend {
         return result.stdout
     }
 
-    private func untrackedReviewDiff(path: String, at root: URL, format: [String],
-                                     environment: [String: String]) async throws -> [FileDiff] {
-        // A live directory opposite /dev/null makes --no-index open its child named "null".
-        // Give Git a private regular file or symlink instead, even if the selection changes type.
-        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-        guard root.path != "/", root.path != temporary.path,
-              !temporary.path.utf8.starts(with: (root.path + "/").utf8) else { throw CocoaError(.fileReadUnknown) }
-        let directory = temporary.appendingPathComponent("gitter-review-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                               attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: directory) }
-        // Keep the same repository config, attribute precedence and path spelling. Only
-        // the chosen leaf and its ancestor .gitattributes files are needed in this worktree.
-        let parts = path.utf8.split(separator: 47).map { String(decoding: $0, as: UTF8.self) }
-        let baseline = directory.appendingPathComponent("baseline", isDirectory: true)
-        let worktree = directory.appendingPathComponent("worktree", isDirectory: true)
-        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: false)
-        var folder = worktree
-        var prefix = ""
-        for part in parts {
-            let attributes = prefix + ".gitattributes"
-            if !attributes.utf8.elementsEqual(path.utf8) {
-                do {
-                    try Self.copyUntrackedReviewLeaf(attributes, at: root, to: folder.appendingPathComponent(".gitattributes"))
-                } catch let error as POSIXError where error.code == .ENOENT { }
-            }
-            prefix += part
-            if prefix.utf8.elementsEqual(path.utf8) { break }
-            prefix += "/"
-            folder.appendPathComponent(part, isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    private static func reviewPatch(_ result: ProcessRunner.StreamedResult) throws -> [FileDiff] {
+        let data = try reviewOutput(result)
+        guard !result.stdoutWasTruncated else { throw WorkingCopyReviewError.patchTooLarge }
+        var lines = 0
+        for byte in data where byte == 10 {
+            lines += 1
+            if lines > reviewPatchLineLimit { throw WorkingCopyReviewError.patchTooLarge }
         }
-        // Copy this private attributes-only tree before adding the selected leaf. The
-        // two-operand diff works on Git versions without --no-index pathspec support.
-        try FileManager.default.copyItem(at: worktree, to: baseline)
-        try Self.copyUntrackedReviewLeaf(path, at: root, to: worktree.appendingPathComponent(path))
-        var local = environment
-        let admin = try await runWithEnvironment(["rev-parse", "--absolute-git-dir"], cwd: root, extra: environment)
-        let bytes = try Self.reviewOutput(admin)
-        guard bytes.last == 10, let gitDir = String(validating: bytes.dropLast(), as: UTF8.self)
-        else { throw CocoaError(.fileReadInvalidFileName) }
-        local["GIT_DIR"] = gitDir
-        local["GIT_WORK_TREE"] = worktree.path
-        // With two directory operands Git lstats the selected entry during its walk. A
-        // symlink to a directory is shown as a link, even if its target contains "null".
-        let result = try await runWithEnvironment(format + ["--no-index", "--", "../baseline", "."],
-                                                  cwd: worktree, extra: local, allowedExitCodes: [1])
-        let files = DiffParser.parse(try Self.reviewOutput(result))
-        guard files.count == 1, let file = files.first, file.kind == .added else { throw CocoaError(.fileReadUnknown) }
-        return [FileDiff(oldPath: nil, newPath: path, kind: .added, isBinary: file.isBinary, hunks: file.hunks,
-                         oldBlob: file.oldBlob, newBlob: file.newBlob, isValidUTF8: file.isValidUTF8)]
-    }
-
-    private static func copyUntrackedReviewLeaf(_ path: String, at root: URL, to destination: URL) throws {
-        let components = path.utf8.split(separator: 47)
-        guard let name = components.last else { throw CocoaError(.fileReadInvalidFileName) }
-        let leaf = String(decoding: name, as: UTF8.self)
-        let repository = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard repository >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        defer { close(repository) }
-        let parent = components.dropLast().map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
-        let directory = openat(repository, parent.isEmpty ? "." : parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
-        guard directory >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        defer { close(directory) }
-
-        var info = stat()
-        guard fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
-            throw POSIXError(.init(rawValue: errno) ?? .EIO)
-        }
-        switch info.st_mode & S_IFMT {
-        case S_IFLNK:
-            var target = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
-            let length = readlinkat(directory, leaf, &target, target.count - 1)
-            guard length >= 0, length < target.count - 1, symlink(target, destination.path) == 0 else {
-                throw POSIXError(.init(rawValue: errno) ?? .EIO)
-            }
-        case S_IFREG:
-            let source = openat(directory, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard source >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-            defer { close(source) }
-            guard fstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
-            let copy = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600 | (info.st_mode & 0o100))
-            guard copy >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-            defer { close(copy) }
-            guard fcopyfile(source, copy, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else {
-                throw POSIXError(.init(rawValue: errno) ?? .EIO)
-            }
-        default:
-            throw POSIXError(.ENOTSUP)
-        }
+        return DiffParser.parse(data)
     }
 }

@@ -74,6 +74,93 @@ import Testing
         #expect(review.unstaged == .absent)
     }
 
+    @Test(.timeLimit(.minutes(10))) func aClickDuringRefreshSelectsTheFileInTheNewList() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.write("a", "first\n")
+        try repo.write("b", "second\n")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+        store.beginWorkingCopyReview()
+        let review = try #require(store.workingCopyReview)
+        await waitUntilIdle(store)
+        #expect(review.selectedID == Data("a".utf8))
+
+        let list = backend.hold(.workingCopyReviewFiles)
+        await store.refresh()
+        await waitUntil("review's refresh is parked") { list.waiting }
+        #expect(review.isLoadingFiles)
+        store.selectWorkingCopyReviewFile(Data("b".utf8))
+        list.release()
+        await waitUntilIdle(store)
+        #expect(!review.isLoadingFiles)
+        #expect(review.selectedID == Data("b".utf8))
+        guard case .loaded(let patches) = review.unstaged else {
+            Issue.record("The second file should have its own diff after refresh")
+            return
+        }
+        #expect(patches.first?.displayPath == "b")
+    }
+
+    @Test(.timeLimit(.minutes(10)), arguments: [false, true])
+    func aPreparedTagDeletionReturnsToTheBrowserBeforeItsSheet(enterReview: Bool) async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("tracked", "base\n", "base")
+        try repo.git("tag", "keep")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+        store.draft.subject = "Keep this draft"
+        let tag = try #require(store.tag(named: "keep"))
+        let plan = backend.hold(.remotesFetchingNoTags)
+        store.requestDeleteTag(tag)
+        await waitUntil("Delete Tag is reading the local configuration") { plan.waiting }
+        #expect(store.activeSheet == nil)
+        if enterReview {
+            store.beginWorkingCopyReview()
+            #expect(store.workingCopyReview != nil)
+        }
+        plan.release()
+        await waitUntil("the prepared tag question") { store.activeSheet != nil }
+        #expect(store.workingCopyReview == nil)
+        #expect(store.activeSheet == .deleteTag(tag, comesBackFrom: [], noTagsFrom: []))
+        #expect(store.draft.subject == "Keep this draft")
+        #expect(!backend.calls.contains(.deleteTag))
+        #expect(try repo.git("tag", "--list", "keep") == "keep\n")
+    }
+
+    @Test(.timeLimit(.minutes(10))) func replacingAGitlinkLeavesTheRegularUnstagedChangeReadable() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("file", "base\n", "base")
+        let commit = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        try repo.git("update-index", "--add", "--cacheinfo", "160000", commit, "link")
+        try repo.git("commit", "-m", "gitlink")
+        try repo.write("link", "index text\n")
+        try repo.git("add", "--", "link")
+        try repo.write("link", "worktree text\n")
+        let (store, cleanup) = await openedTestStore(repo)
+        defer { cleanup() }
+        store.beginWorkingCopyReview()
+        let review = try #require(store.workingCopyReview)
+        await waitUntilIdle(store)
+        let file = try #require(review.tree.file(id: Data("link".utf8)))
+        let staged = try #require(file.staged)
+        let unstaged = try #require(file.unstaged)
+        #expect(WorkingCopyReviewWording.special(staged, staged: true) == "Submodule")
+        #expect(WorkingCopyReviewWording.special(unstaged, staged: false) == nil)
+        #expect(review.staged == .absent)
+        guard case .loaded(let patches) = review.unstaged else {
+            Issue.record("The regular file's unstaged diff should load")
+            return
+        }
+        #expect(patches.first?.hunks.first?.lines.last?.text == "worktree text")
+    }
+
     @Test(.timeLimit(.minutes(10))) func failedReadsStayInReviewAndRetryReadsBothLayers() async throws {
         let repo = try ScratchRepo()
         defer { repo.remove() }
@@ -90,12 +177,13 @@ import Testing
         await waitUntilIdle(store)
         #expect(review.filesError != nil)
         #expect(store.lastError == nil)
-        backend.fail(.workingCopyReviewDiff, with: CocoaError(.fileReadUnknown))
+        backend.fail(.workingCopyReviewDiff, with: WorkingCopyReviewError.patchTooLarge)
         store.retryWorkingCopyReview()
         await waitUntilIdle(store)
         #expect(review.filesError == nil)
         switch (review.staged, review.unstaged) {
-        case (.failed, .loaded), (.loaded, .failed): break
+        case (.failed(let message), .loaded), (.loaded, .failed(let message)):
+            #expect(message == "This change is too large to preview.")
         default: Issue.record("A failure in one layer must leave the other readable")
         }
         #expect(store.lastError == nil)

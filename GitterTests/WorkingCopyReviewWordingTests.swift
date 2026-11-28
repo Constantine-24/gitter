@@ -18,8 +18,8 @@ struct WorkingCopyReviewWordingTests {
         let nested = FileStatus(path: "nested/", originalPath: nil, staged: nil, unstaged: .untracked, isNestedRepository: true)
         let sub = FileStatus(path: "vendor", originalPath: nil, staged: .modified, unstaged: nil, isSubmodule: true)
         let conflict = FileStatus(path: "file", originalPath: nil, staged: .unmerged, unstaged: .unmerged)
-        #expect(WorkingCopyReviewWording.special(nested) == "Nested Git repository")
-        #expect(WorkingCopyReviewWording.special(sub) == "Submodule")
-        #expect(WorkingCopyReviewWording.special(conflict) == "Unresolved conflict")
+        #expect(WorkingCopyReviewWording.special(nested, staged: false) == "Nested Git repository")
+        #expect(WorkingCopyReviewWording.special(sub, staged: true) == "Submodule")
+        #expect(WorkingCopyReviewWording.special(conflict, staged: false) == "Unresolved conflict")
     }
 }

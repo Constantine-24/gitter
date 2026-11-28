@@ -55,10 +55,16 @@ struct WorkingCopyReviewView: View {
             failure(error)
         } else if let id = review.selectedID, let file = review.tree.file(id: id) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: WorktreeWording.displayPath(file.path))
-                    .font(.headline)
-                    .textSelection(.enabled)
-                    .padding(10)
+                HStack {
+                    Text(verbatim: WorktreeWording.displayPath(file.path))
+                        .font(.headline)
+                        .textSelection(.enabled)
+                    if review.isLoadingFiles {
+                        ProgressView().controlSize(.small)
+                            .accessibilityLabel(WorkingCopyReviewWording.loading)
+                    }
+                }
+                .padding(10)
                 Divider()
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -96,7 +102,7 @@ struct WorkingCopyReviewView: View {
         }
         .padding(8)
         .headerRow(background: .quaternary)
-        if let special = WorkingCopyReviewWording.special(status) {
+        if let special = WorkingCopyReviewWording.special(status, staged: staged) {
             message(special)
         } else {
             switch phase {

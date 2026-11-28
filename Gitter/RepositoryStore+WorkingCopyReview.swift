@@ -109,7 +109,7 @@ extension RepositoryStore {
     private func loadReviewLayer(
         _ status: FileStatus?, staged: Bool, id: Data, in review: WorkingCopyReviewState, at root: URL
     ) -> Task<Void, Never>? {
-        guard let status, !status.isSubmodule, !status.isNestedRepository, !isUnmerged(status) else { return nil }
+        guard let status, !status.involvesSubmodule(staged: staged), !status.isNestedRepository, !isUnmerged(status) else { return nil }
         let layer = staged ? \WorkingCopyReviewState.staged : \.unstaged
         let syntax = staged ? \WorkingCopyReviewState.stagedSyntax : \.unstagedSyntax
         review[keyPath: layer] = .loading
@@ -126,7 +126,11 @@ extension RepositoryStore {
             } catch {
                 guard !Task.isCancelled, self.root == root, workingCopyReview === review, review.selectedID == id
                 else { return }
-                review[keyPath: layer] = .failed(Self.describe(error))
+                if case WorkingCopyReviewError.patchTooLarge = error {
+                    review[keyPath: layer] = .failed(WorkingCopyReviewWording.patchTooLarge)
+                } else {
+                    review[keyPath: layer] = .failed(Self.describe(error))
+                }
             }
         }
     }
