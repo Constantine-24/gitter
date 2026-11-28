@@ -35,7 +35,7 @@ import Testing
     static let adjusted: [SyntaxKind: (light: RGB?, dark: RGB?, why: String)] = [
         .keyword: ([0.608, 0.138, 0.576], [0.976, 0.547, 0.737], "TheirsWord, 3.53 in dark"),
         .string: ([0.717, 0.103, 0.089], [0.978, 0.565, 0.535], "TheirsWord, 4.10 in light and 3.56 in dark"),
-        .comment: (nil, [0.550, 0.589, 0.631], "green 0.30 (selected), 2.07 in dark; 12 steps (TheirsWord alone would need 9)"),
+        .comment: (nil, [0.561, 0.598, 0.640], "green 0.30 (selected) on macOS 27.2.1, 2.95 in dark after 12 steps"),
         .function: ([0.422, 0.213, 0.664], [0.758, 0.622, 0.929], "TheirsWord, 2.71 in dark"),
         .constant: ([0.422, 0.213, 0.664], [0.759, 0.621, 0.928], "TheirsWord, 2.70 in dark"),
         .attribute: ([0.466, 0.345, 0.023], [0.809, 0.650, 0.524], "TheirsWord, 4.05 in light and 3.24 in dark"),
@@ -136,7 +136,7 @@ import Testing
 
     /// Comments keep Xcode's own values, which recede, with a floor of 3:1 on every background
     /// (Ruling 13): light is Xcode's exactly; dark is moved toward Resolver/Text only as far as
-    /// the floor needs, so one 0.02 step less falls under it somewhere.
+    /// the floor needs across the supported appearances.
     @Test func commentsRecedeWithAThreeToOneFloor() {
         let comment = SyntaxPalette.standard.color(.comment)
         let xcode = Self.spec[.comment]!
@@ -148,12 +148,23 @@ import Testing
                 #expect(ratio >= 3.0, "comment \(name) on \(background.name): \(ratio)")
             }
         }
-        // Minimal: eleven steps from Xcode's dark value toward Resolver/Text are not enough.
+        // Eleven steps already fell short on macOS 26.
         let text = Self.components(Self.resolver(.text), in: Self.dark)
         let fewer = (0..<3).map { xcode.dark[$0] + 0.22 * (text[$0] - xcode.dark[$0]) }
         let short = NSColor(srgbRed: fewer[0], green: fewer[1], blue: fewer[2], alpha: 1)
         let lowest = Self.everyBackground.map { SyntaxPalette.contrast(short, $0.colour(Self.dark), in: Self.dark) }.min() ?? 0
-        #expect(lowest < 3.0, "one step less still clears 3:1 (\(lowest))")
+        #expect(lowest < 3.0, "the eleven-step reference clears 3:1 (\(lowest))")
+    }
+
+    /// On macOS 27.2.1 Dark Aqua, selected additions draw #30D158 at 0.30 over #1E1E1E.
+    /// Keep that measured background even on systems whose semantic colours differ.
+    @Test func twelveStepsMissTheFloorOnTheMacOS27SelectedGreen() {
+        let green = NSColor(srgbRed: 48 / 255, green: 209 / 255, blue: 88 / 255, alpha: 0.30)
+        let pane = NSColor(srgbRed: 30 / 255, green: 30 / 255, blue: 30 / 255, alpha: 1)
+        let selected = SyntaxPalette.composite(green, over: pane, in: Self.dark)
+        let previous = NSColor(srgbRed: 0.550, green: 0.589, blue: 0.631, alpha: 1)
+        #expect(SyntaxPalette.contrast(previous, selected, in: Self.dark) < 3.0)
+        #expect(SyntaxPalette.contrast(SyntaxPalette.standard.color(.comment), selected, in: Self.dark) >= 3.0)
     }
 
     @Test func contrastIsWCAG() {

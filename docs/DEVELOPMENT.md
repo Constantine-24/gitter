@@ -471,8 +471,9 @@ do not change: Ours and Theirs are coloured as read-only text, and the editable 
 where a contrast check needed it: at least 4.5:1 on an unselected diff line and on every Resolve
 Conflicts tint and word mark, and at least 3:1 on a selected diff line. Comments are the exception:
 they keep Xcode's values so that they recede as they do in Xcode, with a floor of 3:1 on every
-background (plain, tinted, word-marked or selected). Light is Xcode's exactly; dark is moved twelve
-0.02 steps toward the text colour, to .550 .589 .631, which is what a selected green line needs. The
+background (plain, tinted, word-marked or selected). Light uses Xcode's value. Dark uses .561 .598 .640, thirteen
+0.02 steps toward the text colour. On macOS 27.2.1 this gives 3.04:1 on a selected green line,
+up from 2.95:1 at twelve steps. The
 tests read the contrast from the asset catalog. Only the colour of code characters changes: tints, word marks, selection,
 fonts and row heights do not.
 
