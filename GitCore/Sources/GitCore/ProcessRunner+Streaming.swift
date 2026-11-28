@@ -6,6 +6,8 @@ extension ProcessRunner {
     /// (`remote:` lines, the hosting service's pull-request URL) while exiting 0.
     public struct StreamedResult: Sendable {
         public let stdout: Data
+        /// True when a capture limit discarded at least one byte after this prefix.
+        public let stdoutWasTruncated: Bool
         public let stderr: String
         /// `Process.terminationStatus`: `0`, or one of `allowedExitCodes` — any other value is
         /// a `GitError.commandFailed` and never reaches here.
@@ -35,9 +37,10 @@ extension ProcessRunner {
 
         public init(
             stdout: Data, stderr: String, exitCode: Int32,
-            terminationReason: Process.TerminationReason = .exit
+            terminationReason: Process.TerminationReason = .exit, stdoutWasTruncated: Bool = false
         ) {
             self.stdout = stdout
+            self.stdoutWasTruncated = stdoutWasTruncated
             self.stderr = stderr
             self.exitCode = exitCode
             self.terminationReason = terminationReason
@@ -172,6 +175,8 @@ extension ProcessRunner {
 
     /// The implementation, with the two seams the tests need.
     ///
+    /// - Parameter stdoutLimit: maximum stdout bytes to retain. The pipe drains through EOF,
+    ///   and the result flags any discarded bytes. A nil limit retains every byte.
     /// - Parameter killGracePeriod: how long a cancelled process is given to act on its
     ///   SIGTERM before its process group is sent SIGKILL — and, again, how long after that the
     ///   call waits for its pipes before abandoning them. Two seconds in production; a test
@@ -208,6 +213,7 @@ extension ProcessRunner {
     func runStreaming(
         _ executable: String, _ arguments: [String], cwd: URL,
         allowedExitCodes: Set<Int32> = [],
+        stdoutLimit: Int? = nil,
         killGracePeriod: Duration = .seconds(2),
         reapedGroupWindow: Duration = .seconds(5),
         onLaunch: (@Sendable (Int32) -> Void)?,
@@ -222,7 +228,7 @@ extension ProcessRunner {
         // any moment from any thread — including before the operation closure is entered, if
         // the task is cancelled already — and it has nowhere to record that but here.
         let state = StreamingProcessState(
-            killGracePeriod: killGracePeriod, reapedGroupWindow: reapedGroupWindow,
+            stdoutLimit: stdoutLimit, killGracePeriod: killGracePeriod, reapedGroupWindow: reapedGroupWindow,
             onReapedGroupSignal: onReapedGroupSignal, onSignal: onSignal)
 
         return try await withTaskCancellationHandler {
@@ -264,13 +270,13 @@ extension ProcessRunner {
                         return
                     case .cancelled:
                         continuation.resume(throwing: CancellationError())
-                    case .finished(let status, let reason, let out, let err):
+                    case .finished(let status, let reason, let out, let truncated, let err):
                         let text = String(decoding: err, as: UTF8.self)
                         if status == 0 || allowedExitCodes.contains(status) {
                             continuation.resume(
                                 returning: StreamedResult(
                                     stdout: out, stderr: text, exitCode: status,
-                                    terminationReason: reason))
+                                    terminationReason: reason, stdoutWasTruncated: truncated))
                         } else if reason == .uncaughtSignal {
                             // A signal's number is not an exit code (E1 promise 4): no code,
                             // and the signal named before git's words.
@@ -407,7 +413,7 @@ private final class StreamingProcessState: @unchecked Sendable {
     enum Resumption {
         case cancelled
         case finished(
-            status: Int32, reason: Process.TerminationReason, stdout: Data, stderr: Data)
+            status: Int32, reason: Process.TerminationReason, stdout: Data, stdoutWasTruncated: Bool, stderr: Data)
     }
 
     /// What a cancel is to signal, decided under the lock and carried out outside it.
@@ -423,6 +429,8 @@ private final class StreamingProcessState: @unchecked Sendable {
 
     private let killGracePeriod: Duration
     private let lock = NSLock()
+    private let stdoutLimit: Int?
+    private var stdoutWasTruncated = false
     private var outBuffer = Data()
     private var errBuffer = Data()
     /// stderr bytes since the last `\r` or `\n`: a segment that is not complete yet. Bytes,
@@ -474,10 +482,11 @@ private final class StreamingProcessState: @unchecked Sendable {
     private let onSignal: (@Sendable (ProcessRunner.SignalAttempt) -> Void)?
 
     init(
-        killGracePeriod: Duration, reapedGroupWindow: Duration,
+        stdoutLimit: Int?, killGracePeriod: Duration, reapedGroupWindow: Duration,
         onReapedGroupSignal: (@Sendable (pid_t, Int32) -> Void)?,
         onSignal: (@Sendable (ProcessRunner.SignalAttempt) -> Void)?
     ) {
+        self.stdoutLimit = stdoutLimit.map { max(0, $0) }
         self.killGracePeriod = killGracePeriod
         self.reapedGroupWindow = reapedGroupWindow
         self.onReapedGroupSignal = onReapedGroupSignal
@@ -529,7 +538,13 @@ private final class StreamingProcessState: @unchecked Sendable {
     func appendStdout(_ chunk: Data) {
         lock.lock()
         defer { lock.unlock() }
-        outBuffer.append(chunk)
+        guard let stdoutLimit else {
+            outBuffer.append(chunk)
+            return
+        }
+        let remaining = stdoutLimit - outBuffer.count
+        if chunk.count > remaining { stdoutWasTruncated = true }
+        outBuffer.append(chunk.prefix(remaining))
     }
 
     /// Adds `chunk` to the captured stderr and returns the segments it completed, in order.
@@ -969,7 +984,7 @@ private final class StreamingProcessState: @unchecked Sendable {
             if !cancelled, let status {
                 .finished(
                     status: status, reason: terminationReason, stdout: outBuffer,
-                    stderr: errBuffer)
+                    stdoutWasTruncated: stdoutWasTruncated, stderr: errBuffer)
             } else {
                 .cancelled
             }

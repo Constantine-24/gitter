@@ -155,6 +155,9 @@ struct RepositoryCommands: Commands {
         // was still asking. Stop is included so that no key pressed while a sheet has the user's
         // attention acts on the network lane behind it.
         CommandMenu("Repository") {
+            Button(WorkingCopyReviewWording.reviewChanges) { store?.beginWorkingCopyReview() }
+                .disabled(store?.canBeginWorkingCopyReview != true)
+            Divider()
             Button("Fetch") { store?.fetch() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(isOff(\.fetchBlockedReason))
@@ -228,17 +231,17 @@ struct RepositoryCommands: Commands {
         }
         // B2: housekeeping of the remotes. Each item says why it is off (`MenuReasons`).
         CommandMenu("Remotes") {
-            RemotesMenuContent(store: store)
+            RemotesMenuContent(store: store?.workingCopyReview == nil ? store : nil)
         }
     }
 
     private func isOff(_ reason: (RepositoryStore) -> String?) -> Bool { Self.isOff(store, reason) }
 
-    /// Whether a Repository item is off: with no window open, while the front window's sheet is
-    /// up, or for the store's own reason.
+    /// Repository actions are unavailable during a sheet or read-only review and for the
+    /// action's own reason in the front window.
     static func isOff(_ store: RepositoryStore?, _ reason: (RepositoryStore) -> String?) -> Bool {
         guard let store else { return true }
-        return store.activeSheet != nil || reason(store) != nil
+        return store.workingCopyReview != nil || store.activeSheet != nil || reason(store) != nil
     }
 
     /// Whether focus mode's Next and Previous Conflict are off: outside focus mode, or while the
@@ -251,7 +254,7 @@ struct RepositoryCommands: Commands {
     /// with nothing conflicted and no changes kept.
     static func resolveConflictsIsOff(_ store: RepositoryStore?) -> Bool {
         guard let store else { return true }
-        return store.root == nil || store.activeSheet != nil || store.resolverFocus != nil
+        return store.root == nil || store.workingCopyReview != nil || store.activeSheet != nil || store.resolverFocus != nil
             || !store.resolveConflictsAvailable
     }
 

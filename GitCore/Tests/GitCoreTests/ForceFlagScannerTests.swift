@@ -2392,11 +2392,11 @@ import Testing
         #expect(!ForceFlagScanner.findings(in: changed, fileName: file).isEmpty)
     }
 
-    /// The rule reads all six parsed diff vectors in the sources.
+    /// The rule reads all seven parsed diff vectors in the sources.
     @Test func everyParsedDiffReadInTheSourcesIsChecked() throws {
         let sources = try ForceFlagScanner.gitCoreSources(root: Self.sourcesRoot)
         let checked = sources.values.map(ForceFlagScanner.patchDiffVectorCount(in:)).reduce(0, +)
-        #expect(checked == 6, "the rule checked \(checked) patch-reading `diff` vectors")
+        #expect(checked == 7, "the rule checked \(checked) patch-reading `diff` vectors")
     }
 }
 

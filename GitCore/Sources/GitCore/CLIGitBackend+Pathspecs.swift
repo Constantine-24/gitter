@@ -98,9 +98,16 @@ extension CLIGitBackend {
         _ paths: [String], in directory: URL = URL(fileURLWithPath: NSTemporaryDirectory()),
         _ body: (String) async throws -> T
     ) async throws -> T {
+        try await withPathspecFile(containing: paths.map(literalPathspec), in: directory, body)
+    }
+
+    /// The same private NUL-delimited file, for already-formed Git pathspecs.
+    func withPathspecFile<T>(
+        containing pathspecs: [String], in directory: URL, _ body: (String) async throws -> T
+    ) async throws -> T {
         let file = directory.appendingPathComponent("gitter-pathspec-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
-        try Data(paths.map { literalPathspec($0) + "\0" }.joined().utf8).write(to: file)
+        try Data(pathspecs.map { $0 + "\0" }.joined().utf8).write(to: file)
         return try await body(file.path)
     }
 }

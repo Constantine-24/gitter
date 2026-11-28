@@ -6,9 +6,57 @@ import GitterSyntax
 /// of each side and checked line for line, so a line is never coloured from a version of the file
 /// it does not match: plain beats wrong.
 ///
-/// Pure and synchronous, safe on any thread; `RepositoryStore+DiffSyntax` reads the sources and
-/// calls it off the main actor.
+/// The browser reads both sources for the whole file. Working copy review colours each hunk
+/// directly from the bytes Git already returned.
 enum DiffSyntax {
+    typealias Colours = [FileDiff.ID: [DiffLine.ID: [SyntaxToken]]]
+
+    /// Review has only a patch. Parse each hunk's old and new text independently, using
+    /// its own rows as the line map. No second read of a mutable path or missing blob.
+    @concurrent
+    static func reviewColours(for diffs: [FileDiff]) async -> Colours {
+        var result: Colours = [:]
+        // Tree-sitter creates a parser for each side of a hunk. Bound those starts as well
+        // as the amount of source given to them, even for a patch of tiny, scattered edits.
+        for diff in diffs where diff.isValidUTF8 && !diff.isBinary && diff.hunks.count <= 32 {
+            for old in [true, false] {
+                let number = old ? \DiffLine.oldNumber : \.newNumber
+                let first = diff.hunks.first?.lines.first { $0[keyPath: number] == 1 }
+                guard let path = old ? diff.oldPath : diff.newPath,
+                      let language = SyntaxLanguage.detect(path: path, firstLine: first?.text[...]),
+                      reviewSideFits(diff, number: number) else { continue }
+                for hunk in diff.hunks {
+                    guard !Task.isCancelled else { return [:] }
+                    let rows = hunk.lines.filter { $0[keyPath: number] != nil }
+                    guard !rows.isEmpty else { continue }
+                    let text = rows.map(\.displayText).joined(separator: "\n")
+                    let tokens = SyntaxHighlighter.tokens(in: text, language: language)
+                    guard !tokens.isEmpty else { continue }
+                    let lines = SyntaxHighlighter.lineTokens(tokens, in: text)
+                    for (row, colours) in zip(rows, lines) where !colours.isEmpty {
+                        guard !old || row.kind == .removed,
+                              row.displayText.utf16.count <= SyntaxHighlighter.maxLineLength else { continue }
+                        result[diff.id, default: [:]][row.id] = colours
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private static func reviewSideFits(_ diff: FileDiff, number: KeyPath<DiffLine, Int?>) -> Bool {
+        var bytes = 0
+        var lines = 0
+        for hunk in diff.hunks {
+            for row in hunk.lines where row[keyPath: number] != nil {
+                bytes += row.text.utf8.count + 1
+                lines += 1
+                if bytes > SyntaxHighlighter.maxBytes || lines > SyntaxHighlighter.maxLines { return false }
+            }
+        }
+        return true
+    }
+
     /// Where one side's text comes from.
     enum Source: Hashable, Sendable {
         /// A blob, by the id on the diff's `index` line (full or abbreviated).

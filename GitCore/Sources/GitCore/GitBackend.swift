@@ -15,6 +15,10 @@ public protocol GitBackend: Sendable {
     /// Diff for one working-copy path. staged=true → index vs HEAD; false → worktree vs index.
     /// For untracked files (staged=false) returns the whole file as added lines.
     func workingCopyDiff(at root: URL, path: String, staged: Bool) async throws -> [FileDiff]
+    /// All changed leaves for Review Changes, including files in untracked folders.
+    func workingCopyReviewFiles(at root: URL) async throws -> [FileStatus]
+    /// One layer of the selected status record, keeping both endpoints of a rename.
+    func workingCopyReviewDiff(at root: URL, file: FileStatus, staged: Bool) async throws -> [FileDiff]
     /// One paste-compatible patch for the complete source, or nil when it has no net changes.
     func copyAllChanges(_ source: ClipboardDiffSource, at root: URL) async throws -> ClipboardDiffExport?
     /// Files changed by a commit (vs its first parent). Uses ChangeKind for `staged`; `unstaged` is nil.

@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The browser: the refs in the sidebar, and beside them the commits and the detail, split under
 /// one toolbar strip — with the banners and a loading indicator on top, and whatever sheet the
-/// store has asked for. While focus mode is up (`resolverFocus`), `ResolverFocusView` takes the
-/// browser's place, under the same banners and sheets.
+/// store has asked for. The conflict resolver and working copy review each replace the browser
+/// under the same banners and sheets.
 ///
 /// Two columns, not three (window polish Task 2): on macOS 26 and later each column of a
 /// `NavigationSplitView` gets its own part of the toolbar and its divider runs up through the
@@ -40,6 +40,8 @@ struct MainWindow: View {
                 Group {
                     if store.resolverFocus != nil {
                         ResolverFocusView(bannerHeight: bannerHeight)
+                    } else if store.workingCopyReview != nil {
+                        WorkingCopyReviewView(bannerHeight: bannerHeight)
                     } else {
                         browser
                     }
@@ -52,8 +54,12 @@ struct MainWindow: View {
                 .sheet(item: $store.activeSheet) { sheet in
                     BranchSheetHost(sheet: sheet)
                 }
-                .focusedSceneValue(\.focusSidebarFilter, SidebarFilterFocus { filterFocused = true })
-                .focusedSceneValue(\.findCommits, FindCommitsFocus { findCommitsFocusRequest += 1 })
+                .focusedSceneValue(
+                    \.focusSidebarFilter, store.workingCopyReview == nil ? SidebarFilterFocus { filterFocused = true } : nil
+                )
+                .focusedSceneValue(
+                    \.findCommits, store.workingCopyReview == nil ? FindCommitsFocus { findCommitsFocusRequest += 1 } : nil
+                )
                 .environment(\.findCommitsFocusRequest, findCommitsFocusRequest)
             }
         }

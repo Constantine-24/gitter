@@ -201,6 +201,10 @@ extension RepositoryStore {
             clearSticky()
         }
 
-        loadDetail()
+        if workingCopyReview != nil {
+            retryWorkingCopyReview()
+        } else {
+            loadDetail()
+        }
     }
 }

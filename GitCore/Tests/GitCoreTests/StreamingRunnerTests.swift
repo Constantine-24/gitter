@@ -89,21 +89,41 @@ private final class TerminationHold: @unchecked Sendable {
     /// Runs `script` under `/bin/sh -c` and returns the result together with every stderr
     /// segment the runner delivered, in order.
     private func runScript(
-        _ script: String, allowedExitCodes: Set<Int32> = []
+        _ script: String, allowedExitCodes: Set<Int32> = [], stdoutLimit: Int? = nil
     ) async throws -> (result: ProcessRunner.StreamedResult, segments: [String]) {
         let segments = Locked<[String]>([])
         let result = try await ProcessRunner().runStreaming(
             "/bin/sh", ["-c", script], cwd: Self.root, allowedExitCodes: allowedExitCodes,
-            onStderr: { segment in segments.mutate { $0.append(segment) } }
+            stdoutLimit: stdoutLimit, onLaunch: nil, onStderr: { segment in segments.mutate { $0.append(segment) } }
         )
         return (result, segments.current)
     }
 
     // MARK: - Capture
 
+    @Test func cappedStdoutKeepsItsPrefixAndDrainsThroughTheChildsExit() async throws {
+        let (result, segments) = try await runScript(
+            "printf start; /bin/dd if=/dev/zero bs=65536 count=16 2>/dev/null && echo drained >&2 && exit 7",
+            allowedExitCodes: [7], stdoutLimit: 5)
+        #expect(result.stdoutWasTruncated)
+        #expect(result.stdout.count == 5)
+        #expect(result.stdout.prefix(5) == Data("start".utf8))
+        #expect(result.exitCode == 7)
+        #expect(result.stderr == "drained\n")
+        #expect(segments == ["drained"])
+    }
+
+    @Test(arguments: [0, 3, 4, 5])
+    func stdoutLimitReportsOnlyBytesDiscarded(limit: Int) async throws {
+        let (result, _) = try await runScript("printf test", stdoutLimit: limit)
+        #expect(result.stdout == Data("test".utf8.prefix(limit)))
+        #expect(result.stdoutWasTruncated == (limit < 4))
+    }
+
     @Test func keepsStderrOnSuccess() async throws {
         let (result, segments) = try await runScript("echo out; echo err >&2")
         #expect(String(decoding: result.stdout, as: UTF8.self) == "out\n")
+        #expect(!result.stdoutWasTruncated)
         #expect(result.stderr.contains("err"))
         #expect(segments == ["err"])
     }

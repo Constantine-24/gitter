@@ -64,7 +64,7 @@ struct WorkingCopyFileList: View {
         .contextMenu(forSelectionType: String.self) { keys in
             rowMenu(keys)
         } primaryAction: { keys in
-            guard let key = keys.first, let row = RowKey.parse(key) else { return }
+            guard store.workingCopyReview == nil, let key = keys.first, let row = RowKey.parse(key) else { return }
             let files = row.staged ? store.stagedFiles : store.unstagedFiles
             guard let file = files.first(where: { $0.path == row.path }) else { return }
             // A conflicted file opens focus mode on it; its + button and Space still stage it
@@ -106,6 +106,9 @@ struct WorkingCopyFileList: View {
                 // On the list's first header, which is the working copy's own: a stash takes
                 // both sides (and, when asked, untracked files), not only this section's.
                 if staged {
+                    Button(WorkingCopyReviewWording.reviewChanges) { store.beginWorkingCopyReview() }
+                        .buttonStyle(.borderless)
+                        .disabled(!store.canBeginWorkingCopyReview)
                     Button("Stash…") { store.requestStash() }
                         .buttonStyle(.borderless)
                         .disabled(store.stashBlockedReason != nil, help: store.stashBlockedReason ?? "Stash Changes… (⌥⌘S)")
@@ -215,7 +218,7 @@ struct WorkingCopyFileList: View {
 
     private func toggle(_ file: FileStatus, staged: Bool) {
         // Also the double-click and space-bar path, which reach the row without its button.
-        guard !store.isMutating, !isBlocked(file, staged: staged) else { return }
+        guard store.workingCopyReview == nil, !store.isMutating, !isBlocked(file, staged: staged) else { return }
         if staged {
             store.unstage(file)
         } else {
@@ -254,6 +257,7 @@ struct WorkingCopyFileList: View {
     }
 
     private func discard(_ file: FileStatus, staged: Bool) {
+        guard store.workingCopyReview == nil else { return }
         if staged {
             store.requestDiscardStaged(file)
         } else {
@@ -288,6 +292,7 @@ struct WorkingCopyFileList: View {
                 store.selectedPath.map { RowKey.make($0, staged: store.stagedView) }
             },
             set: { newValue in
+                guard store.workingCopyReview == nil else { return }
                 guard let newValue else {
                     // The list also writes nil when the selected *row* is removed, which is
                     // precisely what staging the selected file does — a moment before
@@ -326,7 +331,7 @@ struct WorkingCopyFileList: View {
     /// Lives here rather than in the store because it is about which *row* stays highlighted:
     /// the store already drops a path that vanished from the status entirely.
     private func followSelection() {
-        guard let path = store.selectedPath else { return }
+        guard store.workingCopyReview == nil, let path = store.selectedPath else { return }
         let inStaged = store.stagedFiles.contains { $0.path == path }
         let inUnstaged = store.unstagedFiles.contains { $0.path == path }
 
