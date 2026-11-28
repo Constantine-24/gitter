@@ -209,7 +209,8 @@
           clicking an old branch or tag jumps straight to it.</p></div>
       <div class="card"><div class="glyph">±</div><h3>Stage files, hunks or lines</h3>
         <p>Stage a whole file, a single hunk, or just the lines you pick. Commit, amend the last commit, or
-          commit every tracked change in one step.</p></div>
+          commit every tracked change in one step. <a href="#review">Review Changes</a> shows staged and
+          unstaged edits together.</p></div>
       <div class="card"><div class="glyph">⑂</div><h3>Branches and merges</h3>
         <p>Create, switch, rename, delete and merge, choosing fast-forward, a merge commit or a squash. Check
           out remote branches, tags and single commits.</p></div>
@@ -230,7 +231,8 @@
         <p>Create, push and delete tags, with <b>Restore Tag</b> afterwards. Prune remotes, clean up branches
           whose upstream is gone, and add or remove worktrees.</p></div>
       <div class="card"><div class="glyph">⌕</div><h3>Find your way around</h3>
-        <p>Filter the sidebar as you type. Compare two branches to see the commits only on each side and the
+        <p>Filter the sidebar as you type. <a href="#history">Find Commits…</a> searches by message, author, ID,
+          file or code. Compare two branches to see the commits only on each side and the
           changes one would bring.</p></div>
     </div>
   </div>
@@ -298,8 +300,9 @@
         <ol>
           <li><a href="#install">Install</a></li>
           <li><a href="#open">Open a repository</a></li>
-          <li><a href="#history">Browse history</a></li>
+          <li><a href="#history">Browse history and find commits</a></li>
           <li><a href="#commit">Stage and commit</a></li>
+          <li><a href="#review">Review changes, copy and paste diffs</a></li>
           <li><a href="#branches">Branches</a></li>
           <li><a href="#sync">Fetch, pull and push</a></li>
           <li><a href="#conflicts">Conflicts</a></li>
@@ -342,12 +345,16 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="history">
-          <h3><span class="n">03</span> Browse history</h3>
+          <h3><span class="n">03</span> Browse history and find commits</h3>
           <ul>
             <li>Click a commit to see its changes. The row at the top of the list is your working copy: the
               changes you haven't committed yet.</li>
             <li>Keep scrolling and older commits load 500 at a time. <kbd>⌥↓</kbd> jumps to the end of what has
               loaded. The last row says <i>Start of history</i> when you reach the first commit.</li>
+            <li>Choose <b>Edit › Find Commits…</b> (<kbd>⌥⌘F</kbd>) to search history. <b>Message, Author or ID</b>
+              matches a phrase in the message or author details, or a commit ID prefix. <b>File</b> finds commits
+              that changed a matching path. <b>Code</b> finds commits where the number of occurrences of your
+              text in a file changed. Select a result to read its diff.</li>
             <li>Click a branch or a tag in the sidebar to select its commit. If that commit is older than what has
               loaded, Gitter loads down to it and scrolls there.</li>
             <li>Diffs are in syntax colours for 18 languages, from Swift and Python to Rust and Kotlin, and the
@@ -368,8 +375,25 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
           </ul>
         </article>
 
+        <article id="review">
+          <h3><span class="n">05</span> Review changes, copy and paste diffs</h3>
+          <ul>
+            <li>In Working Copy, click <b>Review Changes</b> or choose <b>Repository › Review Changes</b>.
+              Expand a folder in <b>Changed Files</b> and select a file. If it has both staged and unstaged
+              edits, their diffs appear together in labeled sections. The review is read-only.
+              Choose <b>Done</b> to return to Working Copy.</li>
+            <li>In a Working Copy, commit, stash or branch comparison diff, choose <b>Copy Diff</b> in the
+              file header or <b>Copy Hunk</b> in a hunk header. <b>Repository › Copy All Changes</b> copies
+              one patch for the whole view. In Working Copy it includes the net staged and unstaged changes
+              and untracked files that Git would add.</li>
+            <li>In the destination window, choose <b>Repository › Paste Diff…</b> (<kbd>⌥⌘V</kbd>).
+              Check the repository, branch, affected paths and patch in the preview. Choose <b>Apply Patch</b>
+              to apply the changes to the working copy as unstaged edits.</li>
+          </ul>
+        </article>
+
         <article id="branches">
-          <h3><span class="n">05</span> Branches</h3>
+          <h3><span class="n">06</span> Branches</h3>
           <ul>
             <li>Use the branch button or a branch's right-click menu in the sidebar to create, switch, rename,
               delete or merge.</li>
@@ -385,7 +409,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="sync">
-          <h3><span class="n">06</span> Fetch, pull and push</h3>
+          <h3><span class="n">07</span> Fetch, pull and push</h3>
           <ul>
             <li><b>Fetch</b> <kbd>⇧⌘F</kbd>, <b>Pull</b> <kbd>⇧⌘L</kbd> and <b>Push</b> <kbd>⇧⌘P</kbd> work on the
               current branch. The one that's running shows git's progress and a Stop button, and <kbd>⌘.</kbd>
@@ -403,7 +427,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="conflicts">
-          <h3><span class="n">07</span> Resolve conflicts</h3>
+          <h3><span class="n">08</span> Resolve conflicts</h3>
           <ul>
             <li>When a merge, rebase, cherry-pick or revert stops on a conflict, the operation bar says where it
               stopped, for example "stopped at commit 1 of 3".</li>
@@ -423,7 +447,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="rewrite">
-          <h3><span class="n">08</span> Cherry-pick, revert, rebase</h3>
+          <h3><span class="n">09</span> Cherry-pick, revert, rebase</h3>
           <ul>
             <li>Select one or several commits (<kbd>⌘</kbd>-click, <kbd>⇧</kbd>-click), then right-click and
               choose <b>Cherry-pick</b> or <b>Revert</b>. They run as one git sequence, in the order git
@@ -436,7 +460,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="stash">
-          <h3><span class="n">09</span> Stash and discard</h3>
+          <h3><span class="n">10</span> Stash and discard</h3>
           <ul>
             <li><b>Repository › Stash Changes…</b> (<kbd>⌥⌘S</kbd>) stashes everything, or only the files you
               selected, with an optional message and untracked files.</li>
@@ -449,7 +473,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="more">
-          <h3><span class="n">10</span> Tags, remotes and worktrees</h3>
+          <h3><span class="n">11</span> Tags, remotes and worktrees</h3>
           <ul>
             <li><b>Tags:</b> create an annotated or a lightweight tag on any commit, then push it or delete it.
               After a delete, <b>Restore Tag</b> puts it back.</li>
@@ -465,7 +489,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="windows">
-          <h3><span class="n">11</span> Windows and quitting</h3>
+          <h3><span class="n">12</span> Windows and quitting</h3>
           <ul>
             <li><b>File › New Window</b> (<kbd>⌘N</kbd>) opens another repository in its own window, with its
               own sheets and background fetch. A repository is never open in two windows at once.</li>
@@ -491,6 +515,8 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         <tr><td><kbd>⌘O</kbd></td><td>Open a repository</td></tr>
         <tr><td><kbd>⌘N</kbd></td><td>New window</td></tr>
         <tr><td><kbd>⌘F</kbd></td><td>Filter the sidebar</td></tr>
+        <tr><td><kbd>⌥⌘F</kbd></td><td>Find commits</td></tr>
+        <tr><td><kbd>⌥⌘V</kbd></td><td>Preview a patch from the clipboard</td></tr>
         <tr><td><kbd>⇧⌘F</kbd></td><td>Fetch</td></tr>
         <tr><td><kbd>⇧⌘L</kbd></td><td>Pull</td></tr>
         <tr><td><kbd>⇧⌘P</kbd></td><td>Push</td></tr>
