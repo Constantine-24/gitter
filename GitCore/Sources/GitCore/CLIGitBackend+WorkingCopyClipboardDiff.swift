@@ -288,11 +288,22 @@ extension CLIGitBackend {
             ["rev-parse", "--path-format=absolute", "--git-path", "index"], at: root)
         let live = URL(fileURLWithPath: path)
         guard let file = try Self.clipboardExportIndexFile(at: live) else { return live }
-        try FileManager.default.copyItem(at: file, to: temporary)
-        let copied = try temporary.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard copied.isRegularFile == true, copied.isSymbolicLink == false else {
+        // FileManager.copyItem clones on APFS; even the source index receives an
+        // ItemCloned FSEvent. A data-only copy leaves the watched index quiet.
+        let source = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard source >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(source) }
+        var info = stat()
+        guard fstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
             throw ClipboardDiffExportRefusal.sourceChanged
         }
+        let destination = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard destination >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(destination) }
+        guard fcopyfile(source, destination, nil, copyfile_flags_t(COPYFILE_DATA)) == 0,
+              fchmod(destination, info.st_mode & 0o777) == 0,
+              futimens(destination, [info.st_atimespec, info.st_mtimespec]) == 0
+        else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         return live
     }
 
