@@ -70,6 +70,8 @@ final class RepositoryStore {
     /// loaded nor in the comparison: what its detail header shows (`commitForDetail`). Read by
     /// `loadDetail`, forgotten by `open()`.
     private(set) var detailCommit: Commit?
+    /// Owns the reads and selection of the read-only review shown in this window.
+    var workingCopyReview: WorkingCopyReviewState?
     var selectedPath: String?
     private(set) var detailFiles: [FileStatus] = []
     /// The selected stash entry's files and diffs, both parts; nil unless a stash is selected
@@ -631,6 +633,7 @@ final class RepositoryStore {
             return
         }
 
+        cancelWorkingCopyReview()
         watcher?.stop()
         watcher = nil
 
@@ -787,6 +790,7 @@ final class RepositoryStore {
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        cancelWorkingCopyReview()
         watcher?.stop()
         watcher = nil
         refreshTask?.cancel()

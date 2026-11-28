@@ -49,6 +49,8 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
         case snapshot = "snapshot(at:historyDepth:)"
         case historyRow = "historyRow(of:at:)"
         case commitByID = "commit(_:at:)"
+        case workingCopyReviewFiles = "workingCopyReviewFiles(at:)"
+        case workingCopyReviewDiff = "workingCopyReviewDiff(at:file:staged:)"
         case workingCopyDiff = "workingCopyDiff(at:path:staged:)"
         case copyAllChanges = "copyAllChanges(_:at:)"
         case commitFiles = "commitFiles(at:sha:)"
@@ -344,6 +346,16 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
     func commit(_ sha: String, at root: URL) async throws -> Commit? {
         try await around(.commitByID) { try await real.commit(sha, at: root) }
     }
+    func workingCopyReviewFiles(at root: URL) async throws -> [FileStatus] {
+        try await around(.workingCopyReviewFiles) { try await real.workingCopyReviewFiles(at: root) }
+    }
+
+    func workingCopyReviewDiff(at root: URL, file: FileStatus, staged: Bool) async throws -> [FileDiff] {
+        try await around(.workingCopyReviewDiff) {
+            try await real.workingCopyReviewDiff(at: root, file: file, staged: staged)
+        }
+    }
+
     func workingCopyDiff(at root: URL, path: String, staged: Bool) async throws -> [FileDiff] {
         try await around(.workingCopyDiff) { try await real.workingCopyDiff(at: root, path: path, staged: staged) }
     }

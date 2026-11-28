@@ -37,7 +37,17 @@ func waitUntilIdle(_ store: RepositoryStore, sourceLocation: SourceLocation = #_
             // The search a typed query or that reload started, debouncing or reading.
             let search = store.searchTask
             if let search { await search.value }
-            if quiet(), store.refreshTask == seen, store.searchTask == search { return true }
+            // The file list can replace both layer tasks. Capture them after the list lands.
+            let review = store.workingCopyReview
+            let files = review?.filesTask
+            await files?.value
+            let staged = review?.stagedTask
+            let unstaged = review?.unstagedTask
+            await staged?.value
+            await unstaged?.value
+            if quiet(), store.refreshTask == seen, store.searchTask == search,
+                store.workingCopyReview === review, review?.filesTask == files,
+                review?.stagedTask == staged, review?.unstagedTask == unstaged { return true }
         }
         return false
     }

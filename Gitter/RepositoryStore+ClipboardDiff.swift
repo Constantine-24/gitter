@@ -46,7 +46,7 @@ extension RepositoryStore {
     var canCopyAllChanges: Bool { copyAllChangesSource != nil }
 
     private var copyAllChangesSource: ClipboardDiffSource? {
-        guard root != nil, snapshot != nil, activeSheet == nil, resolverFocus == nil,
+        guard root != nil, snapshot != nil, activeSheet == nil, resolverFocus == nil, workingCopyReview == nil,
             !isClosed, !isHidden, !isTerminating
         else { return nil }
         if registry === AppModel.windows, QuitFlow.isUnderWay { return nil }

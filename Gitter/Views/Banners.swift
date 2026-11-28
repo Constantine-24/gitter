@@ -5,6 +5,7 @@ import SwiftUI
 /// by tint and glyph rather than by wording alone: a yellow warning triangle for something that
 /// went wrong, a neutral accent-tinted tick for something that went right.
 struct Banner: View {
+    @Environment(RepositoryStore.self) private var store
     let message: String
     let systemImage: String
     let iconTint: Color
@@ -23,8 +24,13 @@ struct Banner: View {
                 .foregroundStyle(iconTint)
             messageView
             Spacer(minLength: 8)
-            ForEach(actions) { action in
-                Button(action.title, action: action.perform)
+            ForEach(store.workingCopyReview == nil ? actions : []) { action in
+                let perform = {
+                    guard store.workingCopyReview == nil else { return }
+                    action.perform()
+                }
+                Button(action.title, action: perform)
+                    .harnessButton(action.title, action: perform)
                     .controlSize(.small)
                     .disabled(action.disabledReason != nil)
                     .help(action.disabledReason ?? "")

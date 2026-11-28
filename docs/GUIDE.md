@@ -150,6 +150,17 @@ Conflicts without its toolbar and sidebar; the rest still show the older layout.
 
 ![Removing the remote "fork": its four remote-tracking branches with their ids, the one commit only they hold with a ticked box keeping a branch at it, and the branch that will be left with no upstream](screenshots/remove-remote.png)
 
+### Review local changes
+
+In Working Copy, choose **Review Changes** to see changed files in a folder tree.
+Expand a folder such as `.agents` to see the changed files inside it, including
+untracked files Git would add. Select a file to read its patch. When it has
+both staged and unstaged edits, both appear in labeled sections in the same pane.
+
+Review Changes is read-only. Choose **Done** to return to Working Copy and
+continue staging or editing your commit draft. For changes already committed
+on a branch, use **Compare Branches…**.
+
 ### Copy and paste diffs
 
 Open a diff and use **Copy Diff** in the file header or **Copy Hunk** in a hunk

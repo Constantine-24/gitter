@@ -48,11 +48,11 @@ public enum StatusParser {
             } else if record.hasPrefix("u ") {
                 guard let file = parseUnmerged(record) else { continue }
                 files.append(file)
-            } else if record.hasPrefix("? ") {
-                let path = String(record.dropFirst(2))
+            } else if record.utf8.starts(with: "? ".utf8) {
+                let path = String(decoding: record.utf8.dropFirst(2), as: UTF8.self)
                 files.append(FileStatus(path: path, originalPath: nil, staged: nil, unstaged: .untracked))
-            } else if record.hasPrefix("! ") {
-                let path = String(record.dropFirst(2))
+            } else if record.utf8.starts(with: "! ".utf8) {
+                let path = String(decoding: record.utf8.dropFirst(2), as: UTF8.self)
                 files.append(FileStatus(path: path, originalPath: nil, staged: nil, unstaged: .ignored))
             }
             // Anything else is skipped.
@@ -66,9 +66,15 @@ public enum StatusParser {
         )
     }
 
+    // The space before a path beginning with a combining mark is still a Git field delimiter.
+    private static func fields(in record: String, beforePath count: Int) -> [Substring] {
+        record.utf8.split(separator: 32, maxSplits: count, omittingEmptySubsequences: false)
+            .map { Substring(String(decoding: $0, as: UTF8.self)) }
+    }
+
     /// `1 XY sub mH mI mW hH hI path`
     private static func parseOrdinary(_ record: String) -> FileStatus? {
-        let fields = record.split(separator: " ", maxSplits: 8, omittingEmptySubsequences: true)
+        let fields = Self.fields(in: record, beforePath: 8)
         guard fields.count == 9 else { return nil }
         let xy = fields[1]
         guard let x = xy.first, let y = xy.dropFirst().first else { return nil }
@@ -82,7 +88,7 @@ public enum StatusParser {
 
     /// `2 XY sub mH mI mW hH hI Xscore path`, followed separately by the original path.
     private static func parseRename(_ record: String, originalPath: String) -> FileStatus? {
-        let fields = record.split(separator: " ", maxSplits: 9, omittingEmptySubsequences: true)
+        let fields = Self.fields(in: record, beforePath: 9)
         guard fields.count == 10 else { return nil }
         let xy = fields[1]
         guard let x = xy.first, let y = xy.dropFirst().first else { return nil }
@@ -118,7 +124,7 @@ public enum StatusParser {
     /// The kind and the three stages are kept in `conflict` (M 1): a stage git does not have is
     /// mode `000000` with an all-zero id. `staged`/`unstaged` stay `.unmerged`.
     private static func parseUnmerged(_ record: String) -> FileStatus? {
-        let fields = record.split(separator: " ", maxSplits: 10, omittingEmptySubsequences: true)
+        let fields = Self.fields(in: record, beforePath: 10)
         guard fields.count == 11 else { return nil }
         let path = String(fields[10])
         func stage(_ mode: Substring, _ blob: Substring) -> ConflictStage? {
