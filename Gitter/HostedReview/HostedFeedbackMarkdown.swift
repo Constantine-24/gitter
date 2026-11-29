@@ -23,7 +23,7 @@ enum HostedFeedbackMarkdown {
     }
 
     private static let blockSyntax = try! NSRegularExpression(
-        pattern: #"^[ ]{0,3}(?:#[ \t#]|#$|>|(?:[-+*]|[0-9]{1,9}[.)])(?: |$)|(?:-[ ]*){3,}$|(?:\*[ ]*){3,}$|(?:_[ ]*){3,}$|=+[ ]*$|/[A-Za-z_])"#)
+        pattern: #"^[ ]{0,3}(?:#[ \t#]|#$|>|(?:[-+*]|[0-9]{1,9}[.)])(?: |$)|(?:-[ ]*){3,}$|(?:\*[ ]*){3,}$|(?:_[ ]*){3,}$|(?:=+|-+)[ ]*$|/[A-Za-z_])"#)
     private static let providerSyntax = try! NSRegularExpression(
         pattern: #"(?i)(?:(?:https?|ftp)://|www\.|@[\p{L}\p{N}_-]|[#!$&][0-9]|[%~][\p{L}\p{N}_"]|\^[\p{L}\p{N}_]|\b(?:GH|GL)-[0-9]|\b[0-9a-f]{7,40}\b|:[A-Za-z0-9_+\-]+:|&(?:[a-z][a-z0-9]*|#x[0-9a-f]+|#[0-9]+);|\$[^\s$][^\n$]*\$|\$\$)"#)
     private static let colorSyntax = try! NSRegularExpression(
@@ -175,10 +175,24 @@ enum HostedFeedbackMarkdown {
         }
         guard !hasUnsupportedInline(plain) else { return nil }
         append(plain, style: .plain, to: &spans)
-        // The editor selects grapheme clusters. An attribute boundary may not bisect one.
-        guard spans.map(\.text).joined().count == spans.reduce(0, { $0 + $1.text.count }),
-              !hasInlineDiff(spans) else { return nil }
+        guard spansAlignWithCharacters(spans), !hasInlineDiff(spans) else { return nil }
         return spans
+    }
+
+    private static func spansAlignWithCharacters(_ spans: [Span]) -> Bool {
+        guard spans.count > 1 else { return true }
+        let text = spans.lazy.map(\.text).joined(separator: "")
+        var characterBoundary = text.startIndex
+        var spanBoundary = text.utf8.startIndex
+        for span in spans.dropLast() {
+            text.utf8.formIndex(&spanBoundary, offsetBy: span.text.utf8.count)
+            while characterBoundary < spanBoundary {
+                text.formIndex(after: &characterBoundary)
+            }
+            // The editor selects grapheme clusters. An attribute boundary may not bisect one.
+            guard characterBoundary == spanBoundary else { return false }
+        }
+        return true
     }
 
     private static func readLiteral(

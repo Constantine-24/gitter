@@ -62,7 +62,7 @@ struct HostedFeedbackMarkdownTests {
     }
 
     @Test func serializedLiteralLineStartsStayLiteral() {
-        for source in ["\\# Heading", #"1\. item"#, #"\- item"#, "Text\n\\==="] {
+        for source in ["\\# Heading", #"1\. item"#, #"\- item"#, "Text\n\\===", "Title\n\\--"] {
             let parsed = Markdown.parse(source)
             #expect(parsed != nil)
             #expect(parsed.flatMap(Markdown.serialize) == source)
@@ -70,6 +70,20 @@ struct HostedFeedbackMarkdownTests {
         let nbsp: [Markdown.Block] = [.prose([.init(text: "\u{00A0}", style: .plain)])]
         #expect(Markdown.parse("\u{00A0}") == nbsp)
         #expect(Markdown.serialize(nbsp) == "\u{00A0}")
+    }
+
+    @Test func emphasisSpanBoundariesMustMatchTheJoinedGraphemeBoundaries() {
+        let misaligned: [Markdown.Block] = [.prose([
+            .init(text: "🇦", style: .plain), .init(text: "🇧🇨", style: .bold)
+        ])]
+        #expect(Markdown.parse("🇦**🇧🇨**") == nil)
+        #expect(Markdown.serialize(misaligned) == nil)
+
+        let aligned: [Markdown.Block] = [.prose([
+            .init(text: "🇦🇧", style: .plain), .init(text: "🇨🇩", style: .bold)
+        ])]
+        #expect(Markdown.parse("🇦🇧**🇨🇩**") == aligned)
+        #expect(Markdown.serialize(aligned) == "🇦🇧**🇨🇩**")
     }
 
     @Test func inlineCodeUsesCommonMarkPaddingAndKeepsInteriorBackticks() {
@@ -122,7 +136,7 @@ struct HostedFeedbackMarkdownTests {
     }
 
     @Test(arguments: [
-        "# Heading", "Heading\n=====", "> A quote", "1. item", "- [ ] task", "    indented code", "before\n***\nafter",
+        "# Heading", "Heading\n=====", "Title\n--", "> A quote", "1. item", "- [ ] task", "    indented code", "before\n***\nafter",
         "| A | B |\n| --- | --- |", "[link](https://example.test)", "![image](url)", "<b>html</b>",
         "before  \nafter", "before\\\nafter", "a &amp; b", "Some ~text~", "Some ~~text~~",
         "See https://example.test", "See www.example.test", "See ftp://example.test", "team@example.test",

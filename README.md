@@ -5,7 +5,7 @@ feature bloat.
 
 Gitter opens a repository and shows its branches, its commit graph and its diffs, refreshed live
 as the working copy changes. You can stage, commit, branch, merge and sync without leaving the
-window. Every action runs through your own `/usr/bin/git`, so your SSH agent, credential helpers,
+window. Every Git command runs through your own `/usr/bin/git`, so your SSH agent, credential helpers,
 hooks and commit signing all work exactly as they do in the terminal.
 
 ![Gitter's main window: the branch button, the sidebar, the lane graph and a diff](docs/screenshots/branches.png)
@@ -58,7 +58,11 @@ The [user guide](docs/GUIDE.md) describes every feature in detail, and the [webs
   It is checked again just before git runs, and the action is refused if anything changed.
 - Every git call Gitter makes is written to `~/Library/Logs/Gitter/gitter.log`, with credentials
   removed from URLs. The log never leaves your Mac.
-- Gitter's only connection of its own is a daily check of GitHub for a newer release. It tells GitHub your IP address and the version you run, and you can turn it off in the Gitter menu.
+- Gitter checks GitHub daily for a newer release. GitHub sees your IP address and the version you
+  run. You can turn off the check in the Gitter menu.
+- Hosted Review sends authenticated HTTPS requests to your configured GitHub or GitLab provider.
+  It sends project and request identifiers to load reviews, and sends feedback text with any
+  revision and line positions needed to save GitLab drafts or post reviews.
 
 The [Safety section of the guide](docs/GUIDE.md#safety) gives the full rules for credentials,
 fetch and push, stash and discard, conflicts, history actions and remotes.

@@ -153,7 +153,7 @@ final class HostedFeedbackDocument {
     }
 
     private var source: String
-    private var richBaseline: (text: NSAttributedString, source: String)?
+    private var richBaseline: (visible: String, blocks: [HostedFeedbackMarkdown.Block], source: String)?
     private(set) var mode: Mode = .richText
     private(set) var text = NSAttributedString()
     private(set) var problem: Problem?
@@ -229,17 +229,19 @@ final class HostedFeedbackDocument {
 
     private var candidate: String? {
         if mode == .markdown { return text.string }
-        if let richBaseline, text.isEqual(to: richBaseline.text), text.string.utf8.elementsEqual(richBaseline.text.string.utf8) {
+        guard let blocks = HostedFeedbackMarkup.blocks(in: text) else { return nil }
+        // Native undo can add layout attributes to the same text and formatting.
+        if let richBaseline, blocks == richBaseline.blocks, text.string.utf8.elementsEqual(richBaseline.visible.utf8) {
             return richBaseline.source
         }
-        return HostedFeedbackMarkup.blocks(in: text).flatMap(HostedFeedbackMarkdown.serialize)
+        return HostedFeedbackMarkdown.serialize(blocks)
     }
 
     private func show(_ markdown: String, preferred: Mode) {
         if preferred == .richText, let blocks = HostedFeedbackMarkdown.parse(markdown) {
             mode = .richText
             text = HostedFeedbackMarkup.attributed(blocks)
-            richBaseline = (text, markdown)
+            richBaseline = (text.string, blocks, markdown)
         } else {
             mode = .markdown
             text = NSAttributedString(string: markdown, attributes: HostedFeedbackMarkup.attributes(.plain))
@@ -630,7 +632,11 @@ private enum HostedFeedbackMarkup {
     }
 
     static func style(in attributes: [NSAttributedString.Key: Any]) -> Style {
-        switch attributes[.hostedStyle] as? String {
+        style(of: attributes[.hostedStyle])
+    }
+
+    private static func style(of value: Any?) -> Style {
+        switch value as? String {
         case "bold": .bold
         case "italic": .italic
         case "boldItalic": .boldItalic
@@ -694,8 +700,8 @@ private enum HostedFeedbackMarkup {
             if length > leading + trailing {
                 var spans: [Span] = []
                 let content = NSRange(location: start + leading, length: length - leading - trailing)
-                text.enumerateAttributes(in: content) { attributes, range, _ in
-                    spans.append(Span(text: raw.substring(with: range), style: style(in: attributes)))
+                text.enumerateAttribute(.hostedStyle, in: content) { value, range, _ in
+                    spans.append(Span(text: raw.substring(with: range), style: style(of: value)))
                 }
                 paragraphs.append(.prose(spans))
             }

@@ -134,6 +134,30 @@ struct HostedFeedbackDocumentTests {
         #expect(stored == "```swift\n\tlet 🧪 = 1\n\n\n```")
     }
 
+    @Test func undoingTypedTextRestoresOriginalMarkdownBytes() throws {
+        let source = "An _italic_ source.\n\n"
+        var stored = source
+        let document = HostedFeedbackDocument(source: stored)
+        let editor = HostedFeedbackTextView(usingTextLayoutManager: true)
+        editor.configure(focusesOnOpen: false)
+        editor.show(document.text, mode: document.mode)
+        editor.edited = { document.edit($0, read: { stored }, write: { stored = $0 }) }
+        let undo = try #require(editor.undoManager)
+        undo.groupsByEvent = false
+        // TextKit can materialize layout attributes while typing and restoring runs.
+        editor.textStorage?.addAttribute(.paragraphStyle, value: NSParagraphStyle.default,
+            range: NSRange(location: 0, length: 1))
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+
+        undo.beginUndoGrouping()
+        editor.insertText(" More", replacementRange: editor.selectedRange())
+        undo.endUndoGrouping()
+        #expect(stored == "An *italic* source. More")
+        undo.undo()
+        #expect(editor.string == "An italic source.")
+        #expect(stored.utf8.elementsEqual(source.utf8))
+    }
+
     @Test func markedTextBlocksSubmissionUntilCommitAndKeepsConflictingEdit() {
         var stored = "Original"
         var composing = false

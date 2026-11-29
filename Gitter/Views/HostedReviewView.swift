@@ -12,7 +12,7 @@ struct HostedReviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let issue = session.issue {
+            if let issue = session.presentedIssue {
                 HStack {
                     Label(HostedReviewWording.issue(issue, provider: session.project?.provider), systemImage: "exclamationmark.circle")
                     Spacer(minLength: 8)

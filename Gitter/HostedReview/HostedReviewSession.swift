@@ -133,6 +133,9 @@ final class HostedReviewSession {
     var canNavigate: Bool { !isWriting && !hasOpenSheet }
     var canChangeTarget: Bool { canNavigate && !hasUnsettledSummary }
     var canOpenRequestLink: Bool { canChangeTarget && project != nil && connection != nil && allowsWrite() }
+    var presentedIssue: Issue? {
+        hasUnsettledSummary && issue == .review(.draftsChanged) ? .unsettledSummary : issue
+    }
     var canPrepareSubmission: Bool {
         guard canEdit, !isDraftEditorOpen, !hasUnsettledSummary, let snapshot, snapshot.verdicts.contains(verdict), !canRetryApproval,
               drafts.allSatisfy({ $0.requiresBrowser != true && draftIsCurrent($0, in: snapshot) })
@@ -303,7 +306,9 @@ final class HostedReviewSession {
 
     func reportBusy() { issue = .busy }
     func reportDraftEditorOpen() { issue = .draftEditorOpen }
-    func reportUnsettledSummary() { issue = .unsettledSummary }
+    func reportUnsettledSummary() {
+        if issue != .review(.draftsChanged) { issue = .unsettledSummary }
+    }
 
     func acknowledgeReconciliation() {
         guard allowsWrite(), !isReading, canNavigate, reconciled, let target else { return }

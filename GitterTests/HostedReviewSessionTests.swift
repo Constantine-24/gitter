@@ -327,6 +327,22 @@ struct HostedReviewSessionTests {
         second.summary = "a stale editor change"
         #expect(second.issue == .review(.draftsChanged))
         #expect(second.summary == "newer text")
+        let project = try #require(second.project)
+        let account = try #require(second.connection)
+        let scope = HostedDraftScope(project: project, accountID: account.identity.id, number: 1)
+        second.setSummaryUnsettled(true, for: scope)
+        second.reportUnsettledSummary()
+        #expect(second.presentedIssue == .unsettledSummary)
+        second.refresh()
+        #expect(second.readTask == nil)
+
+        second.setSummaryUnsettled(false, for: scope)
+        #expect(second.presentedIssue == .review(.draftsChanged))
+        #expect(!second.canEdit)
+        second.refresh()
+        await second.readTask?.value
+        #expect(second.canEdit)
+        #expect(second.summary == "newer text")
         first.refresh()
         await first.readTask?.value
         #expect(first.summary == "newer text")

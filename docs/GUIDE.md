@@ -206,6 +206,10 @@ verdicts depend on the request, account and provider. On older GitLab instances,
 supported saved drafts with the **Review Summary** empty. Use **Open in Browser** to add a review
 summary or request changes when GitLab does not offer those actions in Gitter.
 
+GitLab can treat a line starting with a slash command as a Quick Action on the merge request.
+Gitter blocks drafts and summaries with lines that look like Quick Actions, even inside a fenced
+code block. Copy the text you want to keep and use **Open in Browser** to finish in GitLab.
+
 If GitLab reports that feedback posted and approval still needs attention, use **Retry Approval…**
 when Gitter offers it. It asks for approval again on the reviewed revision. Otherwise, use **Open
 in Browser** to finish the approval. If a write's outcome is uncertain, refresh and check the drafts
@@ -1119,8 +1123,10 @@ in front — while it is in the background AppKit gives the alert no default but
 with only hidden windows opens one empty window, since to you the hidden one is closed.
 
 **Closing during Hosted Review.** Finish the hosted review write, or save or cancel the open
-hosted draft editor, before closing the window. Close the **Open Request Link** sheet before
-closing its window.
+hosted draft editor, before closing the window. A pending **Review Summary** edit also keeps
+the window open. Finish the edit or choose **Retry Saving Summary** when it appears. You can
+copy the text you want to keep and choose **Discard Unsaved Edit…**. Close the **Open Request
+Link** sheet before closing its window.
 
 **Changes not yet resolved.** Closing a window whose Resolve Conflicts holds changes you have not
 resolved asks first: "You have changes in 2 conflicted files that aren't saved. Close anyway?",
@@ -1130,8 +1136,10 @@ Quit**, before the question about a running push; Cancel calls the quit off as D
 and every window stays with its changes (see "Conflicts" above).
 
 **Quit with a sheet up.** ⌘Q, the Dock's Quit and a logout's quit all go through one path. A hosted
-review write or an open hosted draft editor stops Quit. For other sheets, Gitter closes the sheet
-in each window (what was typed in it is lost) and waits until AppKit shows none before continuing.
+review write, an open hosted draft editor or a pending **Review Summary** edit stops Quit. Use the
+steps above to finish the write, save or cancel the draft, or recover the summary. For other sheets,
+Gitter closes the sheet in each window (what was typed in it is lost) and waits until AppKit shows
+none before continuing.
 If a push or another write (publish, force push, a tag pushed, a delete on a remote) is
 running in **any** window, the alert asks whether to Wait, Stop and Quit or not quit — on that
 window, brought back to the front first if it was hidden (on its own, app-modal, if the window is
