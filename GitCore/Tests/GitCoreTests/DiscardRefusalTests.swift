@@ -387,7 +387,7 @@ import Testing
     /// record uses a temporary index and `refs/stash`, neither of which needs that lock. The
     /// files are provably unchanged afterwards, and the failure names a retained record.
     @Test(arguments: [DiscardCase.unstagedModified, .stagedBothLayers])
-    func aLockedIndexRetainsItsRecordAndReportsUnchangedFiles(_ kind: DiscardCase) async throws {
+    func aLockedIndexRetainsItsRecordWithoutCertifyingFileBytes(_ kind: DiscardCase) async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
         try await kind.prepare(repo)
@@ -402,7 +402,7 @@ import Testing
             _ = try await backend.discard(request, trasher: try FakeTrasher(), at: repo.root)
         } throws: { error in
             guard let failure = error as? DiscardFailure else { return false }
-            return failure.filesUnchanged && failure.gitsWords.contains("index.lock") && failure.gitsWords.contains("File exists")
+            return !failure.filesUnchanged && failure.gitsWords.contains("index.lock") && failure.gitsWords.contains("File exists")
         }
 
         assertWorktreeUnchanged(repo, since: worktree)

@@ -45,7 +45,7 @@ extension CLIGitBackend {
         if let operation = try await operationInProgress(at: root) {
             throw StashRefusal.operationInProgress(operation)
         }
-        let status = try await stashStatus(at: root)
+        let status = try await stashStatus(at: root, expandingUntracked: includeUntracked)
         let unmerged = status.files.filter { $0.staged == .unmerged }.map(\.path)
         if !unmerged.isEmpty { throw StashRefusal.unmergedPaths(unmerged) }
         let intentToAdd = try await intentToAddPaths(in: status, at: root)
@@ -83,7 +83,7 @@ extension CLIGitBackend {
             // files by adding nothing (measured) while it cleans the files all the same. Told
             // apart by the files: changes git saves were there before and are gone now.
             if let before, Self.hasChangesAPushSaves(status, includeUntracked: includeUntracked),
-                !Self.hasChangesAPushSaves(try await stashStatus(at: root), includeUntracked: includeUntracked)
+                !Self.hasChangesAPushSaves(try await stashStatus(at: root, expandingUntracked: includeUntracked), includeUntracked: includeUntracked)
             {
                 return .saved(try await listedStash(before, at: root))
             }
@@ -162,10 +162,12 @@ extension CLIGitBackend {
 
     /// The working copy's status, with nested repositories marked — what the refusals read.
     ///
-    /// `--untracked-files=normal`: under `status.showUntrackedFiles=no` an untracked path
-    /// would otherwise look unchanged (M 16).
-    func stashStatus(at root: URL) async throws -> WorkingCopyStatus {
-        let data = try await run(["status", "--porcelain=v2", "-z", "--untracked-files=normal"], cwd: root)
+    /// For a push with `-u`, enumerate individual files so a directory containing only a
+    /// nested repository is distinguishable from one also containing a saveable sibling.
+    /// Both modes override the user's `status.showUntrackedFiles`.
+    func stashStatus(at root: URL, expandingUntracked: Bool = false) async throws -> WorkingCopyStatus {
+        let data = try await run(["status", "--porcelain=v2", "-z",
+                                  expandingUntracked ? "--untracked-files=all" : "--untracked-files=normal"], cwd: root)
         return Self.markingNestedRepositories(in: StatusParser.parse(data), under: root)
     }
 

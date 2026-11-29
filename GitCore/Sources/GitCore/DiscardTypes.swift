@@ -218,6 +218,7 @@ public struct DiscardFailure: Error, Sendable, Hashable {
     /// What failed, in git's words where git said something.
     public let gitsWords: String
 
+    /// True for a recorded refusal before a command that changes the files started.
     public let filesUnchanged: Bool
 
     public init(receipt: DiscardReceipt, gitsWords: String, filesUnchanged: Bool = false) {

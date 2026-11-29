@@ -60,7 +60,7 @@ import Testing
     // MARK: - Discard and its undo
 
     /// Discard All… of 5 000 unstaged files, then Undo: every file back byte for byte, the
-    /// index, HEAD and refs as they were (the record dropped). The sheet's read is the read of
+    /// index, HEAD and all other refs as they were, with the receipt still listed. The sheet reads
     /// the directory, minus the bystander, in the same order.
     @Test func discardAllOfManyUnstagedFilesAndItsUndo() async throws {
         let (repo, selection) = try await Self.manyFiles(staged: false)
@@ -85,7 +85,9 @@ import Testing
         #expect(try await porcelain(repo) == " M \(Self.bystander)\0")
 
         #expect(try await backend.undoDiscard(receipt, trasher: trasher, at: repo.root) == .restored)
-        try await assertRepoUnchanged(repo, since: state, worktree: before)
+        let record = try #require(receipt.record)
+        #expect(try await repo.stashShas() == [record.sha])
+        try await assertRepoUnchanged(repo, since: state.addingFirstStash(record), worktree: before)
     }
 
     /// The same for 5 000 files with a staged and an unstaged layer: the discard puts index and
@@ -115,7 +117,9 @@ import Testing
         #expect(try await porcelain(repo) == "MM \(Self.bystander)\0")
 
         #expect(try await backend.undoDiscard(receipt, trasher: trasher, at: repo.root) == .restored)
-        try await assertRepoUnchanged(repo, since: state, worktree: before)
+        let record = try #require(receipt.record)
+        #expect(try await repo.stashShas() == [record.sha])
+        try await assertRepoUnchanged(repo, since: state.addingFirstStash(record), worktree: before)
     }
 
     /// A directory named beside the files under it, in another batch of the read (index 5 005,
@@ -238,7 +242,7 @@ import Testing
     /// so it never shows the `restore` itself all or nothing. Here a git wrapper adds one path
     /// git does not know to the pathspec file the discard hands `restore` — past the survey,
     /// as a path removed between the two would be — and git refuses every path: no file is
-    /// put back, and the record made for the discard is dropped again.
+    /// put back, and the record made for the discard stays in the list.
     @Test func aPathGitDoesNotKnowInTheRestoresPathspecFileRefusesThemAll() async throws {
         let (repo, selection) = try await Self.manyFiles(staged: false)
         defer { repo.cleanUp() }
@@ -269,18 +273,24 @@ import Testing
         let state = try await RepoState.capture(repo)
 
         let expected = try await backend.discardExpectation(tracked: selection, includingStaged: false, at: repo.root)
-        do {
+        let failure = await #expect(throws: DiscardFailure.self) {
             _ = try await backend.discard(
                 .unstaged(paths: selection, expected: expected), trasher: try FakeTrasher(), at: repo.root)
-            Issue.record("the discard ran with a path git does not know in its pathspec file")
-        } catch let error as GitError {
-            #expect("\(error)".contains("many/missing.txt"), "\(error)")
-        } catch {
-            Issue.record("expected git's own refusal, got \(error)")
         }
+        let record = try #require(failure?.receipt.record)
+        #expect(failure?.gitsWords.contains("many/missing.txt") == true)
+        #expect(failure?.filesUnchanged == false)
         #expect(FileManager.default.fileExists(atPath: wrapperDirectory.appendingPathComponent("restore-ran").path),
                 "the restore never ran, so this proves nothing about it")
-        try await assertRepoUnchanged(repo, since: state, worktree: before)
-        #expect(try await repo.stashRef() == nil, "the record made for the discard was kept")
+        #expect(try await repo.stashShas() == [record.sha])
+        try await assertRepoUnchanged(repo, since: state.addingFirstStash(record), worktree: before)
+    }
+}
+
+private extension RepoState {
+    /// These repositories start with only the main branch. Git lists refs/stash after it.
+    func addingFirstStash(_ record: Stash) -> RepoState {
+        RepoState(head: head, symbolicHead: symbolicHead, index: index,
+                  refs: refs + "\(record.sha) commit\trefs/stash\n")
     }
 }

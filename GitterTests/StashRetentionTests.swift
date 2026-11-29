@@ -6,6 +6,44 @@ import Testing
 
 /// A second worktree changes the shared reflog at the boundary of a real apply.
 @MainActor @Suite struct StashRetentionTests {
+    @Test(.timeLimit(.minutes(10))) func unavailableUndoNamesTheFiledRecordAfterExternalRemoval() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("f", "one\ntwo\nthree\n", "base")
+        try repo.write("f", "one\nchanged\nthree\n")
+        let wrapper = repo.url.appending(path: ".git/git-fail-after-discard")
+        try """
+            #!/bin/sh
+            if [ "$1" = apply ] && [ "$2" = --reverse ]; then
+                /usr/bin/git "$@" && touch .git/discard-applied
+                exit $?
+            fi
+            if [ "$1" = ls-files ] && [ "$2" = -s ] && [ -f .git/discard-applied ]; then exit 1; fi
+            exec /usr/bin/git "$@"
+
+            """.write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        let backend = TestBackend(real: CLIGitBackend(gitPath: wrapper.path))
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        let expected = try await backend.discardExpectation(tracked: ["f"], includingStaged: false, at: repo.url)
+        guard case .diffs(let diffs) = expected else { Issue.record("expected a tracked diff"); return }
+        let diff = try #require(diffs.first)
+        let hunk = try #require(diff.hunks.first)
+        let patch = try #require(PatchBuilder.discardPatch(file: diff, hunkIDs: [hunk.id], lineIDs: nil))
+        let request = DiscardRequest.lines(path: "f", patch: patch, lineCount: 2, expected: expected)
+        let model = DiscardSheetModel(requests: [request], rows: [], destination: "", isAll: false)
+        backend.hook(.discard, .after) { try repo.git("stash", "drop", "stash@{0}") }
+        store.activeSheet = .discard(model)
+        store.confirmDiscard(model)
+        await waitUntilIdle(store)
+        #expect(try String(contentsOf: repo.url.appending(path: "f"), encoding: .utf8) == "one\ntwo\nthree\n")
+        #expect(try repo.git("stash", "list").isEmpty)
+        let notice = try #require(store.stickyNotice)
+        #expect(notice.actions.isEmpty)
+        #expect(notice.text.contains("Gitter filed the copy as \"\(request.recordMessage)\". If it is still listed,"))
+    }
+
     enum Change: CaseIterable { case move, duplicate, removeBefore, removeAfter, unreadableAfter }
 
     @Test(.timeLimit(.minutes(10)), arguments: Change.allCases)

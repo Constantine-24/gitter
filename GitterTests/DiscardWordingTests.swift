@@ -229,8 +229,8 @@ import Testing
         #expect(
             DiscardWording.done([Self.linesUnverified])
                 == "Discarded 3 lines of \"a.txt\". Undo Discard can't check the file, so it is not "
-                + "offered; the copy is in the Stashes list as \"Discarded by Gitter: a.txt\". "
-                + "Stage the file's other changes before you apply it there.")
+                + "offered. Gitter filed the copy as \"Discarded by Gitter: a.txt\". If it is still listed, "
+                + "stage the file's other changes before applying it.")
     }
 
     /// A Trash that failed part-way: the notice names only what did go.

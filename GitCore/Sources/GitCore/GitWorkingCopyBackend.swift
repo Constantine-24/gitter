@@ -159,8 +159,7 @@ public protocol GitWorkingCopyBackend: Sendable {
     ///    Trash, one item at a time.
     ///
     /// When step 4 fails, `DiscardFailure` carries the filed record or the items already in
-    /// the Trash. Tracked failures re-read the expectation to distinguish intact files from a
-    /// partial restore.
+    /// the Trash. A failed tracked write can leave the files partly restored.
     ///
     /// **The window.** Between the stale check and the record, and between the record and step
     /// 4, lie a process start or two in which another program can still edit a file. An edit in

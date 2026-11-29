@@ -120,15 +120,15 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
 
     /// Interpose a second real worktree's push either before the tip is read, or while
     /// the empty entry's trees are inspected. Neither entry belongs to the cleanup path.
-    @Test(arguments: [false, true])
-    func aConcurrentEntryIsNeverCreditedAsTheEmptyPush(afterInspection: Bool) async throws {
+    @Test(arguments: [false, true], ["nested", "outer/nested"])
+    func aConcurrentEntryIsNeverCreditedAsTheEmptyPush(afterInspection: Bool, nested: String) async throws {
         let repo = try await makeRepo()
         defer { repo.cleanUp() }
         let linked = repo.root.appendingPathComponent(".git/linked")
         try await repo.git(["worktree", "add", "-q", "--detach", linked.path, "HEAD"])
         try TestRepo(root: linked).write("g", "neighbour\n")
-        try repo.write("nested/x", "untouched\n")
-        try await TestRepo(root: repo.root.appendingPathComponent("nested")).git(["init", "-q"])
+        try repo.write("\(nested)/x", "untouched\n")
+        try await TestRepo(root: repo.root.appendingPathComponent(nested)).git(["init", "-q"])
         let trigger = afterInspection
             ? #"[ "$1" = rev-parse ] && [ "$#" = 5 ]"#
             : #"[ "$1" = stash ] && [ "$2" = push ]"#
@@ -149,7 +149,22 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
         #expect(entries.map(\.message) == ["neighbour", "empty"])
         let neighbour = try #require(entries.first)
         #expect(try await repo.blob(neighbour.sha, "g") == Data("neighbour\n".utf8))
-        #expect(try repo.bytes("nested/x") == Data("untouched\n".utf8))
+        #expect(try repo.bytes("\(nested)/x") == Data("untouched\n".utf8))
+    }
+
+    @Test func aSiblingOfAWrappedNestedRepositoryIsSaved() async throws {
+        let repo = try await makeRepo()
+        defer { repo.cleanUp() }
+        try repo.write("outer/nested/x", "untouched\n")
+        try await TestRepo(root: repo.root.appendingPathComponent("outer/nested")).git(["init", "-q"])
+        try repo.write("outer/sibling", "save me\n")
+
+        let result = try await backend.stashAll(message: "mixed", includeUntracked: true, at: repo.root)
+        let stash = try #require(try await backend.stashes(at: repo.root).first)
+        #expect(result == .saved(stash))
+        #expect(try await repo.blob("\(stash.sha)^3", "outer/sibling") == Data("save me\n".utf8))
+        #expect(!FileManager.default.fileExists(atPath: repo.root.appendingPathComponent("outer/sibling").path))
+        #expect(try repo.bytes("outer/nested/x") == Data("untouched\n".utf8))
     }
 
     /// A staged change whose worktree was put back to HEAD: W's tree is HEAD's, but the index

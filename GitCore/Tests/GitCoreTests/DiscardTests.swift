@@ -96,7 +96,7 @@ import Testing
                 trasher: try FakeTrasher(), at: repo.root)
         }
         let record = try #require(failure?.receipt.record)
-        #expect(failure?.filesUnchanged == true)
+        #expect(failure?.filesUnchanged == false)
         #expect(failure?.gitsWords.contains("patch does not apply") == true)
         #expect(try await repo.stashShas() == [record.sha])
         #expect(try await RepoState.capture(repo).index == state.index)

@@ -220,9 +220,9 @@ extension CLIGitBackend {
                 break
             }
         } catch {
-            // Distinguish a proved unchanged failure from a partial restore.
-            let unchanged = (try? await currentExpectation(of: request, at: root)) == request.expected
-            throw DiscardFailure(receipt: receipt, gitsWords: Self.gitsWords(error), filesUnchanged: unchanged)
+            // Once the command has started, even equal diffs can hide changed bytes
+            // (for example, line endings normalized by Git). Keep the outcome uncertain.
+            throw DiscardFailure(receipt: receipt, gitsWords: Self.gitsWords(error))
         }
         // The discard is done. What it left is read for the undo's guard; a read that fails
         // now is not a failed discard, so the receipt goes without it, and its undo refuses.

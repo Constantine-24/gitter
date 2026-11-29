@@ -177,9 +177,8 @@ enum DiscardWording {
                 // Only a line discard is not undoable with a record, and its record holds the
                 // whole file: git applies it only once the file's other changes are staged
                 // (final review M2).
-                text += " Undo Discard can't check the file, so it is not offered; the copy is in the "
-                    + "Stashes list as \"\(record.message)\". Stage the file's other changes before "
-                    + "you apply it there."
+                text += " Undo Discard can't check the file, so it is not offered. Gitter filed the copy as "
+                    + "\"\(record.message)\". If it is still listed, stage the file's other changes before applying it."
             }
         }
         if let operation, tracked.contains(where: { isUndoable($0) && isWholeFile($0.request) }) {
