@@ -1,0 +1,190 @@
+import Foundation
+import GitCore
+import Testing
+
+@testable import Gitter
+
+@MainActor @Suite struct LocalMutationOutcomeTests {
+    @Test(.timeLimit(.minutes(10))) func heldCommitAndRefreshPublishOnlyTheFinalResult() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "base\n", "base")
+        try repo.write("a.txt", "edited\n")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        store.draft.subject = "A held commit"
+        let commit = backend.hold(.commit)
+        store.commit()
+        try #require(await waitUntil("commit is held") { commit.waiting })
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
+        #expect(store.localMutationOutcome(for: id) == nil)
+
+        let refresh = backend.hold(.snapshot)
+        commit.release()
+        try #require(await waitUntil("the post-commit refresh is held") { refresh.waiting })
+        #expect(store.activeLocalMutationID == id)
+        #expect(store.localMutationOutcome(for: id) == nil)
+        #expect(store.draft.subject == "A held commit")
+
+        refresh.release()
+        await waitUntilIdle(store)
+        let outcome = try #require(store.localMutationOutcome(for: id))
+        #expect(outcome.commitID == (try repo.git("rev-parse", "HEAD")).trimmingCharacters(in: .newlines))
+        #expect(outcome.disposition == .completed)
+        #expect(store.draft.subject.isEmpty)
+        #expect(store.activeLocalMutationID == nil)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func refreshFailureAfterCommitRequiresAttention() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "base\n", "base")
+        try repo.write("a.txt", "edited\n")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        store.draft.subject = "Commit before a failed refresh"
+        let commit = backend.hold(.commit)
+        store.commit()
+        try #require(await waitUntil("commit is held") { commit.waiting })
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
+        backend.fail(.snapshot, with: SnapshotUnavailable())
+        commit.release()
+        await waitUntilIdle(store)
+
+        let outcome = try #require(store.localMutationOutcome(for: id))
+        #expect(outcome.disposition == .needsAttention)
+        #expect(outcome.resultText?.contains("snapshot unavailable") == true)
+        #expect(outcome.commitID == (try repo.git("rev-parse", "HEAD")).trimmingCharacters(in: .newlines))
+        #expect(store.draft.subject.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func partialDiscardKeepsUndoInTheOutcome() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "base\n", "base")
+        try repo.write("a.txt", "edited\n")
+        try repo.write("u.txt", "untracked\n")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        store.requestDiscardAllUnstaged()
+        try #require(await waitUntil("discard confirmation is ready") { store.activeSheet != nil })
+        guard case .discard(let model) = store.activeSheet else {
+            Issue.record("expected a discard confirmation")
+            return
+        }
+        let first = backend.hold(.discard)
+        let changed = Recorded(false)
+        backend.hook(.discard, .after) {
+            if !changed.exchange(true) { try repo.write("u.txt", "changed while discarding\n") }
+        }
+        store.confirmDiscard(model)
+        try #require(await waitUntil("first discard is held") { first.waiting })
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
+        first.release()
+        await waitUntilIdle(store)
+
+        let outcome = try #require(store.localMutationOutcome(for: id))
+        #expect(outcome.disposition == .needsAttention)
+        #expect(outcome.resultText?.contains("The untracked files were not moved to the Trash") == true)
+        let recovery = try #require(outcome.recoveryNotice)
+        #expect(store.stickyNotice == recovery)
+        guard case .undoDiscard(let receipts) = recovery.actions.first else {
+            Issue.record("Undo Discard was unavailable")
+            return
+        }
+        #expect(receipts.flatMap(\.request.paths) == ["a.txt"])
+        #expect(try repo.git("diff", "--", "a.txt").isEmpty)
+        #expect(try String(contentsOf: repo.url.appending(path: "u.txt"), encoding: .utf8) == "changed while discarding\n")
+    }
+
+    @Test(.timeLimit(.minutes(10))) func remotePushOwnsNoLocalMutation() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        _ = try HeldTransport.remoteOneCommitBehind(repo)
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        let push = backend.hold(.push)
+        store.push()
+        try #require(await waitUntil("push is held") { push.waiting })
+        #expect(store.isMutating)
+        #expect(store.activeLocalMutationID == nil)
+        push.release()
+        await waitUntilIdle(store)
+        #expect(store.activeLocalMutationID == nil)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func reopenedStoreDropsOldMutationResult() async throws {
+        let first = try ScratchRepo()
+        defer { first.remove() }
+        try first.commit("a.txt", "base\n", "base")
+        try first.write("a.txt", "edited\n")
+        let second = try ScratchRepo()
+        defer { second.remove() }
+        try second.commit("b.txt", "new repository\n", "new repository")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(first, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        let refresh = backend.hold(.snapshot)
+        store.draft.subject = "Commit in first repository"
+        store.commit()
+        let oldID = try #require(store.activeLocalMutationID)
+        try #require(await waitUntil("the first repo's post-commit refresh is held") { refresh.waiting })
+        store.setLocalQuitPending(true)
+        store.open(second.url)
+        #expect(store.root?.path == first.url.path)
+        #expect(store.activeLocalMutationID == oldID)
+        store.setLocalQuitPending(false)
+        store.open(second.url)
+        store.draft.subject = "Draft for second repository"
+        refresh.release()
+        await waitUntilIdle(store)
+
+        #expect(store.root?.path == second.url.path)
+        #expect(store.activeLocalMutationID == nil)
+        #expect(store.localMutationOutcome(for: oldID) == nil)
+        #expect(store.draft.subject == "Draft for second repository")
+    }
+
+    @Test(.timeLimit(.minutes(10))) func pendingQuitFencesFreshLocalAndRemoteWrites() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        _ = try HeldTransport.remoteOneCommitBehind(repo)
+        try repo.write("u.txt", "untracked\n")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+
+        store.setLocalQuitPending(true)
+        store.stageAll()
+        store.push()
+        await waitUntilIdle(store)
+        #expect(try repo.git("diff", "--cached", "--name-only").isEmpty)
+        #expect(try repo.git("rev-list", "--count", "origin/main..HEAD").trimmingCharacters(in: .newlines) == "1")
+
+        store.setLocalQuitPending(false)
+        store.stageAll()
+        await waitUntilIdle(store)
+        #expect(try repo.git("diff", "--cached", "--name-only").trimmingCharacters(in: .newlines) == "u.txt")
+    }
+
+    private struct SnapshotUnavailable: LocalizedError {
+        var errorDescription: String? { "snapshot unavailable" }
+    }
+}

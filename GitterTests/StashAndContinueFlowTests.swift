@@ -234,7 +234,7 @@ import Testing
 
     /// RF4: the branch's upstream changed between the answer and the retry. The answer was about
     /// `origin/main`, so the retry asks again, about the new upstream.
-    @Test(.timeLimit(.minutes(10))) func aRetriedPullAsksAgainWhenTheUpstreamChanged() async throws {
+    @Test(.timeLimit(.minutes(10))) func stashContinuationWithNewConfirmationRequiresAttention() async throws {
         let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: true)
         defer { repo.remove() }
         let (store, _, fetches, cleanup) = await Self.countingStore(repo)
@@ -251,6 +251,8 @@ import Testing
         await waitUntilIdle(store)
         let head = try #require(store.headSha)
         store.stashAndContinue()
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
         await waitUntilIdle(store)
 
         #expect(store.stashes.count == 1)
@@ -261,6 +263,39 @@ import Testing
         #expect(try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines) == head)
         #expect(throws: (any Error).self) { try repo.git("merge-base", "--is-ancestor", remoteSha, "HEAD") }
         #expect(fetches.value == 1)
+        let outcome = try #require(store.localMutationOutcome(for: id))
+        #expect(outcome.disposition == .needsAttention)
+        #expect(outcome.confirmation == .pullDiverged(ahead: 1, behind: 1, upstream: "other"))
+    }
+
+    @Test(.timeLimit(.minutes(10))) func stashContinuationKeepsTheOriginalIdentity() async throws {
+        let (repo, sha) = try Self.repoWithAFeatureOnOrigin()
+        defer { repo.remove() }
+        let (store, backend, _, cleanup) = await Self.countingStore(repo)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        store.track(remoteBranch: "origin/feature")
+        await waitUntilIdle(store)
+        try #require(store.offeredStashAndContinue?.action == .track("origin/feature"))
+        let retry = backend.hold(.trackRemoteBranch)
+        store.stashAndContinue()
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
+
+        let retryParked = await waitUntil("stash finishes or its retry parks") { retry.waiting || !store.isMutating }
+        try #require(retryParked && retry.waiting)
+        #expect(store.activeLocalMutationID == id)
+        #expect(store.localMutationOutcome(for: id) == nil)
+        retry.release()
+        await waitUntilIdle(store)
+
+        #expect(store.headSha == sha)
+        let filed = try #require(store.stashes.first)
+        let outcome = try #require(store.localMutationOutcome(for: id))
+        #expect(outcome.disposition == .needsAttention)
+        #expect(outcome.recoveryNotice?.actions == [.popStash(filed)])
+        #expect(store.stickyNotice == outcome.recoveryNotice)
     }
 
     /// Ruling 9: the answer was about `main`. A terminal switching to another branch that tracks

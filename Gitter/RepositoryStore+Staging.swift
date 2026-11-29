@@ -132,9 +132,12 @@ extension RepositoryStore {
     func mutate(
         _ work: @escaping @MainActor (Backend, URL) async throws -> Void,
         applyingClipboardPatch: Bool = false,
+        actionName: String? = nil,
         onSuccess: (@MainActor () -> Void)? = nil
     ) {
-        mutate(result: work, applyingClipboardPatch: applyingClipboardPatch) { (_: Void) in onSuccess?() }
+        mutate(result: work, applyingClipboardPatch: applyingClipboardPatch, actionName: actionName) {
+            (_: Void) in onSuccess?()
+        }
     }
 
     /// `mutate`, for a command that answers something the store then has to act on — a merge's
@@ -148,9 +151,12 @@ extension RepositoryStore {
     func mutate<Result>(
         result work: @escaping @MainActor (Backend, URL) async throws -> Result,
         applyingClipboardPatch: Bool = false,
+        actionName: String? = nil,
+        commitID: (@MainActor (Result) -> String)? = nil,
         onSuccess: @escaping @MainActor (Result) -> Void
     ) {
-        guard let root, let generation = beginMutation(applyingClipboardPatch: applyingClipboardPatch) else { return }
+        guard let root, let id = beginLocalMutation(actionName: actionName, applyingClipboardPatch: applyingClipboardPatch)
+        else { return }
 
         Task { @MainActor in
             var failure: Error?
@@ -161,9 +167,12 @@ extension RepositoryStore {
                 failure = error
             }
 
-            await refresh()
-            if let result, failure == nil, self.generation == generation { onSuccess(result) }
-            finishMutation(generation: generation, failure: failure)
+            guard generation == id.generation else { return }
+            let refreshFailure = await refreshWithFailure()
+            finishLocalMutation(id, failure: failure, refreshFailure: refreshFailure,
+                commitID: result.flatMap { commitID?($0) }, onSuccess: {
+                    if let result { onSuccess(result) }
+                })
         }
     }
 }

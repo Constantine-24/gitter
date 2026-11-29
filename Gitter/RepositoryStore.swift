@@ -26,10 +26,12 @@ final class RepositoryStore {
     private(set) var lastError: String? {
         // Every banner, as it is set — ~13 places assign it — told once (P1 Task 2).
         didSet {
+            errorWriteCount += 1
             copyAllChangesOwnsError = false
             tell("banner", lastError, was: oldValue)
         }
     }
+    @ObservationIgnored private var errorWriteCount = 0
     @ObservationIgnored private var copyAllChangesOwnsError = false
     private(set) var gitMissing = false
     var selection: Selection = .workingCopy {
@@ -167,6 +169,15 @@ final class RepositoryStore {
     /// `finishMutation(generation:failure:)`, kept in this file so their write to it stays
     /// `private(set)`.
     private(set) var isMutating = false
+    private(set) var isLocalQuitPending = false
+    private var localMutation: LocalMutation?
+    private var lastLocalMutationOutcome: LocalMutationOutcome?
+    @ObservationIgnored private var localMutationSequence = 0
+    @ObservationIgnored private var admittingLocalContinuation = false
+
+    var activeLocalMutationID: LocalMutationID? { localMutation?.id }
+    var activeLocalMutationActionName: String? { localMutation?.actionName }
+
     /// Set for a confirmed clipboard apply through its refresh and final banner or notice.
     private(set) var isApplyingClipboardPatch = false
 
@@ -564,7 +575,7 @@ final class RepositoryStore {
     var worktreeCheckTask: Task<Void, Never>?
     /// The most recently scheduled snapshot load; new ones chain behind it. See `refresh()`.
     // internal (not private), bookkeeping only, views must not touch this: used by +Refresh.swift
-    var lastRefresh: Task<Void, Never>?
+    var lastRefresh: Task<String?, Never>?
     /// True while a chained load exists that has not begun reading git yet.
     // internal (not private), bookkeeping only, views must not touch this: used by +Refresh.swift
     var refreshIsQueued = false
@@ -607,7 +618,7 @@ final class RepositoryStore {
 
     func open(_ url: URL) {
         // A closed window's store opens nothing again (RF3): its window is gone.
-        guard !isClosed, !refuseHostedReviewInterruption() else { return }
+        guard !isClosed, !isLocalQuitPending, !refuseHostedReviewInterruption() else { return }
         guard !isApplyingClipboardPatch else {
             showStickyError(ClipboardPatchWording.openWhileApplying)
             return
@@ -715,6 +726,8 @@ final class RepositoryStore {
         // `finishMutation` stale, and a stale one returns early — so without this the flag
         // would stay set for the new repository and every button would stay disabled.
         isMutating = false
+        localMutation = nil
+        lastLocalMutationOutcome = nil
         // A transfer for the previous repository is of no use to this one, and its lane must not
         // make this one's Fetch and Push read "busy". Its task drops its own result on the
         // generation below.
@@ -801,6 +814,7 @@ final class RepositoryStore {
     func close() {
         guard !isClosed, !refuseHostedReviewInterruption() else { return }
         isClosed = true
+        lastLocalMutationOutcome = nil
         cancelWorkingCopyReview()
         cancelHostedReview()
         watcher?.stop()
@@ -829,7 +843,10 @@ final class RepositoryStore {
         dismissNotice()
         stickyNotice = nil
         if let remoteActivity, !remoteActivity.isWrite { cancelRemoteActivity() }
-        if remoteActivity == nil { generation += 1 }
+        if remoteActivity == nil {
+            generation += 1
+            localMutation = nil
+        }
     }
 
     /// Whether the file watcher is running: from `open()` until the next one, or `close()`.
@@ -1079,6 +1096,83 @@ final class RepositoryStore {
 
     // MARK: - Mutation bookkeeping
 
+    private struct LocalMutation {
+        let id: LocalMutationID
+        let actionName: String?
+        var recoveryNotice: Notice?
+    }
+
+    func setLocalQuitPending(_ pending: Bool) {
+        isLocalQuitPending = pending
+        if !pending { lastLocalMutationOutcome = nil }
+    }
+
+    func localMutationOutcome(for id: LocalMutationID) -> LocalMutationOutcome? {
+        guard lastLocalMutationOutcome?.id == id else { return nil }
+        return lastLocalMutationOutcome
+    }
+
+    func beginLocalMutation(actionName: String? = nil, applyingClipboardPatch: Bool = false) -> LocalMutationID? {
+        let continuing = admittingLocalContinuation
+        guard let generation = beginMutation(applyingClipboardPatch: applyingClipboardPatch) else { return nil }
+        if continuing, let localMutation {
+            admittingLocalContinuation = false
+            return localMutation.id
+        }
+        localMutationSequence += 1
+        let id = LocalMutationID(generation: generation, sequence: localMutationSequence)
+        localMutation = LocalMutation(id: id, actionName: actionName)
+        lastLocalMutationOutcome = nil
+        return id
+    }
+
+    func finishLocalMutation(
+        _ id: LocalMutationID, failure: Error?, refreshFailure: String?, commitID: String? = nil,
+        onSuccess: (() -> Void)? = nil, followUp: (() -> Void)? = nil
+    ) {
+        guard let active = localMutation, active.id == id, generation == id.generation else { return }
+        if isClosed {
+            finishMutation(generation: id.generation, failure: failure)
+            localMutation = nil
+            return
+        }
+        let priorErrorWrites = errorWriteCount
+        let priorNotice = notice
+        let priorStickyNotice = stickyNotice
+        let priorSheet = activeSheet
+
+        if failure == nil { onSuccess?() }
+        finishMutation(generation: id.generation, failure: failure)
+
+        if let followUp, refreshFailure == nil || !isLocalQuitPending {
+            if stickyNotice != priorStickyNotice { localMutation?.recoveryNotice = stickyNotice }
+            // Only the already-authorized synchronous retry can reclaim this identity.
+            admittingLocalContinuation = true
+            followUp()
+            admittingLocalContinuation = false
+            if isMutating { return }
+        }
+
+        defer { localMutation = nil }
+        guard isLocalQuitPending else { return }
+        let newNotice = notice != priorNotice ? notice : nil
+        let newStickyNotice = stickyNotice != priorStickyNotice ? stickyNotice : nil
+        let recovery = newStickyNotice ?? active.recoveryNotice
+        let confirmation = activeSheet != priorSheet ? activeSheet : nil
+        let message = errorWriteCount != priorErrorWrites ? lastError : nil
+        let operation = operationPlaceSentence ?? (hasUnmergedFiles ? LocalMutationWording.unresolvedConflicts : nil)
+        let requiresAttention = message != nil || refreshFailure != nil || confirmation != nil || operation != nil
+            || newNotice?.tone == .warning || newNotice?.keep == true || recovery?.tone == .warning
+            || recovery?.keep == true || recovery?.actions.isEmpty == false
+        let resultText = [message, refreshFailure.map(LocalMutationWording.refreshFailed)]
+            .compactMap { $0 }.joined(separator: "\n")
+        lastLocalMutationOutcome = LocalMutationOutcome(
+            id: id, actionName: active.actionName, commitID: commitID,
+            disposition: requiresAttention ? .needsAttention : .completed,
+            resultText: resultText.isEmpty ? (operation ?? newNotice?.text ?? recovery?.text) : resultText,
+            recoveryNotice: recovery, confirmation: confirmation)
+    }
+
     /// Claims the store for one git write, returning the generation to hand back to
     /// `finishMutation`, or nil when it cannot be claimed: no repository, or a mutation is
     /// already running (mutations are serialized, which is also what disables the buttons).
@@ -1087,7 +1181,7 @@ final class RepositoryStore {
     /// the staging API lives in another file, where `private(set)` would not reach.
     // internal (not private): used by +Staging.swift's `mutate()`
     func beginMutation(applyingClipboardPatch: Bool = false) -> Int? {
-        guard root != nil, !isMutating else { return nil }
+        guard root != nil, !isClosed, !isMutating, !isLocalQuitPending || admittingLocalContinuation else { return nil }
         isMutating = true
         isApplyingClipboardPatch = applyingClipboardPatch
         if selection == .workingCopy { cancelCopyAllChanges() }
@@ -1212,7 +1306,8 @@ final class RepositoryStore {
     /// fetch (which a user's claim stops instead), the mutation slot held.
     // internal (not private): used by +Tags.swift's `confirmDeleteRemoteTag`
     func laneClaimRefusal(_ kind: RemoteActivity.Kind, holdingMutation: Bool) -> String? {
-        Self.laneClaimRefusal(
+        if isLocalQuitPending { return LocalMutationWording.quitPending }
+        return Self.laneClaimRefusal(
             kind, holdingMutation: holdingMutation, isTerminating: isTerminating,
             remoteActivity: remoteActivity, isMutating: isMutating)
     }
@@ -1253,7 +1348,7 @@ final class RepositoryStore {
         _ kind: RemoteActivity.Kind, remote: String?, holdingMutation: Bool, quiet: Bool = false
     ) -> (lane: RemoteLane, preempted: Task<Void, Never>?)? {
         // A closed window's store claims nothing, and says nothing: nobody would see it.
-        guard root != nil, !isClosed else { return nil }
+        guard root != nil, !isClosed, !isLocalQuitPending else { return nil }
         guard !isTerminating else {
             if !quiet, kind != .autoFetch { showStickyError(RemoteWording.refusedWhileQuitting) }
             return nil
