@@ -122,6 +122,7 @@ extension RepositoryStore {
     /// The banner's Stash and Continue. Does nothing unless the banner on screen is the refusal
     /// the offer was made for (`offeredStashAndContinue`).
     func stashAndContinue() {
+        guard !isLocalQuitPending else { return }
         guard let offer = offeredStashAndContinue else { return }
         if let reason = stashAndContinueBlockedReason {
             // The button is off already; a stale call still says why rather than nothing.
@@ -131,7 +132,7 @@ extension RepositoryStore {
         // Not `mutate`: its `onSuccess` runs while the slot is still held, and the retry must
         // claim the slot itself. Here the release and the retry happen in one synchronous run
         // on the main actor, so nothing can take the slot between them.
-        guard let root, let generation = beginMutation() else { return }
+        guard let root, let id = beginLocalCommand(actionName: StashWording.continueButton)?.localID else { return }
         Task { @MainActor [self] in
             var failure: Error?
             var outcome: StashPushOutcome?
@@ -144,19 +145,24 @@ extension RepositoryStore {
             } catch {
                 failure = error
             }
-            await refresh()
-            finishMutation(generation: generation, failure: failure)
-            guard self.generation == generation, failure == nil, let outcome else { return }
-            continueAfterStash(outcome, offer: offer)
+            guard generation == id.generation else { return }
+            let refreshFailure = await refreshWithFailure()
+            let retryAction: (() -> Void)? = if case .saved = outcome {
+                { self.retry(offer.action) }
+            } else {
+                nil
+            }
+            finishLocalMutation(id, failure: failure, refreshFailure: refreshFailure, onSuccess: {
+                if let outcome { self.showStashContinuation(outcome, offer: offer) }
+            }, followUp: retryAction)
         }
     }
 
-    private func continueAfterStash(_ outcome: StashPushOutcome, offer: StashAndContinueOffer) {
+    private func showStashContinuation(_ outcome: StashPushOutcome, offer: StashAndContinueOffer) {
         switch outcome {
         case .saved(let stash):
             showStickyNotice(
                 Notice(text: StashWording.continued(stash: stash), actions: [.popStash(stash)]))
-            retry(offer.action)
         case .nothingToSave:
             showStickyError(StashWording.continueNothingStashed(offer))
         case .savedWithError(let stash, let gitsWords, let trashed):

@@ -99,7 +99,7 @@ struct NewBranchSheet: View {
         guard canCreate else { return }
         // First, because `createBranch` does not close its own sheet — and because the sheet it
         // may open in a moment (the detached-HEAD confirmation) must not be cleared by this.
-        store.activeSheet = nil
+        guard store.dismissSheetForMutation() else { return }
         store.createBranch(
             named: BranchNameValidator.trim(name), startPoint: startPoint,
             switchTo: switchesToIt)

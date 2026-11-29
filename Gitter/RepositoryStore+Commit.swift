@@ -6,8 +6,10 @@ extension RepositoryStore {
 
     func commit() {
         guard draft.canCommit else { return }
+        let submittedFields = (draft.subject, draft.body, draft.amend)
         let message = draft.message
         let amend = draft.amend
+        let actionName = amend ? LocalMutationWording.amendCommit : LocalMutationWording.commit
 
         // A rebase, cherry-pick or revert stop is concluded by Continue, never by `commit -F`:
         // during a rebase it loses the original author, and after a single pick it breaks the
@@ -60,17 +62,19 @@ extension RepositoryStore {
         // keeps that from happening through the app's own controls.
         let allTracked = stagedFiles.isEmpty && !amend && operationInProgress == nil
 
-        mutate { backend, root in
-            _ = try await backend.commit(
+        mutate(result: { backend, root in
+            try await backend.commitAcknowledged(
                 message: message, amend: amend, allTracked: allTracked, at: root)
-        } onSuccess: { [self] in
+        }, actionName: actionName, acknowledgment: LocalQuitWording.completed(actionName), onSuccess: { [self] _ in
             // Only when git accepted the commit (a rejection — hook, signing, nothing to
             // commit — throws, leaving the draft as typed), and only while this is still the
             // repository it was committed to; see `mutate`.
-            draft.reset()
-            syncDraftWithOperation(restart: true)
+            if (draft.subject, draft.body, draft.amend) == submittedFields {
+                draft.reset()
+                syncDraftWithOperation(restart: true)
+            }
             select(.workingCopy)
-        }
+        })
     }
 
     /// Why the composer's Commit is off beyond an empty subject or a running change: a file still

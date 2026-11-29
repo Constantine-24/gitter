@@ -80,7 +80,7 @@ extension RepositoryStore {
     /// path-limited one.
     func confirmStash(message: String, includeUntracked: Bool, onlySelected: Bool) {
         guard case .stash(let selected) = activeSheet else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         mutate(result: { backend, root in
             try await Self.reportingStash(.stash, nil, root: root) {
@@ -205,7 +205,7 @@ extension RepositoryStore {
     /// place.
     func confirmDropStash(_ stash: Stash) {
         guard case .dropStash(let shown) = activeSheet, shown == stash else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate({ backend, root in
             try await Self.reportingStash(.drop, stash, root: root) {
                 try await backend.drop(stash, at: root)

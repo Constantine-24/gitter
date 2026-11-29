@@ -21,7 +21,7 @@ How Gitter is built, packaged and tested, how the code is laid out, and the debu
 | History actions | A plan read first (order, left out, may be skipped, replayed, already pushed), shown on a sheet, made again by the run and refused on any difference; full commit ids and `refs/…` names in every vector; tags deleted by compare-and-delete with the receipt kept in the app | A sheet is a promise only if the run checks it; a short name can mean a tag; tags have no reflog |
 | Navigation | Compare reads both tips to ids once and every count, list and diff from those ids (`log --left-only` / `--right-only` over the symmetric range, the changes by `diff-tree` from the merge base); worktree removal behind Gitter's own check, made again in full before git runs, with git's settings forced; worktrees added only on a branch named in full and read back | A branch can move mid-read; a two-dot `log` disagrees with the count under clock skew; `worktree remove` deletes ignored files, hidden edits and nested repositories without asking, and `worktree add` creates or detaches what it guesses |
 | Windows | `WindowGroup(for: RepositoryWindow.self)`, one `RepositoryStore` per window made by `@State private var store = AppModel.windows.makeStore()`; a `WindowRegistry` routes every open; Gitter's own reopen list, restoration off; a window still writing or mid-change hides instead of closing (`WindowCloseProxy` as its delegate) and comes back on the next open of its repository | A store per window keeps sheets, lanes and fetch schedules apart; routing keeps one index to one store; restoration cannot be told what Gitter's list knows, and a killed launch could leave state that restores no window; a hidden window's live store is the one an open finds, so its work is never run twice nor its ending lost |
-| Quit | One `QuitFlow` (menu, quit Apple Event, harness), which closes every sheet and waits for AppKit to show none before terminating through `QuitGuard`, which checks every window; the quit Apple Event's reply held until the outcome; its alerts raised from a run-loop timer (`ModalAlert`) | AppKit does not ask the app whether it may quit while a window has a sheet attached; a logout learns only from the reply that the user said Don't Quit; an alert run from a main-queue block would hold up every other window's work |
+| Quit | One `QuitFlow` for menu, quit Apple Event, delegate and harness. `LocalQuitRequest` tracks running local writes across stores and shows their results in a modeless `LocalQuitPanel`. A confirmed quit closes ordinary sheets, then terminates through `QuitGuard` for drafts and remote activity. Each held quit Apple Event is answered once | Local writes, their refreshes and their completion handlers need the regular run loop. AppKit's termination loop can hold up that work, and an attached sheet can prevent AppKit from asking the delegate at all. The event reply tells the sender whether Quit went ahead |
 | Packaging and the log | A script that builds from a clean tree only, with the commit count as the build number and the commit in `Info.plist`, re-signs with the identity you name, checks the result before the DMG and can notarize it; the log fed by a `CommandLog` sink at `CLIGitBackend`'s three git seams, written by one serial queue, never installed under the test host | Every DMG maps to a commit and says which in About; an ad-hoc identity is the binary's hash, so every build would lose macOS's folder grants; one place sees every git call, and a queue keeps the order lines were given in from any thread |
 | Syntax colours | Tree-sitter through its Swift binding, in a local `Syntax` package with one package per grammar, every version exact; queries run off the main actor, per file, after the diff or the columns are already on screen; only the colour of code characters changes, and a line whose text is not the line the colours were read from stays plain | A parser reads the file, so no regular expressions to get wrong on nested strings and comments; exact pins give the same code from every resolve without a committed `Package.resolved`; a diff that shows later than before, or a colour at the wrong offset, is worse than none |
 | Scope | Browsing, diffs, staging, commit, branch and remote operations, stash and discard, conflict resolution and continuing an operation, cherry-pick, revert, rebase onto a commit, tags, remotes housekeeping, the sidebar filter, comparing branches and worktrees, syntax colours for 18 languages, and the sidebar's recent branches, branch folders and folding are done | Each milestone keeps the promise before it adds the next way to lose work |
@@ -183,7 +183,12 @@ a refused `track`, `detach` and create-and-switch, and a Continue refusal, its s
 windows' stores, `WindowRegistry` routing and the reopen list, `QuitFlow` and `QuitGuard` over
 several stores, the quit Apple Event's replies (over a recording fake of the reply seam) and a
 window closed while its push is still running (a push held by a `receivepack` script until the
-test lets it go) are tested the same way.
+test lets it go) are tested the same way. `LocalMutationOutcomeTests` holds a commit and its
+refresh separately, checks attention after a failed refresh, and checks that a partial discard
+keeps Undo Discard. `LocalQuitFlowTests` covers cancellation and timeout, hidden-window results,
+remote failures and pull integration during the wait, confirmed housekeeping, write admission,
+drafts, and held Apple Event replies. `LocalQuitPresentationTests` checks the panel's controls,
+including Keep Open as the default after success and Show Repository for affected repositories.
 
 **A test backend over real git.** `TestBackend` (GitterTests) forwards every one of the twelve
 backend protocols' 112 calls to a real `CLIGitBackend` on the test's scratch repository, and lets a
@@ -600,7 +605,8 @@ Gitter/                   macOS app (SwiftUI)
   WindowCloseProxy.swift     The window delegate that answers a close: hide a busy window,
                               ask about the window's changed drafts first, forward everything
                               else to SwiftUI's own delegate
-  RepositoryStore.swift      @Observable @MainActor store: snapshot + selection state
+  RepositoryStore.swift      @Observable @MainActor store: snapshot, selection, mutation claim
+                              and the result it publishes for a pending quit
   RepositoryStore+Opening.swift   Opening a repository, checking git is there
   RepositoryStore+Refresh.swift   Debounced, coalesced snapshot reloading
   RepositoryStore+Detail.swift    Loading the detail pane's files and diff
@@ -658,8 +664,14 @@ Gitter/                   macOS app (SwiftUI)
   AutoFetchScheduler.swift   When the quiet automatic fetch runs (the store decides what it does)
   QuitGuard.swift            Quitting while a lane is busy, in any window: stop, or ask first;
                               before that, the question about changed drafts in every window
-  QuitFlow.swift             The one way to quit: close every sheet, wait for AppKit to show
-                              none, then terminate
+  QuitFlow.swift             Quit entry points, local wait and confirmation on the regular
+                              run loop, then sheet dismissal and AppKit termination
+  LocalQuitRequest.swift     Tracks the exact writes and their results across stores, retains
+                              hidden result owners and coordinates admission of new work
+  LocalMutationOutcome.swift  A local write's identity (repository generation and sequence),
+                              result, recovery notice and follow-up confirmation
+  LocalQuitPanel.swift       The modeless AppKit panel for the wait, results and recovery
+  LocalQuitWording.swift     The panel's titles, actions and operation status text
   QuitEventReplies.swift     The quit Apple Event's held replies and the seam that answers them
   AppLog.swift               The diagnostics log at the composition root: the writer (none under
                               the test host), GitCore's sink and the stores' EventLog, the launch
@@ -777,7 +789,8 @@ GitterTests/              The app's tests (Swift Testing, hosted by Gitter.app):
                           the stash and continue flows, the stash drop race and an injected
                           failure, the window registry, open routing and the reopen list,
                           closing and hiding a window, requests during a change, `QuitFlow`,
-                          `QuitGuard` and the quit event's replies, `ModalAlert`, the
+                          `QuitGuard` and the quit event's replies, local write outcomes and
+                          the local Quit panel's controls, `ModalAlert`, the
                           diagnostics log's events, and the harness's control registry; the
                           log's lines, file and About panel need no git
 ```
@@ -853,7 +866,7 @@ write your real one.
 | `GITTER_DEBUG_BRANCH_ACTION=<step>[;<step>…]` | run branch actions and open their sheets (see below) — the sidebar's context menus are AppKit menus that in-process clicks cannot open |
 | `GITTER_DEBUG_THEN=<step>[;<step>…]` | more branch steps, run **after** the clicks and keys — what a click on a toolbar button did: `idle;snapshot:after-click` |
 | `GITTER_DEBUG_AUTOFETCH=<interval>[,<timeout>]` | run the automatic fetch every `<interval>` seconds instead of 10 minutes, stopping each one after `<timeout>` seconds (default 120) instead of 2 minutes — so a script sees several ticks. Every tick and every ending prints an `AUTOFETCH …` line, naming the store (`store 1`); `STORES built: <n>, registered: <m>` lines at launch and on every open event say how many stores were built and how many the window registry made — each window has one, so built and registered must be equal, and the line says so when a store was built outside the registry |
-| `GITTER_DEBUG_QUIT_WAIT=<seconds>` | how long **Wait**, in the quit alert, waits for a write before calling the quit off with a banner, instead of 10 minutes — so a script can reach the bound with a slow scratch transport |
+| `GITTER_DEBUG_QUIT_WAIT=<seconds>` | replaces the ten-minute bound for the local Quit wait and the remote quit alert's **Wait**, so a script can reach it with a held write |
 | `GITTER_DEBUG_UPDATE_FEED=<url>` | the update checker's feed instead of GitHub's API: a `file://` path to a JSON file shaped like the latest-release answer, or an `http://127.0.0.1:<port>/` URL. Any other value (an empty one, a remote one) checks nothing rather than fall back to GitHub. With no such value a scripted launch has no checker, and the `update:` steps log `no update checker` and do nothing |
 | `GITTER_DEBUG_UPDATE_VERSION=<v>` | the running version the checker compares with, instead of `CFBundleShortVersionString`; one that does not parse as a version leaves the checker with none, so nothing is offered |
 | `GITTER_LOG_DIR=<dir>` | write the diagnostics log (`gitter.log` and its rotations) there instead of `~/Library/Logs/Gitter`; read only in Debug. A scripted launch without it writes no log |
@@ -893,7 +906,7 @@ The branch steps run in order, each waiting for the mutation the one before it s
 | `copyurls` | for every configured remote, take the items its sidebar menu offers ("Copy URL", "Copy Push URL"), copy each through the menu's own call onto a *private* pasteboard and log `copy <remote> "<title>": <raw address> -> <what was copied>` — how the credential redaction is checked. It prints the raw address, so point it only at scratch remotes |
 | `autofetchfailed:<reason>` | set the failure the Fetch item's quiet mark stands for, without waiting for a real automatic fetch to fail |
 | `menuitem:<menu>:<title>` | choose that main-menu item (`NSMenu.performActionForItem`) — how "Fetch Automatically" is toggled; `menu:<title>` a second later shows its tick as `state=on`. Like `menu:` it brings the app to the front first, and the item acts on the **front** window's store, while the step's wait and result line describe the target |
-| `quit` | quit as ⌘Q does (`QuitFlow`, so with a sheet up the sheets are closed first and the quit then goes ahead), from the run loop, so the steps after it run while the quit is held: `start:push;wait:1;quit;wait:1;start:snapshot:alert;alert;alertbutton:Wait`. `QUIT …` lines say what was decided and when. With changed drafts in any window it asks about them first (`quit: 1 conflicted file(s) with changes, asking`), an alert that `alert` and `alertbutton:Cancel` / `alertbutton:Discard and Quit` answer |
+| `quit` | request Quit as ⌘Q does through `QuitFlow`. The steps after it run while Quit is held. With the Quit panel as the only visible modeless panel, use `start:panelsnapshot:waiting` while Git is held, then `idle;panelsnapshot:result` after releasing it. Use `alertbutton:<title>` to press a button. For a running push, use `start:push;wait:1;quit;wait:1;start:snapshot:alert;alert;alertbutton:Wait`. `QUIT …` lines record the decision. After any local wait and its confirmation, changed drafts are counted across windows (`quit: 1 conflicted file(s) with changes, asking`) and `alertbutton:Cancel` / `alertbutton:Discard and Quit` answer that alert |
 | `quitevent` | quit as the Dock, a logout or a shutdown does: send the quit Apple Event (`kCoreEventClass`/`kAEQuitApplication`) from a background thread, wait up to 30 s for the reply and log `quit event reply: <keyErrorNumber>` — −128 once the quit is called off, 0 when it goes ahead — or `quit event send failed: <error>`. The next step does not wait for the reply: `start:push;wait:1;quitevent;wait:1;alert;alertbutton:Don't Quit`. The event goes to the app's **own Apple Event Mach port** (`AEGetRegisteredMachPort()`), never to its pid or `kCurrentProcess`: sent that way it is handled on the sending thread, where AppKit answers −128 without asking anyone and Gitter's handler traps on `MainActor.assumeIsolated`; to the Mach port it arrives through the main run loop as the Dock's does (measured in a probe app) |
 | `notice` | log both notice slots, the transient one and the sticky one: each one's text, links and button titles |
 | `openlink` | press the sticky notice's **Open** through the store's own call, with an opener that only logs `openlink: <url>` — the harness never starts a browser |
@@ -973,8 +986,15 @@ Continue (with the stash's message, `-u` and the reason it is off), the three bl
 tracking, the counts the Push and Pull buttons draw (`pushCount`, `pullCount`), the Push
 tooltip, the remembered pull mode, how many snapshot loads have run, whether "Fetch
 Automatically" is on and the last automatic fetch's failure. An automatic fetch on the lane
-does not count as busy for this: the user's actions stop it and go ahead. Nor does a step wait it out: the default wait is for no blocking network activity and no write running, so `idle` and a `snapshot:` taken during an automatic fetch return at once (they used to wait for it to end); `start:snapshot:<name>` still shoots a running push or fetch. `quit` with a sheet on screen quits: AppKit does not ask the app whether it may quit while a window has a sheet attached (seen with the new-branch sheet and the delete-on-remote sheet alike), so `QuitFlow` closes every window's sheet and waits until AppKit shows none (0.27–0.29 s measured), then terminates. A refused launch or step quits the same way. If a write is running the quit is held and asked about. A click on the
-toolbar's Stop that the double-click guard drops logs `stop click ignored`.
+does not count as busy for this: the user's actions stop it and go ahead. Nor does a step wait it
+out: the default wait is for no blocking network activity and no write running, so `idle` and a
+`snapshot:` taken during an automatic fetch return at once (they used to wait for it to end).
+`start:snapshot:<name>` still shoots a running push or fetch. `quit` and a refused launch or step
+use the same `QuitFlow`. It waits for local writes on the regular run loop. When Quit proceeds, it
+closes ordinary sheets and waits until AppKit shows none (0.27–0.29 s measured with branch and
+remote-delete sheets), then asks AppKit to terminate. `QuitGuard` handles drafts and any remaining
+remote activity. A click on the toolbar's Stop that the double-click guard drops logs
+`stop click ignored`.
 
 A slow transport, for cancelling and for working during a fetch, is configuration in the
 scratch repository and not a hook: point `remote.<name>.uploadpack` (fetch) or
@@ -1159,3 +1179,11 @@ open remote groups are kept per repository in one defaults value, written only b
 shows the newest five with Show All; and the filter also matches stashes and shows everything it
 matches open. The `sidebar` harness step logs the layout, since the snapshot cannot draw the
 sidebar.
+
+Lets local Git writes finish before quitting (0.8.2). A single modeless panel follows the writes
+and their refreshes across repository windows and retains early results while other work finishes.
+Cancel Quit leaves the work running. A clean result defaults to Keep Open and requires an explicit
+Quit Gitter before the existing quit checks continue. A result that needs attention calls off Quit
+and offers Show Repository with the operation's confirmation or recovery action still available
+there. While Quit is pending, stores refuse new writes. Already authorized work can finish,
+including local integration from a pull that was fetching when the local wait began.

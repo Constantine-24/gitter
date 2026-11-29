@@ -127,7 +127,7 @@ struct MergeSheet: View {
         guard canMerge else { return }
         // First: `merge` does not close its own sheet, and nothing it may put on screen
         // afterwards (a notice, a banner) should be cleared by this.
-        store.activeSheet = nil
+        guard store.dismissSheetForMutation() else { return }
         store.merge(branch, mode: mode)
     }
 

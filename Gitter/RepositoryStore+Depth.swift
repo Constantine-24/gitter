@@ -33,7 +33,7 @@ extension RepositoryStore {
         // then shares this load instead of running one at the old depth's moment.
         let load = chainedRefresh()
         Task {
-            await load.value
+            _ = await load.value
             guard generation == capturedGeneration else { return }
             setLoadingOlderCommits(false)
         }

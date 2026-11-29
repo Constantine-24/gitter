@@ -331,6 +331,10 @@ enum HistoryWording {
         return said.isEmpty ? what : "\(what) git said: \(said)"
     }
 
+    static func stoppedWithoutDetails(_ action: HistoryAction) -> String {
+        "Git stopped before finishing the \(verb(action)). Check the repository before trying again."
+    }
+
     /// git's lines as one, each made plain.
     private static func oneLine(_ text: String) -> String {
         text.split(whereSeparator: \.isNewline)

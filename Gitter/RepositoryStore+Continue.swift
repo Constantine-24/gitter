@@ -469,7 +469,7 @@ extension RepositoryStore {
     /// acknowledging exactly the files it named.
     func confirmContinueEmpty() {
         guard case .continueEmpty(let current, let otherStaged) = activeSheet else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         guard sheetStillApplies(to: .rebase) else { return }
         runContinue(
             .rebase, expected: current, step: nil, message: continueMessage, acknowledging: otherStaged,
@@ -479,7 +479,7 @@ extension RepositoryStore {
     /// The other-staged sheet's button, only as the answer to that sheet.
     func confirmContinueOthers() {
         guard case .continueOthers(let operation, let current, let paths) = activeSheet else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         guard sheetStillApplies(to: operation) else { return }
         runContinue(
             operation, expected: current, step: nil, message: continueMessage, acknowledging: paths, askingEmpty: false)
@@ -631,7 +631,7 @@ extension RepositoryStore {
     /// 7) — after the sheet, so that a Discard is never followed by a Cancel that skipped nothing.
     func confirmSkip(stoppedAt sha: String) {
         guard case .skip(let operation, let current, _) = activeSheet, current.sha == sha else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         confirmDiscardingDrafts(for: Array(resolverDrafts.keys)) { [self] in
             mutate(result: { backend, root in
                 try await backend.skip(operation, stoppedAt: sha, at: root)
@@ -719,7 +719,7 @@ extension RepositoryStore {
     /// The Stage All sheet's button, only as the answer to it.
     func confirmStageAll() {
         guard case .stageAll(let operation, let shown, _) = activeSheet else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         runStageAll(operation, confirmed: shown)
     }
 
@@ -744,7 +744,7 @@ extension RepositoryStore {
                 throw changed
             }
             return nil
-        }, onSuccess: { [self] grown in
+        }, actionName: ContinueWording.stageAllConfirm, onSuccess: { [self] grown in
             if let grown {
                 if activeSheet == nil { activeSheet = .stageAll(operation, sweep: grown.sweep, known: grown.known) }
                 return

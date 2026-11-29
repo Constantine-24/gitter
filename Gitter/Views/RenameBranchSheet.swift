@@ -82,7 +82,7 @@ struct RenameBranchSheet: View {
     private func rename() {
         guard canRename else { return }
         // `rename` does not close its own sheet.
-        store.activeSheet = nil
+        guard store.dismissSheetForMutation() else { return }
         store.rename(branch, to: BranchNameValidator.trim(name))
     }
 }

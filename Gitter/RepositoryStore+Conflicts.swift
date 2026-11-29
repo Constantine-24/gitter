@@ -197,7 +197,7 @@ extension RepositoryStore {
     func confirmReplaceHandEdited(_ snapshot: ConflictSnapshot, _ pending: PendingResolution) {
         guard case .replaceHandEdited(let shown, let asked) = activeSheet, shown == snapshot, asked == pending
         else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         runResolution(pending, snapshot, recordIfEdited: true)
     }
 
@@ -279,7 +279,7 @@ extension RepositoryStore {
     /// this snapshot.
     func confirmMarkResolved(_ snapshot: ConflictSnapshot) {
         guard case .markResolved(let shown, _) = activeSheet, shown == snapshot else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         markResolved(snapshot, allowingMarkers: true)
     }
 
@@ -338,7 +338,7 @@ extension RepositoryStore {
 
     func confirmReopen(_ path: String) {
         guard case .reopen(let shown, let hash, _, _) = activeSheet, shown == path else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate(result: { backend, root in
             try await backend.reopen(path, expectingWorktreeHash: hash, at: root)
         }, onSuccess: { [self] receipt in

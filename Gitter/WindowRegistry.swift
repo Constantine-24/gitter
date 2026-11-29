@@ -54,6 +54,7 @@ final class WindowRegistry {
 
     /// Every registered store, in the order made: one per open window — a hidden one's too — and a
     /// closed window's for as long as its lane is busy.
+    @ObservationIgnored weak var localQuitRequest: LocalQuitRequest?
     private(set) var stores: [RepositoryStore] = []
 
     /// The stores whose window is still open, in order: on screen, or hidden (`hide`).
@@ -141,6 +142,7 @@ final class WindowRegistry {
             if let new { store.eventLog.write("open \(new.path)") }
             rootChanged(store, from: old, to: new)
         }
+        localQuitRequest?.enroll(store)
         stores.append(store)
         #if DEBUG
             RepositoryStore.noteRegistered()
@@ -281,7 +283,7 @@ final class WindowRegistry {
                 return !store.isHostedReviewWriting && store.hostedReview?.isDraftEditorOpen != true
                     && store.hostedReview?.hasUnsettledSummary != true
                     && store.hostedReview?.requestLink == nil
-                    && Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide
+                    && (store.isRetainedForLocalQuit || Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide)
             },
             hide: { [weak self, weak window] in
                 guard let self, let window, let store = self.store(in: window) else { return }
@@ -403,7 +405,7 @@ final class WindowRegistry {
         whenFree(store, busy: { [weak self] store in
             // A store shown again, closed, or hidden again since is this hide's no more: stop.
             guard let self, self.hidden[key]?.serial == serial, store.isHidden, !store.isClosed else { return false }
-            return Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide
+            return store.isRetainedForLocalQuit || Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide
         }) { [weak self] store in
             guard let self, let at = self.hidden[key], at.serial == serial, store.isHidden, !store.isClosed else { return }
             self.workEnded(store, hiddenAt: at)

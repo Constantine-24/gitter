@@ -26,10 +26,12 @@ final class RepositoryStore {
     private(set) var lastError: String? {
         // Every banner, as it is set — ~13 places assign it — told once (P1 Task 2).
         didSet {
+            errorWriteCount += 1
             copyAllChangesOwnsError = false
             tell("banner", lastError, was: oldValue)
         }
     }
+    @ObservationIgnored private var errorWriteCount = 0
     @ObservationIgnored private var copyAllChangesOwnsError = false
     private(set) var gitMissing = false
     var selection: Selection = .workingCopy {
@@ -167,6 +169,18 @@ final class RepositoryStore {
     /// `finishMutation(generation:failure:)`, kept in this file so their write to it stays
     /// `private(set)`.
     private(set) var isMutating = false
+    private(set) var isLocalQuitPending = false
+    var isRetainedForLocalQuit = false
+    @ObservationIgnored weak var localQuitRequest: LocalQuitRequest?
+    @ObservationIgnored private var admittingLaneFollowUp = false
+    private var localMutation: LocalMutation?
+    private var lastLocalMutationOutcome: LocalMutationOutcome?
+    @ObservationIgnored private var localMutationSequence = 0
+    @ObservationIgnored private var admittingLocalContinuation = false
+
+    var activeLocalMutationID: LocalMutationID? { localMutation?.id }
+    var activeLocalMutationActionName: String? { localMutation?.actionName }
+
     /// Set for a confirmed clipboard apply through its refresh and final banner or notice.
     private(set) var isApplyingClipboardPatch = false
 
@@ -241,10 +255,17 @@ final class RepositoryStore {
     /// routed through (Ruling 11); nil for a store made outside one, which then opens in itself.
     @ObservationIgnored weak var registry: WindowRegistry?
 
+    // Emissions are counted even when a mutation publishes the same recovery or warning twice.
+    @ObservationIgnored private var noticeWrites = 0
+    @ObservationIgnored private var stickyNoticeWrites = 0
+
     /// A short, non-error message about something that just succeeded ("Fast-forwarded to
     /// feature."). Unlike `lastError` it is never sticky and clears itself after a few seconds.
     private(set) var notice: Notice? {
-        didSet { tell("notice", notice?.text, was: oldValue?.text, changed: notice != oldValue) }
+        didSet {
+            noticeWrites += 1
+            tell("notice", notice?.text, was: oldValue?.text, changed: notice != oldValue)
+        }
     }
 
     /// A notice that stays until it is dismissed or replaced: one that carries something to act
@@ -252,7 +273,10 @@ final class RepositoryStore {
     /// it. Also ends when another repository is opened, and — for one with links — when the
     /// next push or publish starts. See `RepositoryStore+Notices`.
     private(set) var stickyNotice: Notice? {
-        didSet { tell("sticky", stickyNotice?.text, was: oldValue?.text, changed: stickyNotice != oldValue) }
+        didSet {
+            stickyNoticeWrites += 1
+            tell("sticky", stickyNotice?.text, was: oldValue?.text, changed: stickyNotice != oldValue)
+        }
     }
 
     /// The sticky notice of a revert git could not commit (`HistoryOutcome
@@ -345,7 +369,7 @@ final class RepositoryStore {
 
     /// Bumped by every `beginRemote`, so a progress line or a release from an earlier lane can
     /// never land on a later one.
-    private var laneToken = 0
+    private(set) var laneToken = 0
 
     /// A watcher event was dropped while the lane was busy, **after** the lane's own reload was
     /// begun (it is cleared as that reload starts). The reload covers everything before it; an
@@ -564,7 +588,7 @@ final class RepositoryStore {
     var worktreeCheckTask: Task<Void, Never>?
     /// The most recently scheduled snapshot load; new ones chain behind it. See `refresh()`.
     // internal (not private), bookkeeping only, views must not touch this: used by +Refresh.swift
-    var lastRefresh: Task<Void, Never>?
+    var lastRefresh: Task<String?, Never>?
     /// True while a chained load exists that has not begun reading git yet.
     // internal (not private), bookkeeping only, views must not touch this: used by +Refresh.swift
     var refreshIsQueued = false
@@ -607,9 +631,13 @@ final class RepositoryStore {
 
     func open(_ url: URL) {
         // A closed window's store opens nothing again (RF3): its window is gone.
-        guard !isClosed, !refuseHostedReviewInterruption() else { return }
+        guard !isClosed, !isLocalQuitPending || root == nil, !refuseHostedReviewInterruption() else { return }
         guard !isApplyingClipboardPatch else {
             showStickyError(ClipboardPatchWording.openWhileApplying)
+            return
+        }
+        if activeLocalMutationID != nil {
+            showStickyError(RemoteWording.mutationBusy)
             return
         }
         // Once git itself is confirmed missing, no repository can be opened. Keep the banner
@@ -715,6 +743,8 @@ final class RepositoryStore {
         // `finishMutation` stale, and a stale one returns early — so without this the flag
         // would stay set for the new repository and every button would stay disabled.
         isMutating = false
+        localMutation = nil
+        lastLocalMutationOutcome = nil
         // A transfer for the previous repository is of no use to this one, and its lane must not
         // make this one's Fetch and Push read "busy". Its task drops its own result on the
         // generation below.
@@ -801,6 +831,7 @@ final class RepositoryStore {
     func close() {
         guard !isClosed, !refuseHostedReviewInterruption() else { return }
         isClosed = true
+        lastLocalMutationOutcome = nil
         cancelWorkingCopyReview()
         cancelHostedReview()
         watcher?.stop()
@@ -829,7 +860,10 @@ final class RepositoryStore {
         dismissNotice()
         stickyNotice = nil
         if let remoteActivity, !remoteActivity.isWrite { cancelRemoteActivity() }
-        if remoteActivity == nil { generation += 1 }
+        if remoteActivity == nil {
+            generation += 1
+            localMutation = nil
+        }
     }
 
     /// Whether the file watcher is running: from `open()` until the next one, or `close()`.
@@ -1079,6 +1113,110 @@ final class RepositoryStore {
 
     // MARK: - Mutation bookkeeping
 
+    private struct LocalMutation {
+        let id: LocalMutationID
+        let actionName: String?
+        var recoveryNotice: Notice?
+    }
+
+    func runLaneFollowUp(_ followUp: () -> Void, fromPull: Bool) {
+        localQuitRequest?.captureOutcomes()
+        let errorBefore = errorWriteCount
+        admittingLaneFollowUp = true
+        followUp()
+        admittingLaneFollowUp = false
+        if fromPull, let localQuitRequest {
+            localQuitRequest.trackMutation(in: self, fromPull: true)
+            if errorWriteCount != errorBefore, let lastError { noteLaneMessageToRead(lastError) }
+        }
+    }
+
+    func setLocalQuitPending(_ pending: Bool) {
+        isLocalQuitPending = pending
+        if !pending {
+            lastLocalMutationOutcome = nil
+            resumeQuitFollowUpIfAllowed()
+        }
+    }
+
+    func localMutationOutcome(for id: LocalMutationID) -> LocalMutationOutcome? {
+        guard lastLocalMutationOutcome?.id == id else { return nil }
+        return lastLocalMutationOutcome
+    }
+
+    func beginLocalCommand(
+        actionName: String? = nil, applyingClipboardPatch: Bool = false, preparingOnly: Bool = false
+    ) -> (generation: Int, localID: LocalMutationID?)? {
+        guard let generation = beginMutation(applyingClipboardPatch: applyingClipboardPatch) else { return nil }
+        if admittingLocalContinuation, let localMutation {
+            admittingLocalContinuation = false
+            return (generation, localMutation.id)
+        }
+        if preparingOnly { return (generation, nil) }
+        return (generation, newLocalMutation(actionName: actionName))
+    }
+
+    private func newLocalMutation(actionName: String?) -> LocalMutationID {
+        localMutationSequence += 1
+        let id = LocalMutationID(generation: generation, sequence: localMutationSequence)
+        localMutation = LocalMutation(id: id, actionName: actionName)
+        lastLocalMutationOutcome = nil
+        return id
+    }
+
+    func dismissSheetForMutation() -> Bool {
+        guard !isLocalQuitPending else { return false }
+        activeSheet = nil
+        return true
+    }
+
+    func finishLocalMutation(
+        _ id: LocalMutationID, failure: Error?, refreshFailure: String?, acknowledgment: String? = nil, laneNotice: Notice? = nil,
+        onSuccess: (() -> Void)? = nil, followUp: (() -> Void)? = nil
+    ) {
+        guard let active = localMutation, active.id == id, generation == id.generation else { return }
+        if isClosed {
+            finishMutation(generation: id.generation, failure: failure)
+            localMutation = nil
+            return
+        }
+        let priorErrorWrites = errorWriteCount
+        let priorNotice = noticeWrites
+        let priorStickyNotice = stickyNoticeWrites
+        let priorSheet = activeSheet
+
+        if failure == nil { onSuccess?() }
+        finishMutation(generation: id.generation, failure: failure)
+
+        if let followUp, refreshFailure == nil || !isLocalQuitPending {
+            if stickyNoticeWrites != priorStickyNotice { localMutation?.recoveryNotice = stickyNotice }
+            // Only the already-authorized synchronous retry can reclaim this identity.
+            admittingLocalContinuation = true
+            followUp()
+            admittingLocalContinuation = false
+            if isMutating { return }
+        }
+
+        defer { localMutation = nil }
+        guard isLocalQuitPending else { return }
+        let newNotice = noticeWrites != priorNotice ? notice : nil
+        let newStickyNotice = stickyNoticeWrites != priorStickyNotice ? stickyNotice : nil
+        let recovery = newStickyNotice ?? active.recoveryNotice ?? laneNotice.flatMap { $0.keep || !$0.actions.isEmpty ? $0 : nil }
+        let confirmation = activeSheet != priorSheet ? activeSheet : nil
+        let message = errorWriteCount != priorErrorWrites ? lastError : nil
+        let operation = operationPlaceSentence ?? (hasUnmergedFiles ? LocalMutationWording.unresolvedConflicts : nil)
+        let requiresAttention = laneNotice?.tone == .warning || message != nil || refreshFailure != nil || confirmation != nil || operation != nil
+            || newNotice?.tone == .warning || newNotice?.keep == true || recovery?.tone == .warning
+            || recovery?.keep == true || recovery?.actions.isEmpty == false
+        let resultText = [refreshFailure == nil ? nil : acknowledgment, message, refreshFailure.map(LocalMutationWording.refreshFailed)]
+            .compactMap { $0 }.joined(separator: "\n")
+        lastLocalMutationOutcome = LocalMutationOutcome(
+            id: id, actionName: active.actionName,
+            disposition: requiresAttention ? .needsAttention : .completed,
+            resultText: resultText.isEmpty ? (operation ?? laneNotice?.text ?? newNotice?.text ?? recovery?.text ?? acknowledgment) : resultText,
+            recoveryNotice: recovery, confirmation: confirmation)
+    }
+
     /// Claims the store for one git write, returning the generation to hand back to
     /// `finishMutation`, or nil when it cannot be claimed: no repository, or a mutation is
     /// already running (mutations are serialized, which is also what disables the buttons).
@@ -1087,7 +1225,7 @@ final class RepositoryStore {
     /// the staging API lives in another file, where `private(set)` would not reach.
     // internal (not private): used by +Staging.swift's `mutate()`
     func beginMutation(applyingClipboardPatch: Bool = false) -> Int? {
-        guard root != nil, !isMutating else { return nil }
+        guard root != nil, !isClosed, !isMutating, !isLocalQuitPending || admittingLocalContinuation || admittingLaneFollowUp else { return nil }
         isMutating = true
         isApplyingClipboardPatch = applyingClipboardPatch
         if selection == .workingCopy { cancelCopyAllChanges() }
@@ -1193,14 +1331,17 @@ final class RepositoryStore {
     func endTerminating() {
         guard isTerminating else { return }
         isTerminating = false
-        let held = followUpHeldForQuit
-        followUpHeldForQuit = nil
-        // First, so the schedule's immediate tick finds the lane busy with it and skips.
-        if let held, held.generation == generation { held.run() }
+        resumeQuitFollowUpIfAllowed()
         if root != nil, !isClosed { autoFetchScheduler.start(for: self) }
     }
 
-    /// Keeps a lane ending's follow-up for `endTerminating` instead of starting it while quitting.
+    private func resumeQuitFollowUpIfAllowed() {
+        guard !isTerminating, !isLocalQuitPending, let held = followUpHeldForQuit else { return }
+        followUpHeldForQuit = nil
+        if !isClosed, held.generation == generation { held.run() }
+    }
+
+    /// A parked continuation belongs to the generation that authorized it.
     // internal (not private(set) write): used by +Remotes.swift's `runOnLane`
     func holdFollowUpForQuit(_ followUp: @escaping @MainActor () -> Void) {
         followUpHeldForQuit = (generation, followUp)
@@ -1212,7 +1353,8 @@ final class RepositoryStore {
     /// fetch (which a user's claim stops instead), the mutation slot held.
     // internal (not private): used by +Tags.swift's `confirmDeleteRemoteTag`
     func laneClaimRefusal(_ kind: RemoteActivity.Kind, holdingMutation: Bool) -> String? {
-        Self.laneClaimRefusal(
+        if isLocalQuitPending { return LocalMutationWording.quitPending }
+        return Self.laneClaimRefusal(
             kind, holdingMutation: holdingMutation, isTerminating: isTerminating,
             remoteActivity: remoteActivity, isMutating: isMutating)
     }
@@ -1230,9 +1372,9 @@ final class RepositoryStore {
     }
 
     /// Claims the network lane — and, for a write, the mutation slot as well — returning the
-    /// ticket to hand back to `finishRemote`, or nil when it cannot be claimed. A refusal says
-    /// why in the banner: a second network action is refused with a reason, never queued and
-    /// never silently dropped.
+    /// ticket to hand back to `finishRemote`, or nil when it cannot be claimed. Busy lanes
+    /// report their reason. During the local Quit fence the UI supplies the blocked reason
+    /// and fresh claims return silently, preserving the tracked operation's banner.
     ///
     /// `quiet` is for the follow-up fetch after a cancelled or failed write: it must not clear
     /// the banner that says the remote may or may not have changed, which is the one thing the
@@ -1253,7 +1395,7 @@ final class RepositoryStore {
         _ kind: RemoteActivity.Kind, remote: String?, holdingMutation: Bool, quiet: Bool = false
     ) -> (lane: RemoteLane, preempted: Task<Void, Never>?)? {
         // A closed window's store claims nothing, and says nothing: nobody would see it.
-        guard root != nil, !isClosed else { return nil }
+        guard root != nil, !isClosed, !isLocalQuitPending || admittingLaneFollowUp else { return nil }
         guard !isTerminating else {
             if !quiet, kind != .autoFetch { showStickyError(RemoteWording.refusedWhileQuitting) }
             return nil
@@ -1265,12 +1407,14 @@ final class RepositoryStore {
         }
         watcherEventDuringLane = false
         var mutationGeneration: Int?
+        var localID: LocalMutationID?
         if holdingMutation {
             guard let claimed = beginMutation() else {
                 showStickyError(RemoteWording.mutationBusy)
                 return nil
             }
             mutationGeneration = claimed
+            if let name = LocalQuitWording.housekeepingAction(kind) { localID = newLocalMutation(actionName: name) }
         } else if !quiet {
             // What `beginMutation` does for a mutation: a new attempt supersedes the last one's
             // message and notice.
@@ -1306,7 +1450,7 @@ final class RepositoryStore {
         remoteActivity = RemoteActivity(kind: kind, remote: remote, progress: nil)
         return (
             RemoteLane(
-                token: laneToken, generation: generation, mutationGeneration: mutationGeneration),
+                token: laneToken, generation: generation, mutationGeneration: mutationGeneration, localID: localID),
             preempted
         )
     }

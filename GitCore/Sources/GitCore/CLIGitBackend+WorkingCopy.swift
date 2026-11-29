@@ -266,6 +266,12 @@ extension CLIGitBackend: GitWorkingCopyBackend {
     }
 
     public func commit(message: String, amend: Bool, allTracked: Bool, at root: URL) async throws -> String {
+        try await commitAcknowledged(message: message, amend: amend, allTracked: allTracked, at: root)
+        let sha = try await run(["rev-parse", "HEAD"], cwd: root)
+        return String(decoding: sha, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func commitAcknowledged(message: String, amend: Bool, allTracked: Bool, at root: URL) async throws {
         guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GitError.emptyCommitMessage
         }
@@ -293,9 +299,6 @@ extension CLIGitBackend: GitWorkingCopyBackend {
         if amend { arguments.append("--amend") }
         arguments += ["-F", file.path]
         _ = try await run(arguments, cwd: root)
-
-        let sha = try await run(["rev-parse", "HEAD"], cwd: root)
-        return String(decoding: sha, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public func headMessage(at root: URL) async throws -> String {

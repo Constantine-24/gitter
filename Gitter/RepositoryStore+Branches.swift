@@ -57,7 +57,7 @@ extension RepositoryStore {
     /// inside the mutation that the state still matches and refusing if it does not.
     func confirmLeaveDetached() {
         guard case .leaveDetached(let count, let sha, let action) = activeSheet else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         perform(action, confirming: UnreferencedCommits(headSha: sha, count: count))
     }
 
@@ -69,9 +69,11 @@ extension RepositoryStore {
     /// `answer` is nil for the fast-forward (no question was asked) and `.merge` for the sheet's
     /// Merge; the sheet's Rebase is `rebase(_:onto:)`, never this.
     // internal (not private): used by +Remotes.swift and +RemoteSheets.swift
-    func integratePull(into branch: String, upstream: String, answer: PullMode?) {
+    func integratePull(
+        into branch: String, upstream: String, answer: PullMode?, rechecking target: FetchedPullTarget? = nil
+    ) {
         assert(answer != .rebase, "a pull's Rebase runs on rebase(_:onto:)")
-        perform(.pull(branch: branch, upstream: upstream, answer: answer))
+        perform(.pull(branch: branch, upstream: upstream, answer: answer), rechecking: target)
     }
 
     /// Stash and Continue's second half: `action` again, from scratch, with every gate it had
@@ -101,7 +103,7 @@ extension RepositoryStore {
     /// changed while the sheet was open: plans it again and puts its sheet back up (`retry`). The
     /// offer goes with the banner, so a second press finds nothing.
     func askAgain() {
-        guard let action = offeredAskAgain else { return }
+        guard !isLocalQuitPending, let action = offeredAskAgain else { return }
         dismissError()
         retry(action)
     }
@@ -153,7 +155,8 @@ extension RepositoryStore {
     /// out of `mutate` into the banner, and nothing has moved. A guard whose input failed must
     /// fail closed.
     private func perform(
-        _ action: PendingBranchAction, confirming warned: UnreferencedCommits? = nil
+        _ action: PendingBranchAction, confirming warned: UnreferencedCommits? = nil,
+        rechecking target: FetchedPullTarget? = nil
     ) {
         // A branch another worktree holds (B3 final review, T3 m1): its menu item is off with this
         // reason, but a double-click on its row has no disabled state, and a retry or a confirmed
@@ -192,7 +195,8 @@ extension RepositoryStore {
                 }
             }
             do {
-                return .acted(try await Self.run(action, backend: backend, at: root, defaults: defaults))
+                return .acted(try await Self.run(action, backend: backend, at: root, defaults: defaults,
+                    rechecking: target))
             } catch {
                 // A refusal over local changes goes up with Stash and Continue beside it.
                 throw StashAndContinue.offering(error, for: action)
@@ -249,7 +253,8 @@ extension RepositoryStore {
     }
 
     private static func run(
-        _ action: PendingBranchAction, backend: Backend, at root: URL, defaults: UserDefaults
+        _ action: PendingBranchAction, backend: Backend, at root: URL, defaults: UserDefaults,
+        rechecking parkedTarget: FetchedPullTarget?
     ) async throws -> String? {
         switch action {
         case .switchTo(let branch):
@@ -293,6 +298,7 @@ extension RepositoryStore {
             assertionFailure("a pull's rebase onto \(upstream) reached perform")
             return nil
         case .pull(_, let upstream, let answer):
+            let target = try await parkedTarget?.verifiedTip(using: backend, at: root) ?? upstream
             if answer == nil {
                 // A fast-forward was decided on a snapshot, and the upstream may have moved
                 // since — an automatic or manual fetch on the lane, which a retried pull does
@@ -300,14 +306,14 @@ extension RepositoryStore {
                 // nobody asked for, so it is asked again here, immediately before git runs: no
                 // commit of HEAD may be missing from the upstream. What remains is one process
                 // spawn's worth of window, the residual `perform`'s detached-HEAD check has.
-                let ahead = try await backend.commitCount(in: "HEAD", notIn: upstream, at: root)
+                let ahead = try await backend.commitCount(in: "HEAD", notIn: target, at: root)
                 guard ahead == 0 else {
                     throw BranchActionBlocked(reason: RemoteWording.pullNoLongerFastForward(upstream))
                 }
             }
             let mode: MergeMode = answer == .merge ? .alwaysMergeCommit : .fastForwardIfPossible
             let outcome = try await reporting(.merge, upstream) {
-                try await backend.merge(upstream, mode: mode, at: root)
+                try await backend.merge(target, mode: mode, at: root)
             }
             // The pull mode, never the merge mode, and only for the sheet's explicit Merge: a
             // pull that fast-forwarded asked the user nothing. Here for the reason

@@ -472,7 +472,7 @@ extension RepositoryStore {
     /// still names what the first did, with its Undo.
     func confirmDiscard(_ model: DiscardSheetModel) {
         guard case .discard(let shown) = activeSheet, shown == model else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         let trasher = self.trasher
         mutate(result: { [self] backend, root in
             var run = DiscardRun()

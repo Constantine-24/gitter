@@ -402,7 +402,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         let path = WorktreeWording.normalizedFolder(path)
         mutate(result: { backend, root in
             try await Self.addWorktree(choice, path: path, backend: backend, root: root)
@@ -588,7 +588,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate(result: { backend, root in
             do {
                 return try await backend.removeWorktree(removal, keeping: keeping, at: root)
@@ -615,7 +615,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate(result: { backend, root in
             var report: [MissingRemoval] = []
             for removal in removals {

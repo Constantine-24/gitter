@@ -108,39 +108,44 @@ extension RepositoryStore {
     /// that chaining: nothing reachable from inside a chained load may `await refresh()`, as
     /// it would then be waiting on itself forever.
     func refresh() async {
+        _ = await refreshWithFailure()
+    }
+
+    func refreshWithFailure() async -> String? {
         // Nor does a closed one (RF3): a write it lets finish frees its lane without one.
-        guard root != nil, !isClosed else { return }
-        await chainedRefresh().value
+        guard root != nil, !isClosed else { return nil }
+        return await chainedRefresh().value
     }
 
     /// The load `refresh()` waits for, queued at once: chained behind the last, or the one already
     /// queued. `refresh()`'s guards are the caller's.
     // internal (not private): used by +Depth.swift's `loadOlderCommits`, which must queue its load
     // in the call itself
-    func chainedRefresh() -> Task<Void, Never> {
+    func chainedRefresh() -> Task<String?, Never> {
         if refreshIsQueued, let queued = lastRefresh { return queued }
         let previous = lastRefresh
         refreshIsQueued = true
-        let run = Task { @MainActor [weak self] in
-            await previous?.value
-            guard let self else { return }
+        let run = Task { @MainActor [weak self] () -> String? in
+            _ = await previous?.value
+            guard let self else { return nil }
             // Reading git starts now, so anything that happens from here on is invisible to
             // this load and later callers have to chain behind it instead of sharing it.
             refreshIsQueued = false
-            await loadSnapshot()
+            return await loadSnapshot()
         }
         lastRefresh = run
         return run
     }
 
-    private func loadSnapshot() async {
-        guard let root else { return }
+    private func loadSnapshot() async -> String? {
+        guard let root else { return nil }
         let capturedGeneration = generation
         #if DEBUG
             noteSnapshotLoad()
         #endif
         setLoading(true)
         defer { setLoading(false) }
+        var failure: String?
 
         do {
             // At the depth History has reached (H1): a refresh never lowers it.
@@ -148,10 +153,14 @@ extension RepositoryStore {
             // The stop of the operation it shows, if any, read before either is written: the bar
             // and the file list must describe the same moment.
             let stop = await Self.readOperationStop(newSnapshot.status, backend: backend, root: root)
-            // With no operation, a range git halted part-way (`sequencer/` left behind). A failed
-            // read shows nothing rather than failing the snapshot.
-            let halted =
-                newSnapshot.status.operationInProgress == nil ? (try? await backend.haltedSequence(at: root)) ?? nil : nil
+            var halted: HaltedSequence?
+            if newSnapshot.status.operationInProgress == nil {
+                do {
+                    halted = try await backend.haltedSequence(at: root)
+                } catch {
+                    failure = Self.describe(error)
+                }
+            }
             // Recent's input, a side read like the halted sequence and never part of the
             // snapshot: a failed read sets `.none`, Recent falls back to name order and the
             // refresh carries on (N1). Awaited after the snapshot, not beside it, so the calls
@@ -159,7 +168,7 @@ extension RepositoryStore {
             let newActivity = (try? await backend.branchActivity(at: root)) ?? BranchActivity.none
             // The repository may have been switched (via `open`) while this snapshot was in
             // flight; a snapshot from before that must never overwrite the new state.
-            guard generation == capturedGeneration else { return }
+            guard generation == capturedGeneration else { return nil }
             setSnapshot(newSnapshot)
             setBranchActivity(newActivity)
             // A ref or HEAD moved — a commit, a fetch that brought something, a switch, a commit on
@@ -194,10 +203,12 @@ extension RepositoryStore {
                 selection = .workingCopy
             }
         } catch {
-            guard generation == capturedGeneration else { return }
+            guard generation == capturedGeneration else { return nil }
             // A failed load is newer, real information about the repository, so it replaces
             // even a mutation's message — and stops being protected from the next reload.
-            setError(Self.describe(error))
+            let message = Self.describe(error)
+            failure = message
+            setError(message)
             clearSticky()
         }
 
@@ -206,5 +217,6 @@ extension RepositoryStore {
         } else {
             loadDetail()
         }
+        return failure
     }
 }

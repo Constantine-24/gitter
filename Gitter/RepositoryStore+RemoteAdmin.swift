@@ -202,7 +202,7 @@ extension RepositoryStore {
             } catch {
                 throw RemoteBannerText(RemoteAdminWording.cleanUpListFailure(error))
             }
-        }, onSuccess: { [self] gone in
+        }, preparingOnly: true, onSuccess: { [self] gone in
             guard !gone.isEmpty else {
                 showNotice(RemoteAdminWording.nothingGone)
                 return
@@ -228,7 +228,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate(result: { backend, root in
             var report = CleanUpReport(deleted: [])
             for gone in branches {
@@ -366,7 +366,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate(result: { backend, root in
             do {
                 return try await backend.setUpstream(of: branch, to: ref, at: root)
@@ -446,7 +446,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate({ backend, root in
             do {
                 try await backend.addRemote(name, url: url, at: root)
@@ -480,7 +480,7 @@ extension RepositoryStore {
                     RemoteAdminWording.remoteReadFailure(
                         error, remote: remote, attempt: RemoteAdminWording.readURLsAttempt(remote)))
             }
-        }, onSuccess: { [self] urls in
+        }, preparingOnly: true, onSuccess: { [self] urls in
             // Never over a sheet the user opened meanwhile.
             guard activeSheet == nil else { return }
             activeSheet = .editRemoteURL(urls, remote: remote)
@@ -497,7 +497,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate({ backend, root in
             do {
                 guard try await backend.remoteURLs(remote, at: root) == shown else {
@@ -571,7 +571,7 @@ extension RepositoryStore {
                     RemoteAdminWording.remoteReadFailure(
                         error, remote: remote, attempt: RemoteAdminWording.readImpactAttempt(remote)))
             }
-        }, onSuccess: { [self] impact in
+        }, preparingOnly: true, onSuccess: { [self] impact in
             guard activeSheet == nil else { return }
             activeSheet = .removeRemote(impact)
         })

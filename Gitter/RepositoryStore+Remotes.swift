@@ -46,9 +46,15 @@ extension RepositoryStore {
             branch: currentBranchRef, remotes: snapshot?.refs.remotes ?? [])
     }
 
-    var fetchBlockedReason: String? { RemoteWording.fetchBlocked(remoteGate) }
-    var pullBlockedReason: String? { RemoteWording.pullBlocked(remoteGate) }
-    var pushBlockedReason: String? { RemoteWording.pushBlocked(remoteGate) }
+    var fetchBlockedReason: String? {
+        isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.fetchBlocked(remoteGate)
+    }
+    var pullBlockedReason: String? {
+        isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.pullBlocked(remoteGate)
+    }
+    var pushBlockedReason: String? {
+        isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.pushBlocked(remoteGate)
+    }
 
     /// Why "Delete on <remote>…" is off: only a busy lane or a running mutation stops it. A
     /// deletion on the server touches neither the worktree nor HEAD, so an operation in
@@ -107,6 +113,7 @@ extension RepositoryStore {
 
     /// `git fetch <remote>`, or `git fetch --all` for nil. Holds only the lane.
     func fetch(remote: String? = nil) {
+        guard !isLocalQuitPending else { return }
         if let reason = fetchBlockedReason {
             showStickyError(reason)
             return
@@ -129,7 +136,7 @@ extension RepositoryStore {
                 // Every remote answered, so whatever the last automatic fetch ran into is over.
                 // A fetch from one remote says nothing about the others.
                 return LaneEnding(notice: quiet ? nil : RemoteWording.fetched(from: remote)) {
-                    [self] in
+                    [self] _ in
                     if remote == nil { setLastAutoFetchFailure(nil) }
                 }
             } catch where Self.isCancellation(error) {
@@ -154,6 +161,7 @@ extension RepositoryStore {
     /// A branch whose upstream is another local branch has nothing to fetch; it goes straight
     /// to the decision.
     func pull() {
+        guard !isLocalQuitPending else { return }
         if let reason = pullBlockedReason {
             showStickyError(reason)
             return
@@ -166,7 +174,7 @@ extension RepositoryStore {
                 do {
                     try await backend.fetch(remote: fetchRemote, at: root, progress: progress)
                 } catch where Self.isCancellation(error) {
-                    return LaneEnding(notice: RemoteWording.fetchStopped(from: fetchRemote))
+                    return LaneEnding(stoppedPull: RemoteWording.fetchStopped(from: fetchRemote))
                 } catch {
                     return LaneEnding(
                         failure: RemoteWording.failure(
@@ -175,12 +183,14 @@ extension RepositoryStore {
             }
             // The decision needs the tracking *after* the fetch, so the one reload happens here,
             // still holding the lane.
-            await laneRefresh(lane)
+            if let failure = await laneRefresh(lane), isLocalQuitPending {
+                return LaneEnding(failure: LocalMutationWording.refreshFailed(failure), alreadyRefreshed: true)
+            }
             // Stop pressed after the fetch finished, while the reload ran: the reload is not
             // cancellable and has completed, but nothing after it may start — Stop means stop.
             if Task.isCancelled {
                 return LaneEnding(
-                    notice: RemoteWording.pullStoppedAfterFetch(fetchRemote),
+                    stoppedPull: RemoteWording.pullStoppedAfterFetch(fetchRemote),
                     alreadyRefreshed: true)
             }
             guard let now = currentBranchRef, now.name == branch.name else {
@@ -201,12 +211,14 @@ extension RepositoryStore {
                 // claim it. The pull does not wait (a queued merge would run against a branch
                 // the user has since moved, the same reason the lane is never queued); it says
                 // why nothing was merged instead of saying nothing.
-                return LaneEnding(alreadyRefreshed: true) { [self] in
+                let target = FetchedPullTarget(branch: now, refs: snapshot?.refs)
+                return LaneEnding(alreadyRefreshed: true) { [self] resumedAfterQuit in
                     guard !isMutating else {
                         showStickyError(RemoteWording.pullSlotBusy)
                         return
                     }
-                    integratePull(into: now.name, upstream: upstreamNow, answer: nil)
+                    integratePull(into: now.name, upstream: upstreamNow, answer: nil,
+                        rechecking: resumedAfterQuit ? target : nil)
                 }
             case .askHowToIntegrate(let ahead, let behind):
                 return LaneEnding(
@@ -287,6 +299,7 @@ extension RepositoryStore {
     /// unpublished branch publishes: straight away with a single remote, through the publish
     /// sheet with several.
     func push() {
+        guard !isLocalQuitPending else { return }
         if let reason = pushBlockedReason {
             showStickyError(reason)
             return
@@ -396,11 +409,11 @@ extension RepositoryStore {
         if Self.isCancellation(error) {
             return LaneEnding(
                 failure: RemoteWording.cancelledWrite(kind, branch: branch, remote: remote)
-            ) { [self] in startFetch(remote: remote, quiet: true) }
+            ) { [self] _ in startFetch(remote: remote, quiet: true) }
         }
         let message = RemoteWording.failure(error, attempt: attempt, isWrite: true)
         guard case GitError.commandFailed = error else { return LaneEnding(failure: message) }
-        return LaneEnding(failure: message) { [self] in startFetch(remote: remote, quiet: true) }
+        return LaneEnding(failure: message) { [self] _ in startFetch(remote: remote, quiet: true) }
     }
 
     // MARK: - Automatic fetch
@@ -462,7 +475,7 @@ extension RepositoryStore {
                 #if DEBUG
                     Self.logAutoFetch("ended: \(reason ?? "fetched")")
                 #endif
-                return LaneEnding { [self] in setLastAutoFetchFailure(reason) }
+                return LaneEnding { [self] _ in setLastAutoFetchFailure(reason) }
             } catch where Self.isCancellation(error) {
                 let preempted = !isCurrentLane(lane)
                 #if DEBUG
@@ -476,7 +489,7 @@ extension RepositoryStore {
                 #if DEBUG
                     Self.logAutoFetch("ended: failed: \(reason)")
                 #endif
-                return LaneEnding { [self] in setLastAutoFetchFailure(reason) }
+                return LaneEnding { [self] _ in setLastAutoFetchFailure(reason) }
             }
         }
     }
@@ -541,6 +554,7 @@ extension RepositoryStore {
             let claim = beginRemote(
                 kind, remote: remote, holdingMutation: holdingMutation, quiet: quiet)
         else { return }
+        let writesToServer = remoteActivity?.isWrite == true
         let lane = claim.lane
         let preempted = claim.preempted
         let relay = ProgressRelay { [weak self] text in
@@ -552,7 +566,7 @@ extension RepositoryStore {
             // only once it has gone (see `beginRemote`).
             await preempted?.value
             let ending = await work(backend, root, lane) { relay.send($0) }
-            if !ending.alreadyRefreshed { await laneRefresh(lane) }
+            let refreshFailure = ending.alreadyRefreshed ? nil : await laneRefresh(lane)
             let missedWatcherEvent = watcherEventDuringLane
             finishRemote(lane)
             // A sheet the lane ends with never goes over one the user already has open — a new
@@ -566,7 +580,10 @@ extension RepositoryStore {
                 failure = [failure, RemoteWording.sheetNotShown(asked)].compactMap { $0 }
                     .joined(separator: " ")
             }
-            if let mutationGeneration = lane.mutationGeneration {
+            if let id = lane.localID {
+                finishLocalMutation(id, failure: failure.map(RemoteBannerText.init), refreshFailure: refreshFailure,
+                    laneNotice: ending.shownNotice, onSuccess: { if let sheet { self.activeSheet = sheet } })
+            } else if let mutationGeneration = lane.mutationGeneration {
                 if generation == lane.generation {
                     if let sheet { activeSheet = sheet }
                 }
@@ -580,23 +597,33 @@ extension RepositoryStore {
             }
             guard generation == lane.generation else { return }
             // What a held quit must not carry away unread (`QuitGuard`).
-            if let told = failure ?? sheet.map({ "a question: \($0)" })
+            var unread = failure ?? sheet.map { _ in LocalQuitWording.confirmation }
                 ?? (ending.mustBeRead ? ending.notice?.text : nil)
-            {
-                noteLaneMessageToRead(told)
+            if writesToServer, let refreshFailure {
+                let verification = LocalMutationWording.refreshFailed(refreshFailure)
+                unread = [unread ?? ending.shownNotice?.text, verification].compactMap { $0 }.joined(separator: "\n")
+                // Keep a failed write's original banner and its recovery button paired.
+                if failure == nil { showStickyError(verification) }
+            }
+            if let unread { noteLaneMessageToRead(unread) }
+            if let detail = unread ?? (kind == .pull ? ending.shownNotice?.text : nil) {
+                localQuitRequest?.recordLaneEnding(in: self, lane: lane, detail: detail,
+                    needsAttention: unread != nil || ending.pullStopped)
             }
             // A watcher event that landed after the lane's reload began was dropped; the state
             // on screen may be behind by it, so it gets the reload it was denied.
             if missedWatcherEvent { scheduleRefresh() }
             if let rejected = ending.rejected { setRejectedPush(rejected) }
             if let notice = ending.shownNotice { show(notice) }
-            // Quitting: a pull's merge or a write's follow-up fetch would only be cut short. Kept,
-            // though, in case the quit is called off (`endTerminating`).
-            guard !isTerminating else {
-                if let then = ending.then { holdFollowUpForQuit(then) }
-                return
+            // The remote quit question can wait on a lane, but cannot follow a Pull into a local merge.
+            guard let then = ending.then else { return }
+            let parkPull = kind == .pull && localQuitRequest?.waitsForLocalWork == false
+            if parkPull { isRetainedForLocalQuit = true }
+            if isTerminating || parkPull {
+                holdFollowUpForQuit { [self] in runLaneFollowUp({ then(true) }, fromPull: kind == .pull) }
+            } else {
+                runLaneFollowUp({ then(false) }, fromPull: kind == .pull)
             }
-            ending.then?()
         }
     }
 
@@ -613,10 +640,11 @@ extension RepositoryStore {
     /// was pre-empted just as its git finished returns "fetched", and its reload would run beside
     /// the user's action, which reloads itself (Task 11's review).
     // internal (not private): used by +RemoteSheets.swift
-    func laneRefresh(_ lane: RemoteLane) async {
-        guard isCurrentLane(lane) else { return }
+    @discardableResult
+    func laneRefresh(_ lane: RemoteLane) async -> String? {
+        guard isCurrentLane(lane) else { return nil }
         setWatcherEventDuringLane(false)
-        await refresh()
+        return await refreshWithFailure()
     }
 
     // internal (not private): used by +RemoteSheets.swift
@@ -635,6 +663,32 @@ enum PushKind: Equatable {
     case publish
     /// The upstream was deleted on the remote; the push recreates it.
     case republish
+}
+
+/// The fast-forward a Pull decided on after fetching. While quit holds its integration,
+/// another Git client can move either ref or configure a different upstream.
+@MainActor
+struct FetchedPullTarget: Equatable {
+    let branch: RefTip
+    let upstream: RefTip?
+
+    init(branch: Branch, refs: RefCollection?) {
+        self.branch = RefTip(ref: "refs/heads/" + branch.name, id: branch.sha)
+        upstream = RepositoryStore.fullUpstreamRef(of: branch).flatMap { ref in
+            refs?.walkedRefs[ref].map { RefTip(ref: ref, id: $0) }
+        }
+    }
+
+    /// Called inside the reserved mutation slot. Merge the checked object even if a fetch
+    /// moves the upstream again between this read and the merge.
+    func verifiedTip(using backend: RepositoryStore.Backend, at root: URL) async throws -> String {
+        let fresh = try await backend.snapshot(at: root, historyDepth: 1)
+        guard let upstream, let head = fresh.refs.localBranches.first(where: \.isHead),
+            fresh.status.branch == head.name, fresh.status.headSha == head.sha,
+            Self(branch: head, refs: fresh.refs) == self
+        else { throw BranchActionBlocked(reason: RemoteWording.pullSheetStale) }
+        return upstream.id
+    }
 }
 
 /// What one piece of lane work came to: what to say, what to open, and what to start once the
@@ -658,12 +712,12 @@ struct LaneEnding {
     /// Runs on the main actor straight after the lane is freed, with no suspension in between:
     /// a pull's merge claims the mutation slot here, and a write's follow-up fetch claims the
     /// lane again.
-    var then: (@MainActor () -> Void)?
+    var then: (@MainActor (_ resumedAfterQuit: Bool) -> Void)?
 
     init(
         notice: String? = nil, failure: String? = nil, sheet: BranchSheet? = nil,
         rejected: RejectedPush? = nil, alreadyRefreshed: Bool = false, mustBeRead: Bool = false,
-        then: (@MainActor () -> Void)? = nil
+        then: (@MainActor (_ resumedAfterQuit: Bool) -> Void)? = nil
     ) {
         self.notice = notice.map { Notice(text: $0) }
         self.failure = failure
@@ -672,6 +726,13 @@ struct LaneEnding {
         self.alreadyRefreshed = alreadyRefreshed
         self.mustBeRead = mustBeRead
         self.then = then
+    }
+
+    private(set) var pullStopped = false
+
+    init(stoppedPull detail: String, alreadyRefreshed: Bool = false) {
+        self.init(notice: detail, alreadyRefreshed: alreadyRefreshed)
+        pullStopped = true
     }
 
     /// A push's success, whose notice may carry links (`Notice.linked`) — or, `sticky`, a notice

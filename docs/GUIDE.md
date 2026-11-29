@@ -120,10 +120,9 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
 - **Worktrees**: a sidebar section with each worktree's branch, changes, lock and missing folder;
   branches checked out elsewhere marked; **Open Worktree**, **Add Worktree…** and **Remove
   Worktree…** (behind Gitter's own check of what git would delete), **Remove All Missing…**
-- Quit safely while the network is busy: a fetch or pull is stopped and Gitter quits; a push
-  (or publish, force push, delete on a remote) asks first — **Wait** lets it finish and then
-  quits (or stays open if it failed or has a warning, so you can read it, or if it is still
-  running after ten minutes), **Stop and Quit**, or **Don't Quit**
+- Quit safely while Git is busy. Gitter shows the result of a local write before you decide
+  whether to quit. Quit also asks what to do about a running push (see "Windows and quitting"
+  below).
 
 Most of the pictures below, and the compare and worktree ones further down, were taken before the
 window became two columns (2026-10-11): what each shows is current, but around it the window is the
@@ -971,7 +970,6 @@ working tree was fetched from, and had a branch deleted by a push).
 
 **What stays a terminal job.** Merging or rebasing a branch that is not checked out; force-pushing
 one; editing a remote with several URLs; editing fetch refspecs; pruning on every fetch.
-Prune, clean-up, rename and remove are not yet waited for by quitting.
 
 ### Navigation
 
@@ -1143,20 +1141,38 @@ work has ended. Quitting asks once, counting every window's changes, with Cancel
 Quit**, before the question about a running push; Cancel calls the quit off as Don't Quit does,
 and every window stays with its changes (see "Conflicts" above).
 
-**Quit with a sheet up.** ⌘Q, the Dock's Quit and a logout's quit all go through one path. A hosted
-review write, an open hosted draft editor or a pending **Review Summary** edit stops Quit. Use the
-steps above to finish the write, save or cancel the draft, or recover the summary. For other sheets,
-Gitter closes the sheet in each window (what was typed in it is lost) and waits until AppKit shows
-none before continuing.
-If a push or another write (publish, force push, a tag pushed, a delete on a remote) is
-running in **any** window, the alert asks whether to Wait, Stop and Quit or not quit — on that
-window, brought back to the front first if it was hidden (on its own, app-modal, if the window is
-minimized); a fetch or pull is stopped and waited for without asking. Under Wait, a write that
-fails or has something to say calls the quit off and Gitter stays open to show it (a hidden
-window's alert says it, once). If a sheet has not closed after 2 seconds the quit is dropped with a
-beep (`quit: a sheet did not close`), and a second ⌘Q during a quit is ignored. **The quit Apple
-Event** (the Dock's Quit, a logout, a shutdown) is answered only once Gitter has decided: a quit
-called off — Don't Quit, Cancel at the question about unresolved changes, a Wait that ends in a
-call-off, a sheet that would not close — answers it
-cancelled (`userCanceledErr`, −128), so a logout learns that Gitter stopped it, and a quit that
-goes ahead answers 0 before Gitter exits.
+**Quitting while Git is working.** ⌘Q, the Dock's Quit and a logout's quit all go through one path.
+When a local write is running, **Finishing Git operations** lists the work by repository, including
+hidden and minimized windows. This covers writes such as commits, merges, discards and confirmed
+remote housekeeping such as pruning or renaming a remote. Gitter waits for Git, the repository
+refresh and the result. **Cancel Quit** leaves Gitter open and lets the work finish. If the wait
+reaches ten minutes, Gitter calls off Quit and says which work is still running. A second ⌘Q
+during the wait leaves the same panel up. Finish or cancel Quit before starting another write.
+
+- **Git operations finished** shows the results. A successful commit is reported when Git accepts it.
+  **Keep Open** is the default. Choose **Quit Gitter** to proceed through the sheet, draft and
+  network checks below.
+- **Git operations need attention** means Gitter has called off Quit. Choose **Show Repository**
+  for an affected repository to see the error, conflicts, follow-up confirmation or recovery
+  action. If the operation stopped part-way or Gitter could not verify the result, inspect the
+  repository before retrying because Git may already have changed it. Use the operation bar or an
+  offered **Undo Discard** or **Pop Stash** to recover as needed.
+
+**Quit with a sheet up.** A confirmed clipboard patch still being applied, a hosted review write,
+an open hosted draft editor or a pending **Review Summary** edit stops Quit. Let the write finish,
+save or cancel the draft, or recover the summary before trying again. When Quit proceeds, Gitter
+closes ordinary sheets in each window (what was typed in them is lost) and waits until AppKit shows
+none. If a sheet has not closed after 2 seconds, the quit is dropped with a beep
+(`quit: a sheet did not close`).
+
+**Quit with the network busy.** If a push or another remote write (publish, force push, a tag
+pushed, a delete on a remote) is still running in **any** window when Quit proceeds, the alert offers
+**Wait**, **Stop and Quit** or **Don't Quit**. It appears on that window, brought forward if it was
+hidden, or as a separate alert if it was minimized. A fetch still running at this point, including
+the fetch phase of a pull, is stopped and waited for without asking. **Wait** lets the remote write
+finish. A failure, warning or ten-minute timeout calls off Quit so you can read the result. A
+failure or warning that arrives during the local wait also calls off Quit.
+
+**The quit Apple Event** (the Dock's Quit, a logout, a shutdown) is answered once Gitter has decided.
+A quit called off answers `userCanceledErr` (−128), so a logout learns that Gitter stopped it. A
+quit that goes ahead answers 0 before Gitter exits.

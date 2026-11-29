@@ -68,7 +68,8 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
         case applyToIndex = "applyToIndex(patch:reverse:at:)"
         case planClipboardPatch = "planClipboardPatch(_:at:)"
         case applyClipboardPatch = "applyClipboardPatch(_:at:)"
-        case commit = "commit(message:amend:allTracked:at:)"
+        case commit = "commitAcknowledged(message:amend:allTracked:at:)"
+        case commitAndReadHEAD = "commit(message:amend:allTracked:at:)"
         case headMessage = "headMessage(at:)"
         case blobBytes = "blobBytes(_:at:limit:)"
         case discardExpectationTracked = "discardExpectation(tracked:includingStaged:at:)"
@@ -404,8 +405,13 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
     func applyClipboardPatch(_ plan: ClipboardPatchPlan, at root: URL) async throws {
         try await around(.applyClipboardPatch) { try await real.applyClipboardPatch(plan, at: root) }
     }
-    func commit(message: String, amend: Bool, allTracked: Bool, at root: URL) async throws -> String {
+    func commitAcknowledged(message: String, amend: Bool, allTracked: Bool, at root: URL) async throws {
         try await around(.commit) {
+            try await real.commitAcknowledged(message: message, amend: amend, allTracked: allTracked, at: root)
+        }
+    }
+    func commit(message: String, amend: Bool, allTracked: Bool, at root: URL) async throws -> String {
+        try await around(.commitAndReadHEAD) {
             try await real.commit(message: message, amend: amend, allTracked: allTracked, at: root)
         }
     }

@@ -449,8 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ⌘Q, the Dock's Quit, a logout that asks: never with git still running on its own.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            QuitFlow.delegateWasAsked()
-            return QuitGuard.shouldTerminate(AppModel.quitStores())
+            QuitFlow.applicationShouldTerminate()
         }
     }
 
