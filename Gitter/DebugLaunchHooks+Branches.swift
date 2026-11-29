@@ -157,11 +157,11 @@
     /// `copy <remote> "<title>": <raw address> -> <pasteboard>`. The raw address is printed so
     /// the redaction can be checked against it; point this only at scratch remotes.
     ///
-    /// `quit` asks the app to quit the way Quit Gitter (⌘Q) does, through `QuitFlow`: every sheet
-    /// is closed, and once none is attached the terminate is performed from the run loop
-    /// (`perform(_:with:afterDelay: 0)`) — not from a main-queue block, where a held quit would
-    /// starve every MainActor job — so that the steps after it still run while `QuitGuard` holds
-    /// the quit (`.terminateLater`): `start:push;wait:1;quit;wait:1;alert;alertbutton:Wait`. With
+    /// `quit` enters the same flow as ⌘Q. An active local write opens the modeless wait
+    /// before any sheets drain. Capture it with `start:panelsnapshot:waiting`. After a
+    /// confirmed local result or an ordinary Quit, a run-loop timer delivers termination
+    /// for the current request. The harness can continue during the remote Quit question:
+    /// `start:push;wait:1;quit;wait:1;alert;alertbutton:Wait`. With
     /// a quit already under way it is ignored, and says so (`QUIT … ignored`). `quitevent` quits the
     /// way the Dock, a logout or a shutdown does: it sends the quit Apple Event to the app's own
     /// Apple Event Mach port from a background thread and logs the reply it gets back,

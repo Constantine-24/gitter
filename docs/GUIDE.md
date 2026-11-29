@@ -1149,7 +1149,7 @@ refresh and the result. **Cancel Quit** leaves Gitter open and lets the work fin
 reaches ten minutes, Gitter calls off Quit and says which work is still running. A second ⌘Q
 during the wait leaves the same panel up. Finish or cancel Quit before starting another write.
 
-- **Git operations finished** shows the results, including an abbreviated ID for a new commit.
+- **Git operations finished** shows the results. A successful commit is reported when Git accepts it.
   **Keep Open** is the default. Choose **Quit Gitter** to proceed through the sheet, draft and
   network checks below.
 - **Git operations need attention** means Gitter has called off Quit. Choose **Show Repository**

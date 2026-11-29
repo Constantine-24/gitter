@@ -744,7 +744,7 @@ extension RepositoryStore {
                 throw changed
             }
             return nil
-        }, onSuccess: { [self] grown in
+        }, actionName: ContinueWording.stageAllConfirm, onSuccess: { [self] grown in
             if let grown {
                 if activeSheet == nil { activeSheet = .stageAll(operation, sweep: grown.sweep, known: grown.known) }
                 return

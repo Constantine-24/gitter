@@ -44,8 +44,8 @@ extension QuitFlowTests {
             #expect(recorder.terminates == 0)
             refresh.release()
             try #require(await waitUntil("clean result") { shown?.phase == .clean })
-            let sha = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .newlines)
-            #expect(shown?.rows.first?.detail.contains(sha.prefix(8)) == true)
+            #expect(shown?.rows.first?.detail == "Commit finished")
+            #expect(try repo.git("log", "-1", "--format=%s").contains("Held commit"))
             #expect(recorder.terminates == 0)
             choose?(.quitGitter)
             try #require(await waitUntil("AppKit asked") { recorder.terminates == 1 })
@@ -203,7 +203,10 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let newStore = fixture.registry.registry.makeStore()
         fixture.choose?(.quitGitter)
         newStore.open(fixture.repos[0].url)
-        #expect(newStore.root == nil && newStore.isLocalQuitPending)
+        #expect(newStore.root?.path == fixture.repos[0].url.path && newStore.isLocalQuitPending)
+        await waitUntilIdle(newStore)
+        newStore.stageAll()
+        #expect(!newStore.isMutating)
         try #require(await waitUntil("the confirmed terminate") { fixture.terminations == 1 })
         QuitGuard.calledOff(reply: { _ in })
         #expect(!newStore.isLocalQuitPending)
@@ -529,5 +532,151 @@ extension QuitFlowTests.LocalQuitFlowTests {
         queued[1]()
         #expect(await second.value == .terminateCalled)
         #expect(fixture.terminations == 1)
+    }
+}
+
+extension QuitFlowTests.LocalQuitFlowTests {
+    @Test(.timeLimit(.minutes(10))) func worktreeOpenKeepsTheWritingWindowAndRoutesAnExistingDestination() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let repo = try ScratchRepo()
+        try repo.commit("a", "base\n", "base")
+        let other = repo.directory.appending(path: "linked")
+        try repo.git("worktree", "add", "-b", "linked", other.path)
+        try repo.write("a", "edited\n")
+        let (store, backend) = await fixture.attach(repo)
+        let linked = try #require(store.worktrees.first { !$0.isMain })
+        let hold = backend.hold(.commit)
+        store.draft.subject = "Original repository"
+        store.commit()
+        try #require(await waitUntil("commit is held") { hold.waiting })
+        let id = try #require(store.activeLocalMutationID)
+        store.openWorktree(linked)
+        #expect(store.root?.path == repo.url.path && store.activeLocalMutationID == id)
+        guard store.activeLocalMutationID == id else { return }
+        #expect(store.lastError != nil)
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        let newStore = fixture.registry.registry.makeStore(backend: TestBackend())
+        newStore.openInPlace(other)
+        await waitUntilIdle(newStore)
+        #expect(newStore.root?.path == other.path && newStore.isLocalQuitPending)
+        newStore.stageAll()
+        #expect(newStore.activeLocalMutationID == nil)
+        try #require(await waitUntil("waiting for original commit") { fixture.state?.phase == .waiting })
+        fixture.choose?(.cancelQuit)
+        #expect(newStore.root?.path == other.path && !newStore.isLocalQuitPending)
+        guard case .front(let destination) = store.openWorktree(linked) else {
+            Issue.record("Open Worktree should activate its existing destination")
+            return
+        }
+        #expect(destination === newStore && store.activeLocalMutationID == id)
+    }
+
+    enum PullEnd: CaseIterable { case upToDate, stopFetching, stopRefreshing }
+
+    @Test(.timeLimit(.minutes(10)), arguments: PullEnd.allCases)
+    func pullReceiptOutlivesItsOwnNotice(_ end: PullEnd) async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let local = try await fixture.heldCommit()
+        let repo = try ScratchRepo("pull")
+        try HeldTransport.remoteOneCommitBehind(repo)
+        try repo.git("push", "origin", "main")
+        let (store, backend) = await fixture.attach(repo)
+        let gate = backend.hold(end == .stopRefreshing ? .snapshot : .fetch)
+        store.pull()
+        try #require(await waitUntil("pull reached its held call") { gate.waiting })
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        if end != .upToDate { store.cancelRemoteActivity() }
+        gate.release()
+        await waitUntilSettled(store)
+        let detail = try #require(store.notice?.text ?? store.stickyNotice?.text)
+        store.dismissNotice()
+        store.showNotice("A later unrelated notice")
+        local.hold.release()
+        try #require(await waitUntil("terminal results") { fixture.state.map { $0.phase != .waiting } == true })
+        let row = try #require(fixture.state?.rows.first { $0.store == ObjectIdentifier(store) })
+        #expect(row.detail == detail)
+        #expect(row.status == (end == .upToDate ? .completed : .attention))
+        #expect(fixture.state?.phase == (end == .upToDate ? .clean : .attention))
+        if end == .upToDate, row.detail == detail {
+            store.dismissNotice()
+            fixture.choose?(.quitGitter)
+            #expect(await waitUntil("one deliberate Quit confirmed") { fixture.terminations == 1 })
+        }
+    }
+
+    @Test(.timeLimit(.minutes(10))) func successfulPushWithFailedRefreshKeepsItsRepositoryAvailable() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let local = try await fixture.heldCommit()
+        let repo = try ScratchRepo("push")
+        try HeldTransport.remoteOneCommitBehind(repo)
+        let (store, backend) = await fixture.attach(repo)
+        let push = backend.hold(.push)
+        store.push()
+        try #require(await waitUntil("push is held") { push.waiting })
+        fixture.registry.registry.hide(store)
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        backend.fail(.snapshot, with: GitError.commandFailed(exitCode: 1, stderr: "snapshot unavailable"))
+        let messagesBefore = store.laneMessagesToRead
+        push.release()
+        await waitUntilSettled(store)
+        #expect(QuitGuard.storeCallingOff([store], before: [messagesBefore]) === store)
+        #expect(QuitGuard.storeCallingOff([store], before: [store.laneMessagesToRead]) == nil)
+        local.hold.release()
+        try #require(await waitUntil("finished local result") { fixture.state.map { $0.phase != .waiting } == true })
+        #expect(fixture.state?.phase == .attention)
+        let row = try #require(fixture.state?.rows.first { $0.store == ObjectIdentifier(store) })
+        #expect(row.detail.contains("snapshot unavailable") && row.detail.localizedCaseInsensitiveContains("pushed"))
+        #expect(row.status == .attention)
+        #expect(try repo.git("ls-remote", "origin", "refs/heads/main").hasPrefix(repo.git("rev-parse", "HEAD").trimmingCharacters(in: .newlines)))
+        fixture.choose?(.showRepository(ObjectIdentifier(store)))
+        #expect(!store.isHidden && store.lastError?.contains("snapshot unavailable") == true)
+        #expect(fixture.terminations == 0)
+    }
+
+    @Test(.timeLimit(.minutes(10)), arguments: [false, true])
+    func composerEditsSurviveAnAcknowledgedCommit(_ cancelsQuit: Bool) async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let local = try await fixture.heldCommit()
+        if cancelsQuit {
+            #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+            try #require(await waitUntil("waiting") { fixture.state?.phase == .waiting })
+            fixture.choose?(.cancelQuit)
+        }
+        // The ordinary case changes even though the submitted, trimmed Git message is identical.
+        let subject = cancelsQuit ? "Next message" : "Held commit"
+        let body = cancelsQuit ? "New body" : "  "
+        local.store.draft.subject = subject
+        local.store.draft.body = body
+        local.hold.release()
+        await waitUntilIdle(local.store)
+        #expect(try fixture.repos[0].git("log", "-1", "--format=%s").contains("Held commit"))
+        #expect(local.store.draft.subject == subject && local.store.draft.body == body)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func bothHiddenAttentionOwnersCanBeRevealed() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let first = try await fixture.heldCommit()
+        let second = try await fixture.heldCommit()
+        for (index, store) in [first.store, second.store].enumerated() {
+            fixture.registry.registry.hide(store)
+            fixture.backends[index].fail(.snapshot, with: GitError.commandFailed(exitCode: 1, stderr: "refresh failed"))
+        }
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        first.hold.release()
+        second.hold.release()
+        try #require(await waitUntil("both rows need attention") { fixture.state?.phase == .attention })
+        #expect(fixture.state?.rows.filter { $0.status == .attention }.count == 2)
+        fixture.choose?(.showRepository(ObjectIdentifier(second.store)))
+        #expect(second.store.isHidden == false && first.store.isHidden)
+        fixture.choose?(.showRepository(ObjectIdentifier(first.store)))
+        #expect(!first.store.isHidden && !second.store.isHidden)
+        #expect(fixture.windows.fronted == [fixture.attached[1], fixture.attached[0]])
+        fixture.choose?(.keepOpen)
+        #expect(fixture.state == nil && fixture.terminations == 0)
     }
 }

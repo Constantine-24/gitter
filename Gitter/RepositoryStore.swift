@@ -255,10 +255,17 @@ final class RepositoryStore {
     /// routed through (Ruling 11); nil for a store made outside one, which then opens in itself.
     @ObservationIgnored weak var registry: WindowRegistry?
 
+    // Emissions are counted even when a mutation publishes the same recovery or warning twice.
+    @ObservationIgnored private var noticeWrites = 0
+    @ObservationIgnored private var stickyNoticeWrites = 0
+
     /// A short, non-error message about something that just succeeded ("Fast-forwarded to
     /// feature."). Unlike `lastError` it is never sticky and clears itself after a few seconds.
     private(set) var notice: Notice? {
-        didSet { tell("notice", notice?.text, was: oldValue?.text, changed: notice != oldValue) }
+        didSet {
+            noticeWrites += 1
+            tell("notice", notice?.text, was: oldValue?.text, changed: notice != oldValue)
+        }
     }
 
     /// A notice that stays until it is dismissed or replaced: one that carries something to act
@@ -266,7 +273,10 @@ final class RepositoryStore {
     /// it. Also ends when another repository is opened, and — for one with links — when the
     /// next push or publish starts. See `RepositoryStore+Notices`.
     private(set) var stickyNotice: Notice? {
-        didSet { tell("sticky", stickyNotice?.text, was: oldValue?.text, changed: stickyNotice != oldValue) }
+        didSet {
+            stickyNoticeWrites += 1
+            tell("sticky", stickyNotice?.text, was: oldValue?.text, changed: stickyNotice != oldValue)
+        }
     }
 
     /// The sticky notice of a revert git could not commit (`HistoryOutcome
@@ -359,7 +369,7 @@ final class RepositoryStore {
 
     /// Bumped by every `beginRemote`, so a progress line or a release from an earlier lane can
     /// never land on a later one.
-    private var laneToken = 0
+    private(set) var laneToken = 0
 
     /// A watcher event was dropped while the lane was busy, **after** the lane's own reload was
     /// begun (it is cleared as that reload starts). The reload covers everything before it; an
@@ -621,9 +631,13 @@ final class RepositoryStore {
 
     func open(_ url: URL) {
         // A closed window's store opens nothing again (RF3): its window is gone.
-        guard !isClosed, !isLocalQuitPending, !refuseHostedReviewInterruption() else { return }
+        guard !isClosed, !isLocalQuitPending || root == nil, !refuseHostedReviewInterruption() else { return }
         guard !isApplyingClipboardPatch else {
             showStickyError(ClipboardPatchWording.openWhileApplying)
+            return
+        }
+        if activeLocalMutationID != nil {
+            showStickyError(RemoteWording.mutationBusy)
             return
         }
         // Once git itself is confirmed missing, no repository can be opened. Keep the banner
@@ -1157,7 +1171,7 @@ final class RepositoryStore {
     }
 
     func finishLocalMutation(
-        _ id: LocalMutationID, failure: Error?, refreshFailure: String?, commitID: String? = nil, laneNotice: Notice? = nil,
+        _ id: LocalMutationID, failure: Error?, refreshFailure: String?, acknowledgment: String? = nil, laneNotice: Notice? = nil,
         onSuccess: (() -> Void)? = nil, followUp: (() -> Void)? = nil
     ) {
         guard let active = localMutation, active.id == id, generation == id.generation else { return }
@@ -1167,15 +1181,15 @@ final class RepositoryStore {
             return
         }
         let priorErrorWrites = errorWriteCount
-        let priorNotice = notice
-        let priorStickyNotice = stickyNotice
+        let priorNotice = noticeWrites
+        let priorStickyNotice = stickyNoticeWrites
         let priorSheet = activeSheet
 
         if failure == nil { onSuccess?() }
         finishMutation(generation: id.generation, failure: failure)
 
         if let followUp, refreshFailure == nil || !isLocalQuitPending {
-            if stickyNotice != priorStickyNotice { localMutation?.recoveryNotice = stickyNotice }
+            if stickyNoticeWrites != priorStickyNotice { localMutation?.recoveryNotice = stickyNotice }
             // Only the already-authorized synchronous retry can reclaim this identity.
             admittingLocalContinuation = true
             followUp()
@@ -1185,8 +1199,8 @@ final class RepositoryStore {
 
         defer { localMutation = nil }
         guard isLocalQuitPending else { return }
-        let newNotice = notice != priorNotice ? notice : nil
-        let newStickyNotice = stickyNotice != priorStickyNotice ? stickyNotice : nil
+        let newNotice = noticeWrites != priorNotice ? notice : nil
+        let newStickyNotice = stickyNoticeWrites != priorStickyNotice ? stickyNotice : nil
         let recovery = newStickyNotice ?? active.recoveryNotice ?? laneNotice.flatMap { $0.keep || !$0.actions.isEmpty ? $0 : nil }
         let confirmation = activeSheet != priorSheet ? activeSheet : nil
         let message = errorWriteCount != priorErrorWrites ? lastError : nil
@@ -1194,12 +1208,12 @@ final class RepositoryStore {
         let requiresAttention = laneNotice?.tone == .warning || message != nil || refreshFailure != nil || confirmation != nil || operation != nil
             || newNotice?.tone == .warning || newNotice?.keep == true || recovery?.tone == .warning
             || recovery?.keep == true || recovery?.actions.isEmpty == false
-        let resultText = [message, refreshFailure.map(LocalMutationWording.refreshFailed)]
+        let resultText = [refreshFailure == nil ? nil : acknowledgment, message, refreshFailure.map(LocalMutationWording.refreshFailed)]
             .compactMap { $0 }.joined(separator: "\n")
         lastLocalMutationOutcome = LocalMutationOutcome(
-            id: id, actionName: active.actionName, commitID: commitID,
+            id: id, actionName: active.actionName,
             disposition: requiresAttention ? .needsAttention : .completed,
-            resultText: resultText.isEmpty ? (operation ?? laneNotice?.text ?? newNotice?.text ?? recovery?.text) : resultText,
+            resultText: resultText.isEmpty ? (operation ?? laneNotice?.text ?? newNotice?.text ?? recovery?.text ?? acknowledgment) : resultText,
             recoveryNotice: recovery, confirmation: confirmation)
     }
 
@@ -1358,9 +1372,9 @@ final class RepositoryStore {
     }
 
     /// Claims the network lane — and, for a write, the mutation slot as well — returning the
-    /// ticket to hand back to `finishRemote`, or nil when it cannot be claimed. A refusal says
-    /// why in the banner: a second network action is refused with a reason, never queued and
-    /// never silently dropped.
+    /// ticket to hand back to `finishRemote`, or nil when it cannot be claimed. Busy lanes
+    /// report their reason. During the local Quit fence the UI supplies the blocked reason
+    /// and fresh claims return silently, preserving the tracked operation's banner.
     ///
     /// `quiet` is for the follow-up fetch after a cancelled or failed write: it must not clear
     /// the banner that says the remote may or may not have changed, which is the one thing the

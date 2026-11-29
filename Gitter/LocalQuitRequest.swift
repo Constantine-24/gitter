@@ -30,7 +30,9 @@ struct LocalQuitPresentation: Equatable {
     private struct Lane {
         let store: RepositoryStore
         let activity: RemoteActivity
+        let token: Int
         let messages: Int
+        var receipt: (detail: String, status: LocalQuitPresentation.Row.Status)?
         var integration: LocalMutationID?
     }
 
@@ -54,7 +56,7 @@ struct LocalQuitPresentation: Equatable {
             guard waitsForLocalWork else { continue }
             let followsLane = store.remoteActivity.map { $0.isWrite || $0.kind == .pull } ?? false
             if followsLane, let activity = store.remoteActivity {
-                lanes.append(Lane(store: store, activity: activity, messages: store.laneMessagesToRead))
+                lanes.append(Lane(store: store, activity: activity, token: store.laneToken, messages: store.laneMessagesToRead))
             }
             trackMutation(in: store)
             store.isRetainedForLocalQuit = store.activeLocalMutationID != nil || followsLane
@@ -90,6 +92,12 @@ struct LocalQuitPresentation: Equatable {
         }
     }
 
+    func recordLaneEnding(in store: RepositoryStore, lane: RemoteLane, detail: String, needsAttention: Bool) {
+        guard let index = lanes.firstIndex(where: { $0.store === store && $0.token == lane.token }),
+              lanes[index].receipt == nil else { return }
+        lanes[index].receipt = (detail, needsAttention ? .attention : .completed)
+    }
+
     func current() -> LocalQuitPresentation {
         captureOutcomes()
         typealias Row = LocalQuitPresentation.Row
@@ -101,8 +109,7 @@ struct LocalQuitPresentation: Equatable {
         var rows = operations.map { operation in
             let store = operation.store
             if let outcome = operation.outcome {
-                let detail = outcome.resultText ?? outcome.commitID.map(LocalQuitWording.commit)
-                    ?? (outcome.confirmation == nil ? LocalQuitWording.completed(operation.action) : LocalQuitWording.confirmation)
+                let detail = outcome.resultText ?? (outcome.confirmation == nil ? LocalQuitWording.completed(operation.action) : LocalQuitWording.confirmation)
                 return row(store, operation.id, detail, outcome.disposition == .completed ? .completed : .attention)
             }
             guard store.activeLocalMutationID == operation.id else {
@@ -112,13 +119,15 @@ struct LocalQuitPresentation: Equatable {
         }
         for lane in lanes {
             let store = lane.store
-            if store.laneMessagesToRead != lane.messages {
+            if let receipt = lane.receipt {
+                rows.append(row(store, nil, receipt.detail, receipt.status))
+            } else if store.laneMessagesToRead != lane.messages {
                 rows.append(row(store, nil, store.lastLaneMessageToRead ?? LocalQuitWording.unverified, .attention))
             } else if lane.activity.kind == .pull && lane.integration == nil {
-                let running = store.remoteActivity?.kind == .pull
+                let running = store.laneToken == lane.token && store.remoteActivity?.kind == .pull
                 let detail = running ? LocalQuitWording.running(LocalQuitWording.pull)
-                    : store.notice?.text ?? LocalQuitWording.completed(LocalQuitWording.pull)
-                rows.append(row(store, nil, detail, running ? .running : .completed))
+                    : LocalQuitWording.unverified
+                rows.append(row(store, nil, detail, running ? .running : .attention))
             }
         }
         if rows.contains(where: { $0.status == .running }) {

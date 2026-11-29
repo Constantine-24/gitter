@@ -21,7 +21,7 @@ extension RepositoryStore {
         let path = file.path
         // `git add` on a path whose worktree side is a deletion stages the deletion, so a
         // removed file needs no special case here.
-        mutate { backend, root in try await backend.stage(paths: [path], at: root) }
+        mutate({ backend, root in try await backend.stage(paths: [path], at: root) }, actionName: LocalMutationWording.stage)
     }
 
     func unstage(_ file: FileStatus) {
@@ -35,7 +35,7 @@ extension RepositoryStore {
         // and restoring only one of them would leave half a rename staged.
         var paths = [file.path]
         if let originalPath = file.originalPath { paths.append(originalPath) }
-        mutate { backend, root in try await backend.unstage(paths: paths, at: root) }
+        mutate({ backend, root in try await backend.unstage(paths: paths, at: root) }, actionName: LocalMutationWording.unstage)
     }
 
     /// Stages everything but an unmerged path (GitCore, M 22), and says how many conflicted
@@ -43,7 +43,7 @@ extension RepositoryStore {
     /// first during an operation (`RepositoryStore+Continue`).
     func stageAll() {
         let conflicted = Set(unmergedPaths)
-        mutate({ backend, root in try await backend.stageAll(at: root) }, onSuccess: { [self] in
+        mutate({ backend, root in try await backend.stageAll(at: root) }, actionName: ContinueWording.stageAllConfirm, onSuccess: { [self] in
             announceStageAllSkipped(conflicted)
         })
     }
@@ -63,7 +63,7 @@ extension RepositoryStore {
         // squash's `SQUASH_MSG`, which is the case this gate exists to catch: see
         // `RepositoryOperation.blocksUnstaging`.
         guard operationInProgress?.blocksUnstaging != true else { return }
-        mutate { backend, root in try await backend.unstageAll(at: root) }
+        mutate({ backend, root in try await backend.unstageAll(at: root) }, actionName: LocalMutationWording.unstageAll)
     }
 
     // MARK: - Hunk- and line-level staging
@@ -90,8 +90,8 @@ extension RepositoryStore {
             let path = file.newPath ?? file.oldPath
         {
             switch direction {
-            case .stage: mutate { backend, root in try await backend.stage(paths: [path], at: root) }
-            case .unstage: mutate { backend, root in try await backend.unstage(paths: [path], at: root) }
+            case .stage: mutate({ backend, root in try await backend.stage(paths: [path], at: root) }, actionName: LocalMutationWording.stage)
+            case .unstage: mutate({ backend, root in try await backend.unstage(paths: [path], at: root) }, actionName: LocalMutationWording.unstage)
             }
             return
         }
@@ -103,13 +103,13 @@ extension RepositoryStore {
         else { return }
 
         let reverse = direction == .unstage
-        mutate { backend, root in
+        mutate({ backend, root in
             do {
                 try await backend.applyToIndex(patch: patch, reverse: reverse, at: root)
             } catch let GitError.commandFailed(_, stderr) {
                 throw PatchDidNotApply(stderr: stderr)
             }
-        }
+        }, actionName: reverse ? LocalMutationWording.unstage : LocalMutationWording.stage)
     }
 
     // MARK: - Running a mutation
@@ -155,7 +155,7 @@ extension RepositoryStore {
         applyingClipboardPatch: Bool = false,
         actionName: String? = nil,
         preparingOnly: Bool = false,
-        commitID: (@MainActor (Result) -> String)? = nil,
+        acknowledgment: String? = nil,
         onSuccess: @escaping @MainActor (Result) -> Void
     ) {
         guard let root, let claim = beginLocalCommand(
@@ -176,7 +176,7 @@ extension RepositoryStore {
             guard generation == claim.generation else { return }
             if let id = claim.localID {
                 finishLocalMutation(id, failure: failure, refreshFailure: refreshFailure,
-                    commitID: result.flatMap { commitID?($0) }, onSuccess: {
+                    acknowledgment: failure == nil ? acknowledgment : nil, onSuccess: {
                         if let result { onSuccess(result) }
                     })
             } else {

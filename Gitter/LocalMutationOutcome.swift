@@ -11,7 +11,6 @@ struct LocalMutationOutcome: Equatable {
 
     let id: LocalMutationID
     let actionName: String?
-    let commitID: String?
     let disposition: Disposition
     let resultText: String?
     let recoveryNotice: Notice?
@@ -19,6 +18,9 @@ struct LocalMutationOutcome: Equatable {
 }
 
 enum LocalMutationWording {
+    static let stage = "Stage"
+    static let unstage = "Unstage"
+    static let unstageAll = "Unstage All"
     static let commit = "Commit"
     static let amendCommit = "Amend Commit"
     static let unresolvedConflicts = "The repository has unresolved conflicts."

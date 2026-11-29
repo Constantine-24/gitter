@@ -8,7 +8,7 @@ enum QuitFlow {
     }
 
     enum Outcome: Equatable, Sendable {
-        /// `terminate()` was called; whatever AppKit and `QuitGuard` made of it is theirs.
+        /// AppKit termination was scheduled. A superseded or timed-out request can expire before delivery.
         case terminateCalled
         case localWork
         /// A quit was already under way; nothing was done.

@@ -6,6 +6,7 @@ extension RepositoryStore {
 
     func commit() {
         guard draft.canCommit else { return }
+        let submittedFields = (draft.subject, draft.body, draft.amend)
         let message = draft.message
         let amend = draft.amend
         let actionName = amend ? LocalMutationWording.amendCommit : LocalMutationWording.commit
@@ -62,14 +63,16 @@ extension RepositoryStore {
         let allTracked = stagedFiles.isEmpty && !amend && operationInProgress == nil
 
         mutate(result: { backend, root in
-            try await backend.commit(
+            try await backend.commitAcknowledged(
                 message: message, amend: amend, allTracked: allTracked, at: root)
-        }, actionName: actionName, commitID: { $0 }, onSuccess: { [self] _ in
+        }, actionName: actionName, acknowledgment: LocalQuitWording.completed(actionName), onSuccess: { [self] _ in
             // Only when git accepted the commit (a rejection — hook, signing, nothing to
             // commit — throws, leaving the draft as typed), and only while this is still the
             // repository it was committed to; see `mutate`.
-            draft.reset()
-            syncDraftWithOperation(restart: true)
+            if (draft.subject, draft.body, draft.amend) == submittedFields {
+                draft.reset()
+                syncDraftWithOperation(restart: true)
+            }
             select(.workingCopy)
         })
     }

@@ -67,7 +67,7 @@ public protocol GitWorkingCopyBackend: Sendable {
     func applyToIndex(patch: Patch, reverse: Bool, at root: URL) async throws
 
     /// `git commit -q [-a] [--amend] -F <tmpfile>`, then `git rev-parse HEAD` to return the
-    /// resulting sha, trimmed.
+    /// subsequently observed HEAD, trimmed. A hook or another Git process can move it.
     ///
     /// The message is written to a private temp file outside the worktree (never passed as
     /// `-m`, which would need shell-safe quoting of arbitrary user text) and removed afterward
@@ -106,6 +106,9 @@ public protocol GitWorkingCopyBackend: Sendable {
     /// it. All six are refused here, so the answer does not depend on which of git's own checks
     /// happens to exist; `AmendDuringOperationTests` pins every cell.
     func commit(message: String, amend: Bool, allTracked: Bool, at root: URL) async throws -> String
+
+    /// Runs the same commit and returns as soon as Git acknowledges the write.
+    func commitAcknowledged(message: String, amend: Bool, allTracked: Bool, at root: URL) async throws
 
     /// `git log -1 --format=%B`, with trailing whitespace and newlines trimmed.
     ///

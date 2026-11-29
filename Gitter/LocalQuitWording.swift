@@ -16,7 +16,6 @@ enum LocalQuitWording {
     static let confirmation = "Review the confirmation in this repository."
     static func running(_ action: String) -> String { "\(action) in progress" }
     static func completed(_ action: String) -> String { "\(action) finished" }
-    static func commit(_ sha: String) -> String { "Created commit \(sha.prefix(8))" }
     static func timedOut(_ action: String) -> String { "\(action) was still running when Gitter canceled Quit." }
 
     static func housekeepingAction(_ kind: RemoteActivity.Kind) -> String? {

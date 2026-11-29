@@ -33,7 +33,7 @@ import Testing
         refresh.release()
         await waitUntilIdle(store)
         let outcome = try #require(store.localMutationOutcome(for: id))
-        #expect(outcome.commitID == (try repo.git("rev-parse", "HEAD")).trimmingCharacters(in: .newlines))
+        #expect(try repo.git("log", "-1", "--format=%s").contains("A held commit"))
         #expect(outcome.disposition == .completed)
         #expect(store.draft.subject.isEmpty)
         #expect(store.activeLocalMutationID == nil)
@@ -61,8 +61,9 @@ import Testing
 
         let outcome = try #require(store.localMutationOutcome(for: id))
         #expect(outcome.disposition == .needsAttention)
+        #expect(outcome.resultText?.contains("Commit finished") == true)
         #expect(outcome.resultText?.contains("snapshot unavailable") == true)
-        #expect(outcome.commitID == (try repo.git("rev-parse", "HEAD")).trimmingCharacters(in: .newlines))
+        #expect(try repo.git("log", "-1", "--format=%s").contains("Commit before a failed refresh"))
         #expect(store.draft.subject.isEmpty)
     }
 
@@ -231,7 +232,7 @@ import Testing
         #expect(store.activeLocalMutationID == nil)
     }
 
-    @Test(.timeLimit(.minutes(10))) func reopenedStoreDropsOldMutationResult() async throws {
+    @Test(.timeLimit(.minutes(10))) func inPlaceOpenWaitsForTheOldMutationEvenAfterQuitIsCanceled() async throws {
         let first = try ScratchRepo()
         defer { first.remove() }
         try first.commit("a.txt", "base\n", "base")
@@ -255,14 +256,16 @@ import Testing
         #expect(store.activeLocalMutationID == oldID)
         store.setLocalQuitPending(false)
         store.open(second.url)
-        store.draft.subject = "Draft for second repository"
+        #expect(store.root?.path == first.url.path && store.activeLocalMutationID == oldID)
         refresh.release()
         await waitUntilIdle(store)
 
+        store.open(second.url)
+        await waitUntilIdle(store)
         #expect(store.root?.path == second.url.path)
         #expect(store.activeLocalMutationID == nil)
         #expect(store.localMutationOutcome(for: oldID) == nil)
-        #expect(store.draft.subject == "Draft for second repository")
+        #expect(store.draft.subject.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(10))) func pendingQuitFencesFreshLocalAndRemoteWrites() async throws {
@@ -275,6 +278,9 @@ import Testing
         defer { cleanup() }
 
         store.setLocalQuitPending(true)
+        #expect(store.fetchBlockedReason == LocalMutationWording.quitPending)
+        #expect(store.pullBlockedReason == LocalMutationWording.quitPending)
+        #expect(store.pushBlockedReason == LocalMutationWording.quitPending)
         store.stageAll()
         store.push()
         await waitUntilIdle(store)
@@ -293,5 +299,87 @@ import Testing
 
     private struct SequenceUnavailable: LocalizedError {
         var errorDescription: String? { "sequence details unavailable" }
+    }
+}
+
+extension LocalMutationOutcomeTests {
+    @Test(.timeLimit(.minutes(10))) func commitAcknowledgmentSurvivesAPostCommitHookSwitchingToUnbornHEAD() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a", "base\n", "base")
+        try repo.write("a", "edited\n")
+        let hook = repo.url.appending(path: ".git/hooks/post-commit")
+        try "#!/bin/sh\nexec /usr/bin/git symbolic-ref HEAD refs/heads/after-hook\n"
+            .write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        store.draft.subject = "Acknowledged before HEAD moved"
+        store.commit()
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
+        await waitUntilIdle(store)
+        #expect(try repo.git("log", "-1", "--format=%s", "main").contains("Acknowledged before HEAD moved"))
+        try repo.gitExpectingFailure("rev-parse", "--verify", "HEAD")
+        #expect(store.localMutationOutcome(for: id)?.disposition == .completed)
+        #expect(store.lastError == nil && store.draft.subject.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(10)), arguments: [false, true])
+    func repeatedRecoveryBelongsOnlyToTheMutationThatPublishedIt(_ publishAgain: Bool) async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a", "base\n", "base")
+        try repo.write("a", "edited\n")
+        try repo.git("tag", "saved")
+        let (store, cleanup) = await openedTestStore(repo, backend: TestBackend())
+        defer { cleanup() }
+        let tag = try #require(store.tag(named: "saved"))
+        let receipt = TagReceipt(name: tag.name, objectID: tag.objectID, target: tag.sha)
+        let original = TagWording.deletedNotice([receipt])
+        store.showStickyNotice(original)
+        if publishAgain {
+            store.requestDeleteTag(tag)
+            try #require(await waitUntil("Delete Tag confirmation") { store.activeSheet != nil })
+            store.confirmDeleteTag(tag)
+        } else {
+            store.stageAll()
+        }
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
+        await waitUntilIdle(store)
+        let outcome = try #require(store.localMutationOutcome(for: id))
+        #expect(outcome.disposition == (publishAgain ? .needsAttention : .completed))
+        #expect(outcome.recoveryNotice == (publishAgain ? original : nil))
+        if publishAgain {
+            let available = try #require(outcome.recoveryNotice?.actions.first)
+            try repo.gitExpectingFailure("show-ref", "--verify", "refs/tags/saved")
+            store.setLocalQuitPending(false)
+            store.perform(available)
+            await waitUntilIdle(store)
+            #expect(try repo.git("rev-parse", "refs/tags/saved").trimmingCharacters(in: .newlines) == tag.objectID)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(10))) func stageAndUnstageClaimsNameTheirActions() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a", "base\n", "base")
+        try repo.write("a", "edited\n")
+        let (store, cleanup) = await openedTestStore(repo, backend: TestBackend())
+        defer { cleanup() }
+        store.stage(try #require(store.unstagedFiles.first))
+        #expect(store.activeLocalMutationActionName == "Stage")
+        await waitUntilIdle(store)
+        store.unstage(try #require(store.stagedFiles.first))
+        #expect(store.activeLocalMutationActionName == "Unstage")
+        await waitUntilIdle(store)
+        store.stageAll()
+        #expect(store.activeLocalMutationActionName == "Stage All")
+        await waitUntilIdle(store)
+        store.unstageAll()
+        #expect(store.activeLocalMutationActionName == "Unstage All")
+        await waitUntilIdle(store)
     }
 }

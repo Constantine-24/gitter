@@ -13,8 +13,8 @@ import Testing
     // MARK: - The keys
 
     @Test func thereIsOneKeyPerRequirementAndNoTwoAreSpelledAlike() {
-        #expect(TestBackend.Call.allCases.count == 114)
-        #expect(Set(TestBackend.Call.allCases.map(\.rawValue)).count == 114)
+        #expect(TestBackend.Call.allCases.count == 115)
+        #expect(Set(TestBackend.Call.allCases.map(\.rawValue)).count == 115)
     }
 
     /// Plan correction 2 makes a misspelt key a compile error; this is the other half: every
@@ -25,8 +25,8 @@ import Testing
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "TestBackend.swift")
         let forwarders = ForwarderKeys.read(try String(contentsOf: file, encoding: .utf8))
 
-        #expect(forwarders.count == 114)
-        #expect(Set(forwarders.map(\.key)).count == 114)
+        #expect(forwarders.count == 115)
+        #expect(Set(forwarders.map(\.key)).count == 115)
         #expect(ForwarderKeys.mismatches(forwarders).isEmpty, "\(ForwarderKeys.mismatches(forwarders))")
     }
 
@@ -52,10 +52,10 @@ import Testing
     /// the calling method's own. Control: called from a function whose name is no key's.
     @Test(.timeLimit(.minutes(10))) func aCallKeyedByAnotherNameIsRecorded() async throws {
         let backend = TestBackend()
-        try await withKnownIssue("`notACommit(_:)` is not `commit(message:amend:allTracked:at:)`") {
+        try await withKnownIssue("`notACommit(_:)` is not `commitAcknowledged(message:amend:allTracked:at:)`") {
             try await Self.notACommit(backend)
         } matching: { issue in
-            issue.comments.contains { $0.rawValue.contains("is keyed as commit(message:amend:allTracked:at:)") }
+            issue.comments.contains { $0.rawValue.contains("is keyed as commitAcknowledged(message:amend:allTracked:at:)") }
         }
         #expect(backend.calls == [.commit])
     }
