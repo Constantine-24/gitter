@@ -62,6 +62,54 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func aStoreFailureAfterAnotherWorktreePushedNamesTheAttemptedRecord(killed: Bool) async throws {
+        let repo = try await makeDiscardLab()
+        defer { repo.cleanUp() }
+        try await DiscardCase.stagedBothLayers.prepare(repo)
+        let request = try await DiscardCase.stagedBothLayers.request(repo)
+        let linked = repo.root.appendingPathComponent(".git/linked")
+        try await repo.git(["worktree", "add", "-q", "--detach", linked.path, "HEAD"])
+        try TestRepo(root: linked).write("p", "neighbour\n")
+        try repo.writeExecutable(".git/git-store", """
+            #!/bin/sh
+            set -e
+            if [ "$1" = stash ] && [ "$2" = store ]; then
+                /usr/bin/git "$@"
+                /usr/bin/git -C .git/linked stash push -q -m neighbour
+                echo store-interrupted >&2
+                \(killed ? "kill -HUP $$" : "exit 23")
+            fi
+            exec /usr/bin/git "$@"
+
+            """)
+        let real = CLIGitBackend(gitPath: repo.root.appendingPathComponent(".git/git-store").path)
+        let trasher = try FakeTrasher()
+        defer { trasher.cleanUp() }
+        let before = worktreeSnapshot(repo)
+        let index = try await RepoState.capture(repo).index
+        let failure = await #expect(throws: GitError.self) {
+            _ = try await real.discard(request, trasher: trasher, at: repo.root)
+        }
+
+        let entries = try await backend.stashes(at: repo.root)
+        #expect(entries.map(\.message) == ["neighbour", request.recordMessage])
+        let record = try #require(entries.last)
+        let neighbour = try #require(entries.first)
+        #expect(try await repo.blob(neighbour.sha, "p") == Data("neighbour\n".utf8))
+        guard case .commandFailed(let code, let words) = failure else {
+            Issue.record("expected the store failure"); return
+        }
+        // The nonstreaming runner exposes SIGHUP's termination status as 1.
+        #expect(code == (killed ? 1 : 23))
+        #expect(words.contains("store-interrupted"))
+        #expect(words.contains(record.sha))
+        #expect(words.contains(request.recordMessage))
+        #expect(words.contains("may have been filed"))
+        #expect(try await RepoState.capture(repo).index == index)
+        assertWorktreeUnchanged(repo, since: before)
+    }
+
     /// Hunks and lines leave the index alone: only the worktree is patched.
     @Test(arguments: [DiscardCase.linesOneHunkOfThree, .linesTwoLinesOfAHunk])
     func linesLeaveTheIndexUntouched(_ kind: DiscardCase) async throws {
@@ -78,7 +126,7 @@ import Testing
 
     /// Why `discardPatch` builds as `.unstage` does: a `.stage` patch of two lines out of a hunk
     /// keeps the index side of the unselected `-15`/`+15 B`, which the worktree does not have,
-    /// and git refuses it. Nothing changes, and the record made for it is dropped again.
+    /// and git refuses it. The files stay unchanged and the discard record stays listed.
     @Test func aStagePatchOfPartOfAHunkDoesNotFitTheWorktree() async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
@@ -90,15 +138,17 @@ import Testing
         let state = try await RepoState.capture(repo)
         let worktree = worktreeSnapshot(repo)
 
-        await #expect {
+        let failure = await #expect(throws: DiscardFailure.self) {
             _ = try await backend.discard(
                 .lines(path: "f3", patch: stagePatch, lineCount: 2, expected: .diffs([file])),
                 trasher: try FakeTrasher(), at: repo.root)
-        } throws: { error in
-            guard case GitError.commandFailed(_, let stderr) = error else { return false }
-            return stderr.contains("patch does not apply")
         }
-        try await assertRepoUnchanged(repo, since: state, worktree: worktree)
+        let record = try #require(failure?.receipt.record)
+        #expect(failure?.filesUnchanged == false)
+        #expect(failure?.gitsWords.contains("patch does not apply") == true)
+        #expect(try await repo.stashShas() == [record.sha])
+        #expect(try await RepoState.capture(repo).index == state.index)
+        assertWorktreeUnchanged(repo, since: worktree)
     }
 
     /// `restore` is all or nothing for a pathspec or a lock, but not for the file system
@@ -124,6 +174,7 @@ import Testing
         }
 
         let record = try #require(failure?.receipt.record)
+        #expect(failure?.filesUnchanged == false)
         #expect(failure?.gitsWords.contains("Permission denied") == true, "\(failure?.gitsWords ?? "")")
         #expect(try await repo.stashShas() == [record.sha])
         #expect(try repo.bytes("p") == Data(numbered(12).utf8), "p was restored before the failure")

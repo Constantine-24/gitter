@@ -1,19 +1,11 @@
-import AppKit
 import Foundation
 import GitCore
 import Testing
 
 @testable import Gitter
 
-/// The sticky notice's Pop Stash, which may be pressed long after the notice went up. It holds
-/// the `Stash` from `.saved` — `stash@{0}` — and any later push (a terminal, a discard's record)
-/// moves that entry down, so the entry is found again by its sha before it is popped.
-///
-/// The resolution is pure and tested here directly. The store half is tested only where it
-/// needs no repository: a store with none lists no stashes, which is exactly the "no longer in
-/// the list" case, and nothing here opens a repository or touches `UserDefaults`. The popping
-/// half — the right entry popped after a push from a terminal — is verified in the harness.
-@MainActor @Suite struct StashNoticePopTests {
+/// Stash lookup and the recovery actions left after a clean apply.
+@MainActor @Suite struct StashNoticeApplyTests {
 
     private static func stash(_ sha: String, index: Int, _ message: String) -> Stash {
         Stash(
@@ -50,25 +42,7 @@ import Testing
     // MARK: - The notice's button
 
     @Test func theGoneStashSentenceIsPinned() {
-        #expect(StashWording.offeredStashGone == "That stash is no longer in the list.")
-    }
-
-    /// No entry with the offered sha: the notice with the dead button is replaced by the sentence,
-    /// and nothing is attempted (no refusal, no busy line).
-    @Test func popOnANoticeWhoseStashIsGoneSaysSoAndEndsTheNotice() {
-        let (store, _, cleanup) = makeTestStore()
-        defer { cleanup() }
-        #expect(store.root == nil)
-        #expect(store.stashes.isEmpty)
-        store.showStickyNotice(Notice(text: "Stashed.", actions: [.popStash(Self.offered)]))
-        let pasteboard = NSPasteboard(name: .init("dev.penzin.Gitter.tests.\(UUID().uuidString)"))
-        defer { pasteboard.releaseGlobally() }
-
-        store.perform(.popStash(Self.offered), pasteboard: pasteboard, openURL: { _ in })
-
-        #expect(store.stickyNotice == Notice(text: StashWording.offeredStashGone))
-        #expect(store.lastError == nil)
-        #expect(!store.isMutating)
+        #expect(StashWording.offeredStashGone == "That stash is no longer in the list. Nothing was applied.")
     }
 
     // MARK: - After a clean apply or pop from the Stashes list (final review M1)
@@ -87,19 +61,19 @@ import Testing
 
     /// The record the notice's Undo would bring back was popped or applied: the Undo would
     /// then be refused, or put it back twice. The notice goes.
-    @Test(arguments: [false, true])
-    func anUndoNoticeWhoseRecordWasRestoredGoes(popping: Bool) {
+    @Test
+    func anUndoNoticeWhoseRecordWasRestoredGoes() {
         let notice = Notice(text: "Discarded p.", actions: [.undoDiscard([Self.tracked])])
-        #expect(RepositoryStore.stickyNoticeChange(notice, afterRestoring: Self.record, popping: popping) == .dismiss)
+        #expect(RepositoryStore.stickyNoticeChange(notice, afterRestoring: Self.record) == .dismiss)
     }
 
     /// Discard All…'s notice also holds what went to the Trash: that part stays undoable, and
     /// the notice says only it.
-    @Test(arguments: [false, true])
-    func theTrashedPartOfAnUndoNoticeStays(popping: Bool) {
+    @Test
+    func theTrashedPartOfAnUndoNoticeStays() {
         let notice = Notice(text: "Discarded p; moved u to the Trash.", actions: [.undoDiscard([Self.tracked, Self.trashed])])
         #expect(
-            RepositoryStore.stickyNoticeChange(notice, afterRestoring: Self.record, popping: popping)
+            RepositoryStore.stickyNoticeChange(notice, afterRestoring: Self.record)
                 == .replace(Notice(text: DiscardWording.done([Self.trashed]), actions: [.undoDiscard([Self.trashed])])))
     }
 
@@ -107,16 +81,14 @@ import Testing
     @Test func anotherEntryLeavesTheNoticeAlone() {
         let notice = Notice(text: "Discarded p.", actions: [.undoDiscard([Self.tracked])])
         let other = Self.stash(String(repeating: "d", count: 40), index: 0, "Discarded by Gitter: p")
-        #expect(RepositoryStore.stickyNoticeChange(notice, afterRestoring: other, popping: true) == .keep)
-        #expect(RepositoryStore.stickyNoticeChange(nil, afterRestoring: Self.record, popping: true) == .keep)
-        #expect(RepositoryStore.stickyNoticeChange(Notice(text: "Pushed."), afterRestoring: Self.record, popping: true) == .keep)
+        #expect(RepositoryStore.stickyNoticeChange(notice, afterRestoring: other) == .keep)
+        #expect(RepositoryStore.stickyNoticeChange(nil, afterRestoring: Self.record) == .keep)
+        #expect(RepositoryStore.stickyNoticeChange(Notice(text: "Pushed."), afterRestoring: Self.record) == .keep)
     }
 
-    /// The Pop Stash notice goes after a pop of its entry, as before; after an apply it stays —
-    /// the entry is still listed.
-    @Test func aPopStashNoticeGoesOnlyAfterAPop() {
-        let notice = Notice(text: "Stashed.", actions: [.popStash(Self.offered)])
-        #expect(RepositoryStore.stickyNoticeChange(notice, afterRestoring: Self.offered, popping: true) == .dismiss)
-        #expect(RepositoryStore.stickyNoticeChange(notice, afterRestoring: Self.offered, popping: false) == .keep)
+    /// Once its content has been restored, the recovery action is consumed.
+    @Test func aMatchingApplyNoticeIsConsumed() {
+        let notice = Notice(text: "Stashed.", actions: [.applyStash(Self.offered)])
+        #expect(RepositoryStore.stickyNoticeChange(notice, afterRestoring: Self.offered) == .dismiss)
     }
 }

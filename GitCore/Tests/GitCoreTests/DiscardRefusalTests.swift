@@ -206,7 +206,7 @@ import Testing
     /// whole file back through the checkout conversion, so a file not in its checkout form has
     /// every line's ending rewritten, not only the selected ones — `autocrlf=true` turns an LF
     /// file all CRLF, `autocrlf=input` a CRLF file all LF. Such a file is discarded whole or
-    /// not at all: refused, with the file, the index and `refs/stash` as they were.
+    /// not at all: refused, with the file and index as they were, and a retained record.
     @Test(arguments: ["true/lf", "input/crlf"])
     func aFileNotInItsCheckoutFormNeedsTheWholeFile(_ shape: String) async throws {
         let repo = try await makeDiscardLab()
@@ -218,15 +218,27 @@ import Testing
         let file = try await loadDiff(repo, "f3")
         let request = try linesRequest(file, hunks: [try hunkID(file, containing: "15 B")], lines: nil)
 
-        try await expectRefused(request, .needsWholeFile("f3"), in: repo)
+        let before = try await RepoState.capture(repo)
+        let worktree = worktreeSnapshot(repo)
+        let trasher = try FakeTrasher()
+        defer { trasher.cleanUp() }
+        do {
+            _ = try await backend.discard(request, trasher: trasher, at: repo.root)
+            Issue.record("expected a checkout-form refusal")
+        } catch let failure as DiscardFailure {
+            #expect(failure.filesUnchanged)
+            #expect(failure.gitsWords.contains("checkout form"))
+            let record = try #require(failure.receipt.record)
+            #expect(try await repo.stashRef() == record.sha)
+        }
+        #expect(try await RepoState.capture(repo).index == before.index)
+        assertWorktreeUnchanged(repo, since: worktree)
         #expect(try repo.bytes("f3") == bytes(numbered(30, [3: "3 A", 15: "15 B", 27: "27 C"])))
     }
 
-    /// A1 gap (E1 Task 2): the refusal above files a record and then drops it. With stash
-    /// entries of the user's own beside it, the one dropped must be that record: the list
-    /// afterwards is exactly the neighbours, in their order, and each still holds its change.
+    /// A recorded refusal preserves the existing entries and their order.
     @Test(arguments: ["true/lf", "input/crlf"])
-    func aFileNotInItsCheckoutFormDropsOnlyItsOwnRecord(_ shape: String) async throws {
+    func aFileNotInItsCheckoutFormRetainsItsRecordAndBothNeighbours(_ shape: String) async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
         for neighbour in ["older", "newer"] {
@@ -242,8 +254,22 @@ import Testing
         let file = try await loadDiff(repo, "f3")
         let request = try linesRequest(file, hunks: [try hunkID(file, containing: "15 B")], lines: nil)
 
-        try await expectRefused(request, .needsWholeFile("f3"), in: repo)
-        #expect(try await repo.stashShas() == neighbours)
+        let before = try await RepoState.capture(repo)
+        let worktree = worktreeSnapshot(repo)
+        let trasher = try FakeTrasher()
+        defer { trasher.cleanUp() }
+        do {
+            _ = try await backend.discard(request, trasher: trasher, at: repo.root)
+            Issue.record("expected a checkout-form refusal")
+        } catch let failure as DiscardFailure {
+            #expect(failure.filesUnchanged)
+            #expect(failure.gitsWords.contains("checkout form"))
+            let record = try #require(failure.receipt.record)
+            #expect(try await repo.stashRef() == record.sha)
+        }
+        #expect(try await RepoState.capture(repo).index == before.index)
+        assertWorktreeUnchanged(repo, since: worktree)
+        #expect(try await Array(repo.stashShas().dropFirst()) == neighbours)
         for (index, neighbour) in ["newer", "older"].enumerated() {
             #expect(try await repo.blob(neighbours[index], "p") == Data(numbered(12, [6: "6 \(neighbour)"]).utf8))
         }
@@ -359,10 +385,9 @@ import Testing
 
     /// `restore` cannot take `index.lock` (M A.5), and fails after the record was filed — the
     /// record uses a temporary index and `refs/stash`, neither of which needs that lock. The
-    /// files are provably unchanged afterwards, so the record is dropped again and git's own
-    /// words are thrown: nothing is left behind.
+    /// files are provably unchanged afterwards, and the failure names a retained record.
     @Test(arguments: [DiscardCase.unstagedModified, .stagedBothLayers])
-    func aLockedIndexLeavesNoRecordAndSaysSoInGitsWords(_ kind: DiscardCase) async throws {
+    func aLockedIndexRetainsItsRecordWithoutCertifyingFileBytes(_ kind: DiscardCase) async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
         try await kind.prepare(repo)
@@ -376,12 +401,15 @@ import Testing
         await #expect {
             _ = try await backend.discard(request, trasher: try FakeTrasher(), at: repo.root)
         } throws: { error in
-            guard case GitError.commandFailed(_, let stderr) = error else { return false }
-            return stderr.contains("index.lock") && stderr.contains("File exists")
+            guard let failure = error as? DiscardFailure else { return false }
+            return !failure.filesUnchanged && failure.gitsWords.contains("index.lock") && failure.gitsWords.contains("File exists")
         }
 
-        try await assertRepoUnchanged(repo, since: state, worktree: worktree)
-        #expect(try await repo.stashRef() == nil, "a record was left behind")
+        assertWorktreeUnchanged(repo, since: worktree)
+        #expect(try await RepoState.capture(repo).index == state.index)
+        let record = try #require(try await backend.stashes(at: repo.root).first)
+        #expect(record.message == request.recordMessage)
+        #expect(try await repo.stashCount() == 1)
     }
 
     /// A worktree `apply` takes no index lock: a line discard goes through with one present.

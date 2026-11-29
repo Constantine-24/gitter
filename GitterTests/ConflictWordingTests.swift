@@ -398,14 +398,13 @@ import Testing
     @Test func aWholeFileUndoWaitsForTheOperationToEnd() {
         #expect(DiscardWording.undoRefused(.operationInProgress(.rebase))
             == "Couldn't undo yet: Undo Discard can't put whole files back while a rebase is in progress; "
-            + "it works once the rebase ends, and until then the copy stays in the Stashes list.")
+            + "it works once the rebase ends.")
         #expect(DiscardWording.refusal(.operationInProgress(.merge))
             == "Undo Discard can't put whole files back while a merge is in progress; it works once the "
-            + "merge ends, and until then the copy stays in the Stashes list.")
+            + "merge ends.")
         #expect(DiscardWording.done([DiscardWordingTests.unstaged], during: .cherryPick)
             == "Discarded the unstaged changes to \"a.txt\". Undo Discard can't put whole files back while "
-            + "a cherry-pick is in progress; it works once the cherry-pick ends, and until then the copy "
-            + "stays in the Stashes list.")
+            + "a cherry-pick is in progress; it works once the cherry-pick ends.")
         // Lines and the Trash come back during an operation: nothing to add.
         #expect(DiscardWording.done([DiscardWordingTests.lines], during: .merge) == "Discarded 3 lines of \"a.txt\".")
         #expect(DiscardWording.done([DiscardWordingTests.unstaged], during: nil)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The stash: list, show, push, apply, pop and drop. See `GitStashBackend` for what each
+/// The stash: list, show, push and apply. See `GitStashBackend` for what each
 /// method promises; the path-limited push is in `CLIGitBackend+StashRecord.swift`.
 ///
 /// Every vector here is one complete array literal beginning with its subcommand, spelled as
@@ -38,14 +38,14 @@ extension CLIGitBackend: GitStashBackend {
     }
 }
 
-// MARK: - Push, apply, pop, drop
+// MARK: - Push and apply
 
 extension CLIGitBackend {
     public func stashAll(message: String?, includeUntracked: Bool, at root: URL) async throws -> StashPushOutcome {
         if let operation = try await operationInProgress(at: root) {
             throw StashRefusal.operationInProgress(operation)
         }
-        let status = try await stashStatus(at: root)
+        let status = try await stashStatus(at: root, expandingUntracked: includeUntracked)
         let unmerged = status.files.filter { $0.staged == .unmerged }.map(\.path)
         if !unmerged.isEmpty { throw StashRefusal.unmergedPaths(unmerged) }
         let intentToAdd = try await intentToAddPaths(in: status, at: root)
@@ -55,6 +55,7 @@ extension CLIGitBackend {
         if !typeChanged.isEmpty { throw StashRefusal.pathTypeChanged(typeChanged) }
 
         // `--message ""` is git's own `WIP on <branch>: <sha> <subject>` (M 17).
+        let hasSaveableChanges = Self.hasChangesAPushSaves(status, includeUntracked: includeUntracked)
         let m = message ?? ""
         let before = try await stashRef(at: root)
         let result: ProcessRunner.StreamedResult
@@ -65,13 +66,12 @@ extension CLIGitBackend {
                     : ["stash", "push", "-q", "--message", m],
                 cwd: root, extra: [:], allowedExitCodes: [1, 128])
         } catch where Self.wasKilledBySignal(error) {
-            // Killed part-way (E1 Task 3, fix round 2): read back, as a refusal is. An entry
-            // filed is saved with git not having finished — `.savedWithError`, which the app
-            // shows as a banner naming the entry, with no Pop action; nothing filed is the
-            // killed git.
-            guard let after = try await stashRef(at: root), after != before else { throw error }
+            // With saveable changes, a moved tip can accompany a partially completed push.
+            // A nested-only push cannot account for a neighbour's changes.
+            guard hasSaveableChanges, let after = try await stashRef(at: root), after != before else { throw error }
             return .savedWithError(try await listedStash(after, at: root), gitsWords: Self.words(of: error))
         }
+        if result.exitCode != 0 && !hasSaveableChanges { throw Self.pushFailure(result) }
         let after = try await stashRef(at: root)
 
         guard let after, after != before else {
@@ -82,8 +82,8 @@ extension CLIGitBackend {
             // `stash@{0}` (same trees, parents and message, made in the same second), which git
             // files by adding nothing (measured) while it cleans the files all the same. Told
             // apart by the files: changes git saves were there before and are gone now.
-            if let before, Self.hasChangesAPushSaves(status, includeUntracked: includeUntracked),
-                !Self.hasChangesAPushSaves(try await stashStatus(at: root), includeUntracked: includeUntracked)
+            if let before, hasSaveableChanges,
+                !Self.hasChangesAPushSaves(try await stashStatus(at: root, expandingUntracked: includeUntracked), includeUntracked: includeUntracked)
             {
                 return .saved(try await listedStash(before, at: root))
             }
@@ -93,14 +93,22 @@ extension CLIGitBackend {
         if result.exitCode != 0 {
             return .savedWithError(stash, gitsWords: Self.words(result))
         }
-        if try await holdsNothing(stash, at: root), try await isStill(stash, at: root) {
-            _ = try await run(["stash", "drop", "-q", "stash@{\(stash.index)}"], cwd: root)
-            return .nothingToSave
-        }
+        if try await holdsNothing(stash, at: root) { return .emptyEntry }
+        // Another worktree may have filed this entry. A nested repository alone cannot
+        // contribute any saved changes, even if the shared tip now holds a nonempty entry.
+        guard hasSaveableChanges else { return .unconfirmed }
         return .saved(stash)
     }
 
     public func apply(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome {
+        guard try await stashes(at: root).contains(where: { $0.sha == stash.sha }) else {
+            throw StashRefusal.stashListChanged
+        }
+        return try await applyObject(stash, at: root)
+    }
+
+    /// Undo has a receipt for the object, including after an external edit to the reflog.
+    func applyObject(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome {
         if let operation = try await operationInProgress(at: root) {
             throw StashRefusal.operationInProgress(operation)
         }
@@ -135,53 +143,7 @@ extension CLIGitBackend {
         }
     }
 
-    public func pop(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome {
-        try await pop(stash, at: root, beforeDrop: {})
-    }
-
-    /// `pop`, with `beforeDrop` run between a clean apply and the drop's verification: the one
-    /// window a test cannot otherwise reach, through which it moves the list or locks the ref.
-    func pop(
-        _ stash: Stash, at root: URL, beforeDrop: () async throws -> Void
-    ) async throws -> StashApplyOutcome {
-        guard try await isStill(stash, at: root) else { throw StashRefusal.stashListChanged }
-        let outcome = try await apply(stash, at: root)
-        guard outcome == .applied else { return outcome }
-        // Only a clean apply drops, and only the entry that is still this one. From here the
-        // changes are in the files whatever happens, so nothing below throws: a list that moved
-        // or a drop that failed keeps the entry and says so.
-        do {
-            try await beforeDrop()
-            guard try await isStill(stash, at: root) else {
-                return .appliedButKept(reason: Self.listChangedBeforeTheDrop)
-            }
-            _ = try await run(["stash", "drop", "-q", "stash@{\(stash.index)}"], cwd: root)
-        } catch {
-            return .appliedButKept(reason: Self.gitsWords(error))
-        }
-        return .applied
-    }
-
-    /// `appliedButKept`'s reason when `stash@{index}` stopped naming the entry after the apply.
-    static let listChangedBeforeTheDrop = "The stash list changed before the entry could be dropped."
-
-    public func drop(_ stash: Stash, at root: URL) async throws {
-        guard try await isStill(stash, at: root) else { throw StashRefusal.stashListChanged }
-        _ = try await run(["stash", "drop", "-q", "stash@{\(stash.index)}"], cwd: root)
-    }
-
-    // MARK: - Helpers shared with the record
-
-    /// Whether `stash@{index}` still names `stash.sha`. `-q --verify` exits 1 when there is no
-    /// `refs/stash` at all and 128 past the end of the list (measured); both are "no".
-    func isStill(_ stash: Stash, at root: URL) async throws -> Bool {
-        let data = try await run(
-            ["rev-parse", "-q", "--verify", "stash@{\(stash.index)}"], cwd: root, allowedExitCodes: [1, 128])
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == stash.sha
-    }
-
-    /// `refs/stash`, or nil when there is none. The before/after pair of these is what decides
-    /// whether a push or store filed an entry (M A.7).
+    /// The shared stash tip, or nil when absent. Other worktrees can move it between reads.
     func stashRef(at root: URL) async throws -> String? {
         let data = try await run(["rev-parse", "-q", "--verify", "refs/stash"], cwd: root, allowedExitCodes: [1])
         let sha = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,10 +161,12 @@ extension CLIGitBackend {
 
     /// The working copy's status, with nested repositories marked — what the refusals read.
     ///
-    /// `--untracked-files=normal`: under `status.showUntrackedFiles=no` an untracked path
-    /// would otherwise look unchanged (M 16).
-    func stashStatus(at root: URL) async throws -> WorkingCopyStatus {
-        let data = try await run(["status", "--porcelain=v2", "-z", "--untracked-files=normal"], cwd: root)
+    /// For a push with `-u`, enumerate individual files so a directory containing only a
+    /// nested repository is distinguishable from one also containing a saveable sibling.
+    /// Both modes override the user's `status.showUntrackedFiles`.
+    func stashStatus(at root: URL, expandingUntracked: Bool = false) async throws -> WorkingCopyStatus {
+        let data = try await run(["status", "--porcelain=v2", "-z",
+                                  expandingUntracked ? "--untracked-files=all" : "--untracked-files=normal"], cwd: root)
         return Self.markingNestedRepositories(in: StatusParser.parse(data), under: root)
     }
 
@@ -307,7 +271,7 @@ extension CLIGitBackend {
             cwd: root)
         let trees = GitLines.split(data)
         guard trees.count >= 3, trees[0] == trees[1], trees[2] == trees[1] else { return false }
-        return !stash.hasUntrackedPart || trees.count == 4 && trees[3] == Self.emptyTree
+        return !stash.hasUntrackedPart || trees.count == 4 && (trees[3] == Self.emptyTree || trees[3] == Self.emptyTreeSHA256)
     }
 
     /// Whether `status` shows something a push takes: a tracked change that is not a
@@ -340,8 +304,9 @@ extension CLIGitBackend {
         }
     }
 
-    /// git's empty tree.
+    /// Git’s empty tree in each supported object format.
     static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    static let emptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
 
     /// A push that filed nothing and did not exit 0: the refusal it was, or git's own words.
     private static func pushFailure(_ result: ProcessRunner.StreamedResult) -> Error {

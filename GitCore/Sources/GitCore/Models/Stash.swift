@@ -7,10 +7,8 @@ public enum StashKind: Sendable, Hashable {
 
 /// One entry of `git stash list`.
 ///
-/// An entry is identified by its `sha`. Its `index` is only a position (`stash@{index}`), and
-/// positions shift whenever an entry above it is dropped — by Gitter, by a terminal, or by
-/// another linked worktree, which shares the one `refs/stash` (M 17). Anything that acts on an
-/// entry checks that `stash@{index}` still names `sha` first.
+/// The sha identifies the content. Multiple reflog entries can refer to it. The index
+/// distinguishes rows in one list read and can change across reads or linked worktrees.
 public struct Stash: Sendable, Hashable, Identifiable {
     /// The prefix of every record Gitter files before it discards something.
     public static let discardPrefix = "Discarded by Gitter: "

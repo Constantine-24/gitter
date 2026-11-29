@@ -259,7 +259,7 @@
           just before git runs, and the action is refused if anything changed.</p></div>
       <div><h3>No surprise stashes</h3>
         <p>When local changes block a switch, a merge or a pull, Gitter offers <b>Stash and Continue</b>. It
-          never stashes by itself, and it hands the stash back with <b>Pop Stash</b>.</p></div>
+          retries when the push reports a saved entry and offers <b>Apply and Keep Stash</b> to restore the changes.</p></div>
       <div><h3>A log you can read</h3>
         <p>Every git call is written to <code>~/Library/Logs/Gitter/gitter.log</code>, with credentials
           removed. The log never leaves your Mac.</p></div>
@@ -281,12 +281,12 @@
       <figure><img loading="lazy" src="screenshots/operation-bar.png" alt="The operation bar during a stopped rebase"><figcaption>Continue, skip or abort a stopped rebase.</figcaption></figure>
       <figure><img loading="lazy" src="screenshots/cherry-pick.png" alt="The cherry-pick sheet listing three commits"><figcaption>Cherry-picking three commits, oldest first.</figcaption></figure>
       <figure><img loading="lazy" src="screenshots/discard.png" alt="The discard sheet naming two lines"><figcaption>Discarding two lines. The sheet says where their copy goes.</figcaption></figure>
-      <figure><img loading="lazy" src="screenshots/stash.png" alt="A stash selected in the sidebar"><figcaption>A stash's files and diff, with Pop Stash.</figcaption></figure>
+      <figure><img loading="lazy" src="screenshots/stash.png" alt="A stash selected in the sidebar"><figcaption>A stash’s files and diff in an earlier version. The current action is Apply and Keep Stash.</figcaption></figure>
       <figure><img loading="lazy" src="screenshots/compare.png" alt="Comparing two branches"><figcaption>Comparing two branches.</figcaption></figure>
       <figure><img loading="lazy" src="screenshots/worktrees.png" alt="The Worktrees section of the sidebar"><figcaption>Worktrees, listed in the sidebar.</figcaption></figure>
     </div>
     <p class="note">Most of these pictures were taken before the window got its current two-column layout.
-      What each one shows still works the same way.</p>
+      The captions identify details that have since changed.</p>
   </div>
 </section>
 
@@ -401,8 +401,8 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
               your last answer.</li>
             <li>Check out a remote branch, and Gitter makes a local branch that tracks it. Check out a tag or a
               commit to look around on a detached HEAD.</li>
-            <li>If your local changes block a switch, choose <b>Stash and Continue</b> and the switch runs
-              again.</li>
+            <li>If your local changes block a switch, <b>Stash and Continue</b> retries the switch when the push reports a saved entry. An empty or
+              unconfirmed stash stops the retry.</li>
             <li>Choose <b>Compare with</b> on any branch to compare it with the current one and see what each side has that the other
               doesn't.</li>
           </ul>
@@ -465,7 +465,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
             <li><b>Repository › Stash Changes…</b> (<kbd>⌥⌘S</kbd>) stashes everything, or only the files you
               selected, with an optional message and untracked files.</li>
             <li>The sidebar's <b>Stashes</b> section lists your stashes. Select one to see its files, or
-              right-click it to Apply, Pop or Drop it.</li>
+              right-click it and choose <b>Apply and Keep Stash</b>. Gitter leaves the entry in the list. Drop Stash is disabled.</li>
             <li>Discard a file, a hunk or a single line. The sheet says what goes and where its copy is kept, and
               <b>Undo Discard</b> brings it back.</li>
           </ul>

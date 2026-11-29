@@ -225,8 +225,8 @@ import Testing
 
     /// Final fix wave I2: the reason `stash` is reserved. A tag of that name (made in a terminal,
     /// either case: APFS folds it) is what `git stash drop -q stash@{N}` resolves `stash` to —
-    /// "error: 'stash@{0}' is not a stash reference", exit 1 — so A1's Drop, Pop's drop and the
-    /// empty-stash cleanup fail for every entry of the repository. Through Gitter the name is
+    /// "error: 'stash@{0}' is not a stash reference", exit 1 — for every entry when run in a terminal.
+    /// Through Gitter the name is
     /// refused, and a drop works; the baseline that can fail is the same tag made by git itself.
     @Test(arguments: ["stash", "Stash"])
     func aStashTagIsRefusedBecauseItBreaksEveryStashDrop(name: String) async throws {
@@ -239,14 +239,13 @@ import Testing
         }
         try repo.write("b.txt", "one\n")
         try await repo.git(["stash", "-q"])
-        try await backend.drop(try #require(try await backend.stashes(at: repo.root).first), at: repo.root)
+        try await repo.git(["stash", "drop", "-q", "stash@{0}"])
         #expect(try await backend.stashes(at: repo.root).isEmpty)
 
         try await repo.git(["tag", name, root])
         try repo.write("b.txt", "three\n")
         try await repo.git(["stash", "-q"])
-        let entry = try #require(try await backend.stashes(at: repo.root).first)
-        await #expect(throws: (any Error).self) { try await backend.drop(entry, at: repo.root) }
+        await #expect(throws: (any Error).self) { try await repo.git(["stash", "drop", "-q", "stash@{0}"]) }
         #expect(try await backend.stashes(at: repo.root).count == 1)
     }
 

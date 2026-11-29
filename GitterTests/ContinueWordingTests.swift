@@ -576,7 +576,7 @@ import Testing
                 == "Can't stash: \"u.txt\" has unresolved conflicts. Resolve them and stage the files first.")
         #expect(
             StashWording.blockedByConflicts(["u.txt", "v.txt"], actions: true)
-                == "Stashes can't be applied, popped or dropped while \"u.txt\" and \"v.txt\" have unresolved "
+                == "Stashes can't be applied while \"u.txt\" and \"v.txt\" have unresolved "
                 + "conflicts. Resolve them first.")
     }
 }

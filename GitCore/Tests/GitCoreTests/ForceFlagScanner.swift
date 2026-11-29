@@ -1194,6 +1194,10 @@ enum ForceFlagScanner {
                 .expression),
             Shape(.literal("remove"), .literal("--end-of-options"), .expression),
         ],
+        "reflog": [
+            Shape(.literal("show"), .literal("-n"), .literal("2000"), .literal("--no-show-signature"),
+                  .literal("--format=%gs"), .literal("HEAD"), .literal("--")),
+        ],
         "stash": [
             Shape(.literal("list"), .literal("-z"), .literal(stashListFormat)),
             Shape(.literal("push"), .literal("-q"), .literal("--message"), .data),
@@ -1202,7 +1206,6 @@ enum ForceFlagScanner {
                 .literal("--include-untracked")),
             Shape(.literal("store"), .literal("-q"), .literal("-m"), .data, .data),
             Shape(.literal("apply"), .literal("-q"), .literal("--no-index"), .data),
-            Shape(.literal("drop"), .literal("-q"), .data),
         ],
         // Unstage, then the discard section's three literals. Every one carries
         // `--no-recurse-submodules`: under `submodule.recurse=true`, `restore --worktree -- sub`
@@ -1509,9 +1512,10 @@ enum ForceFlagScanner {
             "remote's other forms are words rather than flags and no flag table can see them: `add -f` "
             + "fetches with none of Gitter's guards (R19), `set-url --add`/`--delete` leave or remove URLs "
             + "the sheet did not show (R22), and every name and URL must follow `--end-of-options`",
+        "reflog": "branch activity reads HEAD's reflog. Other forms can delete stash entries.",
         "stash":
             "stash's other forms move or delete the user's changes: `pop` drops an entry after "
-            + "any apply, `clear` and `drop` without a verified position delete entries, "
+            + "any apply, `clear` and `drop` delete entries, "
             + "`--index`/`--keep-index`/`--staged`/`-p`/`--all`/a pathspec each save or restore "
             + "something the sheet did not name",
         "restore": restoreReason,

@@ -6,7 +6,7 @@ import Testing
 
 /// A1's Stash and Continue, on real git (E2 Task 1): a switch refused over a local change makes
 /// `perform` offer it (`RefusalWithStashOffer`, held as `offeredStashAndContinue`), and
-/// `stashAndContinue()` stashes, puts up the sticky notice with Pop Stash and runs the action
+/// `stashAndContinue()` stashes, puts up the sticky notice with Apply and Keep Stash and runs the action
 /// again.
 @MainActor @Suite struct StashAndContinueFlowTests {
 
@@ -50,7 +50,7 @@ import Testing
         let filed = try #require(store.stashes.first, sourceLocation: sourceLocation)
         let notice = try #require(store.stickyNotice, sourceLocation: sourceLocation)
         #expect(notice.text == StashWording.continued(stash: filed), sourceLocation: sourceLocation)
-        #expect(notice.actions == [.popStash(filed)], sourceLocation: sourceLocation)
+        #expect(notice.actions == [.applyStash(filed)], sourceLocation: sourceLocation)
         #expect(store.offeredStashAndContinue == nil, sourceLocation: sourceLocation)
     }
 
@@ -95,6 +95,69 @@ import Testing
 
         #expect(store.currentBranch == "topic")
         #expect(store.headSha == sha)
+    }
+
+    enum EmptyPush: CaseIterable { case empty, neighbour, failed, interrupted }
+    @Test(.timeLimit(.minutes(10)), arguments: EmptyPush.allCases)
+    func anEmptyStashStopsThePendingSwitch(_ push: EmptyPush) async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("base", "base\n", "base")
+        try repo.git("switch", "-c", "topic")
+        try repo.commit("u", "topic\n", "topic")
+        try repo.git("switch", "main")
+        try repo.write("u", "local\n")
+        let linked = repo.directory.appending(path: "linked")
+        try repo.git("worktree", "add", "-q", "--detach", linked.path, "HEAD")
+        try Data("neighbour bytes\n".utf8).write(to: linked.appending(path: "base"))
+        let end: String = switch push {
+        case .empty, .neighbour: "exit 0"
+        case .failed: "echo nested-push-failed >&2; exit 1"
+        case .interrupted: "kill -HUP $$"
+        }
+        let interleave = push == .empty ? ":" : "/usr/bin/git -C '\(linked.path)' stash push -q -m neighbour"
+        let wrapper = repo.url.appending(path: ".git/git-push")
+        try """
+            #!/bin/sh
+            set -e
+            if [ "$1" = stash ] && [ "$2" = push ]; then
+                /usr/bin/git "$@"
+                \(interleave)
+                \(end)
+            else
+                exec /usr/bin/git "$@"
+            fi
+
+            """.write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        let backend = TestBackend(real: CLIGitBackend(gitPath: wrapper.path))
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        store.switchTo(branch: "topic")
+        await waitUntilIdle(store)
+        #expect(store.offeredStashAndContinue?.includeUntracked == true)
+        backend.hook(.stashAll) {
+            try FileManager.default.removeItem(at: repo.url.appending(path: "u"))
+            try repo.write("outer/nested/x", "local\n")
+            try repo.git("-C", "outer/nested", "init", "-q")
+        }
+        store.stashAndContinue()
+        await waitUntilIdle(store)
+        #expect(store.currentBranch == "main")
+        #expect(backend.calls.filter { $0 == .switchTo }.count == 1)
+        #expect(backend.calls.filter { $0 == .stashAll }.count == 1)
+        #expect(try Data(contentsOf: repo.url.appending(path: "outer/nested/x")) == Data("local\n".utf8))
+        let entries = try repo.git("stash", "list", "--format=%H").split(separator: "\n")
+        #expect(entries.count == (push == .empty ? 1 : 2))
+        let error = try #require(store.lastError)
+        switch push {
+        case .empty: #expect(error == StashWording.emptyEntry + " " + StashWording.retryStopped)
+        case .neighbour: #expect(error == StashWording.unconfirmed + " " + StashWording.retryStopped)
+        case .failed, .interrupted:
+            #expect(!error.contains("neighbour"))
+            #expect(error.lowercased().contains(push == .failed ? "nested-push-failed" : "signal"))
+        }
+        #expect(store.stickyNotice == nil)
     }
 
     /// Control: a switch no change stands in the way of makes no offer and files no stash, so the
@@ -169,7 +232,7 @@ import Testing
     }
 
     /// Rebase answered, refused over the edit, then stashed: the retry rebases without asking
-    /// again and without a second fetch, and Pop Stash stays the sticky notice beside the
+    /// again and without a second fetch, and Apply and Keep Stash stays the sticky notice beside the
     /// rebase's own (RF1).
     @Test(.timeLimit(.minutes(10))) func aRetriedPullKeepsItsRebaseAnswer() async throws {
         let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: true)
@@ -190,7 +253,7 @@ import Testing
         #expect(store.notice?.text == RemoteWording.rebaseNotice(.rebased, branch: "main", upstream: "origin/main"))
         #expect(fetches.value == 1, "the retry ran no fetch")
         #expect(store.defaults.string(forKey: RepositoryStore.pullModeKey) == PullMode.rebase.rawValue)
-        #expect(store.stickyNotice?.actions.count == 1, "Pop Stash")
+        #expect(store.stickyNotice?.actions.count == 1, "Apply and Keep Stash")
     }
 
     /// Merge answered: the same, ending with a merge commit.
@@ -294,7 +357,7 @@ import Testing
         let filed = try #require(store.stashes.first)
         let outcome = try #require(store.localMutationOutcome(for: id))
         #expect(outcome.disposition == .needsAttention)
-        #expect(outcome.recoveryNotice?.actions == [.popStash(filed)])
+        #expect(outcome.recoveryNotice?.actions == [.applyStash(filed)])
         #expect(store.stickyNotice == outcome.recoveryNotice)
     }
 
@@ -424,7 +487,7 @@ import Testing
                 == "\"origin/main\" and this branch both have new commits now, so nothing was "
                 + "merged. Pull again to choose Merge or Rebase.")
         #expect(store.activeSheet == nil)
-        #expect(store.stickyNotice?.actions.count == 1, "Pop Stash")
+        #expect(store.stickyNotice?.actions.count == 1, "Apply and Keep Stash")
     }
 
     /// Whether the retried pull's rebase has landed on `remoteSha`, or the store said why not.
@@ -468,7 +531,7 @@ import Testing
         fetch.release()
         await waitUntilIdle(store)
         #expect(store.lastError == nil)
-        #expect(store.stickyNotice?.actions.count == 1, "Pop Stash")
+        #expect(store.stickyNotice?.actions.count == 1, "Apply and Keep Stash")
         #expect(fetches.value == 2, "the pull's fetch and the manual one, none for the retry")
     }
 
@@ -500,7 +563,7 @@ import Testing
         #expect(store.remoteActivity != nil, "the fetch is still held")
         fetch.release()
         await waitUntilIdle(store)
-        #expect(store.stickyNotice?.actions.count == 1, "Pop Stash")
+        #expect(store.stickyNotice?.actions.count == 1, "Apply and Keep Stash")
     }
 
     // MARK: - A pull offer keeps the pull's other gates (final review I2)

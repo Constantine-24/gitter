@@ -290,53 +290,31 @@ import Testing
         return (repo, store, a, b, cleanup)
     }
 
-    private static func drop(_ stash: Stash, in store: RepositoryStore) async {
-        store.requestDropStash(stash)
-        #expect(store.activeSheet == .dropStash(stash))
-        store.confirmDropStash(stash)
+    private static func apply(_ stash: Stash, in store: RepositoryStore) async {
+        store.applyStash(stash)
         await waitUntilIdle(store)
         #expect(store.lastError == nil)
-        #expect(!store.stashes.contains { $0.sha == stash.sha })
     }
 
-    /// Dropping `B` while Pop Stash for `A` is up: `A`'s notice stays, and the dropped entry's
-    /// sha shows in the fading place.
-    @Test(.timeLimit(.minutes(10))) func droppingAnotherStashKeepsPopStash() async throws {
+    @Test(.timeLimit(.minutes(10))) func applyingAnotherStashKeepsTheOfferedAction() async throws {
         let (repo, store, a, b, cleanup) = try await Self.twoStashes()
         defer { repo.remove() }
         defer { cleanup() }
-        let popA = Notice(text: StashWording.continued(stash: a), actions: [.popStash(a)])
-        store.showStickyNotice(popA)
-
-        await Self.drop(b, in: store)
-
-        #expect(store.stickyNotice == popA)
-        #expect(store.notice == Notice(text: StashWording.dropped(b), keep: true))
+        let offer = Notice(text: StashWording.continued(stash: a), actions: [.applyStash(a)])
+        store.showStickyNotice(offer)
+        await Self.apply(b, in: store)
+        #expect(store.stickyNotice == offer)
+        #expect(store.notice?.text == StashWording.applyOutcome(.applied, of: b, listed: true))
     }
 
-    /// The helpers' control: an entry dropped already cannot be dropped again, so `drop` records
-    /// git's refusal as an issue.
-    @Test(.timeLimit(.minutes(10))) func dropRecordsARefusedDrop() async throws {
+    @Test(.timeLimit(.minutes(10))) func applyHelperDetectsAMissingEntry() async throws {
         let (repo, store, _, b, cleanup) = try await Self.twoStashes()
         defer { repo.remove() }
         defer { cleanup() }
-        await Self.drop(b, in: store)
-
-        await withKnownIssue("the entry is gone, so the drop is refused") {
-            await Self.drop(b, in: store)
+        try repo.git("stash", "drop", "stash@{0}")
+        await withKnownIssue("the entry is gone, so the apply is refused") {
+            await Self.apply(b, in: store)
         }
-    }
-
-    /// The control: dropping `A` itself ends its Pop Stash, and the sha then stays.
-    @Test(.timeLimit(.minutes(10))) func droppingTheOfferedStashKeepsItsSha() async throws {
-        let (repo, store, a, _, cleanup) = try await Self.twoStashes()
-        defer { repo.remove() }
-        defer { cleanup() }
-        store.showStickyNotice(Notice(text: StashWording.continued(stash: a), actions: [.popStash(a)]))
-
-        await Self.drop(a, in: store)
-
-        #expect(store.stickyNotice == Notice(text: StashWording.dropped(a), keep: true))
     }
 
     /// A rebase of `main` onto `up` taken with git's `--autostash` (from the terminal), stopped on
@@ -370,7 +348,7 @@ import Testing
         let offered = Stash(
             sha: String(repeating: "a", count: 40), index: 0, reflogSubject: "On main: offered",
             parents: ["p1", "p2"], date: Date(timeIntervalSince1970: 1_800_000_000))
-        let popStash = Notice(text: "Stashed.", actions: [.popStash(offered)])
+        let popStash = Notice(text: "Stashed.", actions: [.applyStash(offered)])
         store.showStickyNotice(popStash)
 
         store.continueOperation()

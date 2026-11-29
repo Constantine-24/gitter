@@ -34,10 +34,14 @@ import Testing
 
         #expect(outcome == .restored)
         let after = try await Full.capture(repo)
-        #expect(after.repo == before.repo, "HEAD, the index or a ref (the stash) differs")
+        #expect(after.repo.head == before.repo.head)
+        #expect(after.repo.symbolicHead == before.repo.symbolicHead)
+        #expect(after.repo.index == before.repo.index)
+        #expect(after.repo.refs.split(separator: "\n").filter { !$0.hasSuffix("\trefs/stash") }
+            == before.repo.refs.split(separator: "\n"))
         assertWorktreeState(repo, equals: before.worktree)
         try await bystanders.assertUnchanged(repo, "by the discard and its undo")
-        #expect(try await repo.stashRef() == nil)
+        #expect(try await repo.stashRef() == receipt.record?.sha)
     }
 
     /// M B b: after a commit that touched `p` elsewhere, restoring the staged part from the
@@ -60,13 +64,24 @@ import Testing
         #expect(try await repo.indexContent(of: "p") == (try await repo.blob("HEAD", "p")))
         #expect(try repo.bytes("p") == Data(numbered(12, [2: "2 staged", 6: "6 elsewhere", 11: "11 unstaged"]).utf8))
         try await bystanders.assertUnchanged(repo, "by the undo")
-        #expect(try await repo.stashRef() == nil, "the record was not dropped")
+        #expect(try await repo.stashRef() == receipt.record?.sha)
+    }
+
+    private func undoBackend(in repo: TestRepo, unreadableList: Bool) throws -> CLIGitBackend {
+        guard unreadableList else { return backend }
+        try repo.writeExecutable(".git/git-unreadable-list", """
+            #!/bin/sh
+            if [ "$1" = stash ] && [ "$2" = list ]; then exit 128; fi
+            exec /usr/bin/git "$@"
+
+            """)
+        return CLIGitBackend(gitPath: repo.root.appendingPathComponent(".git/git-unreadable-list").path)
     }
 
     /// A commit since the discard that changed the line next to a discarded one: the record
     /// goes back with git's conflict (reported by `ls-files -u`, `-q` says nothing, M A.1), and
     /// stays listed; nothing is dropped.
-    @Test func anUndoThatConflictsKeepsTheRecord() async throws {
+    @Test(arguments: [false, true]) func anUndoThatConflictsKeepsTheRecord(unreadableList: Bool) async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
         try await DiscardCase.stagedBothLayers.prepare(repo)
@@ -77,9 +92,10 @@ import Testing
         try repo.write("p", numbered(12, [12: "12 next to it"]))
         try await repo.git(["commit", "-q", "-m", "p next to it", "--", "p"])
 
-        let outcome = try await backend.undoDiscard(receipt, trasher: trasher, at: repo.root)
+        let real = try undoBackend(in: repo, unreadableList: unreadableList)
+        let outcome = try await real.undoDiscard(receipt, trasher: trasher, at: repo.root)
 
-        #expect(outcome == .conflicted(["p"], recordKept: try await backend.stashes(at: repo.root).first))
+        #expect(outcome == .conflicted(["p"], record: unreadableList ? .unavailable : .listed))
         #expect(try await repo.stashShas() == [record.sha])
         #expect(try await repo.unmergedEntries().isEmpty == false)
     }
@@ -106,14 +122,15 @@ import Testing
             return
         }
         #expect(words.contains("p"))
-        #expect(kept?.sha == record.sha)
+        #expect(kept == .listed)
         #expect(try await repo.stashShas() == [record.sha])
         try await assertRepoUnchanged(repo, since: state, worktree: worktree)
     }
 
     /// The lines were edited after their discard: the file is no longer what the discard left,
     /// so the undo refuses before git is asked (the forward patch would no longer fit either).
-    @Test func aLinesUndoAfterTheLinesWereEditedIsRefused() async throws {
+    @Test(arguments: [DiscardRecordObservation.listed, .absent, .unavailable])
+    func aLinesUndoAfterTheLinesWereEditedIsRefused(_ observation: DiscardRecordObservation) async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
         try await DiscardCase.linesOneHunkOfThree.prepare(repo)
@@ -122,10 +139,12 @@ import Testing
         let receipt = try await backend.discard(
             try await DiscardCase.linesOneHunkOfThree.request(repo), trasher: trasher, at: repo.root)
         try repo.write("f3", numbered(30, [3: "3 A", 14: "14 edited", 27: "27 C"]))
+        if observation == .absent { try await repo.git(["stash", "drop", "stash@{0}"]) }
         let state = try await RepoState.capture(repo)
         let worktree = worktreeSnapshot(repo)
 
-        let outcome = try await backend.undoDiscard(receipt, trasher: trasher, at: repo.root)
+        let real = try undoBackend(in: repo, unreadableList: observation == .unavailable)
+        let outcome = try await real.undoDiscard(receipt, trasher: trasher, at: repo.root)
 
         guard case .refused(let words, let kept) = outcome else {
             Issue.record("expected a refusal, got \(outcome)")
@@ -133,7 +152,7 @@ import Testing
         }
         // Refused by the re-read of what the discard left, before git is asked at all.
         #expect(words.contains("f3"), "\(words)")
-        #expect(kept?.sha == receipt.record?.sha)
+        #expect(kept == observation)
         try await assertRepoUnchanged(repo, since: state, worktree: worktree)
     }
 
@@ -168,7 +187,7 @@ import Testing
             Issue.record("expected a refusal, got \(outcome)")
             return
         }
-        #expect(kept?.sha == record.sha)
+        #expect(kept == .listed)
         #expect(try await repo.stashShas() == [record.sha])
         try await assertRepoUnchanged(repo, since: state, worktree: worktree)
     }
@@ -178,7 +197,7 @@ import Testing
     /// apply cannot tell apart with a receipt whose `afterDiscard` is the file as it is now,
     /// edited at line 29, away from the patch. The lines come back, and the record is kept
     /// rather than trusted to be redundant.
-    @Test func aLinesUndoThatCannotProveTheFileIsAsRecordedKeepsTheRecord() async throws {
+    @Test(arguments: [false, true]) func aLinesUndoThatCannotProveTheFileIsAsRecordedKeepsTheRecord(unreadableList: Bool) async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
         try await DiscardCase.linesOneHunkOfThree.prepare(repo)
@@ -193,10 +212,11 @@ import Testing
             request: discarded.request, record: record, headAtDiscard: discarded.headAtDiscard, trashed: [:],
             afterDiscard: try await backend.discardedFileState(of: "f3", at: repo.root), recordedForm: discarded.recordedForm)
 
-        let outcome = try await backend.undoDiscard(receipt, trasher: trasher, at: repo.root)
+        let real = try undoBackend(in: repo, unreadableList: unreadableList)
+        let outcome = try await real.undoDiscard(receipt, trasher: trasher, at: repo.root)
 
         let listed = try await backend.stashes(at: repo.root).first
-        #expect(outcome == .restoredUnverified(recordKept: listed), "\(outcome)")
+        #expect(outcome == .restoredUnverified(record: unreadableList ? .unavailable : .listed), "\(outcome)")
         #expect(listed?.sha == record.sha)
         #expect(try repo.bytes("f3") == Data(numbered(30, [3: "3 A", 15: "15 B", 27: "27 C", 29: "29 unseen"]).utf8))
     }
@@ -242,7 +262,7 @@ import Testing
             Issue.record("expected a refusal, got \(outcome)")
             return
         }
-        #expect(kept?.sha == record.sha)
+        #expect(kept == .listed)
         #expect(try await repo.stashShas() == [record.sha])
         try await assertRepoUnchanged(repo, since: state, worktree: worktree)
     }
@@ -252,7 +272,7 @@ import Testing
     /// after the discard is still exact — the bytes equal the blob as a checkout writes it
     /// (`cat-file --filters`) — so it is `.restored` and the record goes.
     @Test(arguments: ["autocrlf", "attributes"])
-    func aLinesUndoWhereCheckoutWritesCRLFIsRestoredAndDropsTheRecord(_ shape: String) async throws {
+    func aLinesUndoWhereCheckoutWritesCRLFIsRestoredAndKeepsTheRecord(_ shape: String) async throws {
         let repo = try await TestRepo.makeEmpty()
         defer { repo.cleanUp() }
         if shape == "autocrlf" {
@@ -278,7 +298,7 @@ import Testing
 
         #expect(outcome == .restored)
         #expect(try repo.bytes("f") == edited)
-        #expect(try await repo.stashRef() == nil, "the record piled up")
+        #expect(try await repo.stashRef() == receipt.record?.sha)
     }
 
     /// Ruling 1 of fix round 1: a staged edit to `p` since a staged-side discard, HEAD unmoved.
@@ -303,7 +323,7 @@ import Testing
         #expect(try await repo.headSha() == head)
         #expect(try await repo.indexContent(of: "p") == staged, "the staged edit was overwritten")
         #expect(try repo.bytes("p") == Data(numbered(12, [2: "2 staged", 7: "7 staged since", 11: "11 unstaged"]).utf8))
-        #expect(try await repo.stashRef() == nil)
+        #expect(try await repo.stashRef() == receipt.record?.sha)
     }
 
     /// An untracked item whose path exists again is not overwritten; the other comes back.
@@ -330,10 +350,9 @@ import Testing
     }
 
     /// RF2: another entry pushed between the discard and its undo moves the record to
-    /// `stash@{1}`. The undo still restores, and drops the record — found by its sha — never
-    /// the entry now at the position the receipt remembers.
+    /// `stash@{1}`. The undo restores by SHA and leaves both records in order.
     @Test(arguments: [DiscardCase.unstagedModified, .stagedBothLayers, .linesOneHunkOfThree])
-    func anEntryPushedInBetweenIsNeverTheOneDropped(_ kind: DiscardCase) async throws {
+    func anUndoLeavesTheRecordAndItsNewerNeighbour(_ kind: DiscardCase) async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
         try await kind.prepare(repo)
@@ -350,7 +369,7 @@ import Testing
         let outcome = try await backend.undoDiscard(receipt, trasher: trasher, at: repo.root)
 
         #expect(outcome == .restored)
-        #expect(try await repo.stashShas() == [neighbour], "the wrong entry was dropped")
+        #expect(try await repo.stashShas() == [neighbour, receipt.record?.sha], "both records stay listed")
         assertWorktreeState(repo, equals: before.worktree)
         #expect(try await RepoState.capture(repo).index == before.repo.index)
     }
@@ -495,13 +514,13 @@ import Testing
         if !movedHead {
             #expect(outcome == .restored)
             #expect(try repo.bytes("keep.txt") == Data("keep\ndirty\n".utf8))
-            #expect(!(try await repo.stashShas()).contains(record.sha))
+            #expect((try await repo.stashShas()).contains(record.sha))
         } else {
             guard case .refused(_, let kept) = outcome else {
                 Issue.record("expected a refusal, got \(outcome)")
                 return
             }
-            #expect(kept?.sha == record.sha)
+            #expect(kept == .listed)
             try await assertRepoUnchanged(repo, since: state, worktree: worktree)
         }
     }

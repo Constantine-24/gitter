@@ -33,12 +33,12 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
     func cleanUp() { try? FileManager.default.removeItem(at: folder) }
 }
 
-/// Pushing, applying, popping and dropping, against real repositories.
+/// Pushing and applying, against real repositories.
 @Suite struct StashWriteTests {
     private let backend = CLIGitBackend()
 
-    private func makeRepo() async throws -> TestRepo {
-        let repo = try await TestRepo.makeEmpty()
+    private func makeRepo(objectFormat: String = "sha1") async throws -> TestRepo {
+        let repo = try await TestRepo.makeEmpty(objectFormat: objectFormat)
         try repo.write("f", "f1\nf2\nf3\n")
         try repo.write("g", "g\n")
         try await repo.commitAll("root")
@@ -104,18 +104,69 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
     }
 
     /// git files an entry holding nothing when the only untracked thing is a nested repository
-    /// (M A.7); Gitter drops it again and says there was nothing to save.
-    @Test func onlyANestedRepositoryWithUntrackedIsNothingToSave() async throws {
-        let repo = try await makeRepo()
+    /// (M A.7); Gitter leaves it in place and reports the observation.
+    @Test(arguments: ["sha1", "sha256"])
+    func onlyANestedRepositoryLeavesAnEmptyEntry(_ objectFormat: String) async throws {
+        let repo = try await makeRepo(objectFormat: objectFormat)
         defer { repo.cleanUp() }
         try repo.write("nested/x", "x\n")
         try await TestRepo(root: repo.root.appendingPathComponent("nested")).git(["init", "-q"])
 
         let outcome = try await backend.stashAll(message: "m", includeUntracked: true, at: repo.root)
 
-        #expect(outcome == .nothingToSave)
-        #expect(try await repo.stashRef() == nil)
+        #expect(try await repo.stashRef()?.count == (objectFormat == "sha256" ? 64 : 40))
+        #expect(outcome == .emptyEntry)
+        #expect(try await repo.stashCount() == 1)
         #expect(FileManager.default.fileExists(atPath: repo.root.appendingPathComponent("nested/x").path))
+    }
+
+    /// Interpose a second real worktree's push either before the tip is read, or while
+    /// the empty entry's trees are inspected. Neither entry belongs to the cleanup path.
+    @Test(arguments: [false, true], ["nested", "outer/nested"])
+    func aConcurrentEntryIsNeverCreditedAsTheEmptyPush(afterInspection: Bool, nested: String) async throws {
+        let repo = try await makeRepo()
+        defer { repo.cleanUp() }
+        let linked = repo.root.appendingPathComponent(".git/linked")
+        try await repo.git(["worktree", "add", "-q", "--detach", linked.path, "HEAD"])
+        try TestRepo(root: linked).write("g", "neighbour\n")
+        try repo.write("\(nested)/x", "untouched\n")
+        try await TestRepo(root: repo.root.appendingPathComponent(nested)).git(["init", "-q"])
+        let trigger = afterInspection
+            ? #"[ "$1" = rev-parse ] && [ "$#" = 5 ]"#
+            : #"[ "$1" = stash ] && [ "$2" = push ]"#
+        try repo.writeExecutable(".git/git-interleave", """
+            #!/bin/sh
+            set -e
+            if \(trigger); then
+                /usr/bin/git "$@"
+                exec /usr/bin/git -C .git/linked stash push -q -m neighbour
+            fi
+            exec /usr/bin/git "$@"
+
+            """)
+        let real = CLIGitBackend(gitPath: repo.root.appendingPathComponent(".git/git-interleave").path)
+        let outcome = try await real.stashAll(message: "empty", includeUntracked: true, at: repo.root)
+        #expect(outcome == (afterInspection ? .emptyEntry : .unconfirmed))
+        let entries = try await backend.stashes(at: repo.root)
+        #expect(entries.map(\.message) == ["neighbour", "empty"])
+        let neighbour = try #require(entries.first)
+        #expect(try await repo.blob(neighbour.sha, "g") == Data("neighbour\n".utf8))
+        #expect(try repo.bytes("\(nested)/x") == Data("untouched\n".utf8))
+    }
+
+    @Test func aSiblingOfAWrappedNestedRepositoryIsSaved() async throws {
+        let repo = try await makeRepo()
+        defer { repo.cleanUp() }
+        try repo.write("outer/nested/x", "untouched\n")
+        try await TestRepo(root: repo.root.appendingPathComponent("outer/nested")).git(["init", "-q"])
+        try repo.write("outer/sibling", "save me\n")
+
+        let result = try await backend.stashAll(message: "mixed", includeUntracked: true, at: repo.root)
+        let stash = try #require(try await backend.stashes(at: repo.root).first)
+        #expect(result == .saved(stash))
+        #expect(try await repo.blob("\(stash.sha)^3", "outer/sibling") == Data("save me\n".utf8))
+        #expect(!FileManager.default.fileExists(atPath: repo.root.appendingPathComponent("outer/sibling").path))
+        #expect(try repo.bytes("outer/nested/x") == Data("untouched\n".utf8))
     }
 
     /// A staged change whose worktree was put back to HEAD: W's tree is HEAD's, but the index
@@ -458,9 +509,6 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
         await #expect(throws: StashRefusal.operationInProgress(operation)) {
             _ = try await backend.apply(stash, at: repo.root)
         }
-        await #expect(throws: StashRefusal.operationInProgress(operation)) {
-            _ = try await backend.pop(stash, at: repo.root)
-        }
 
         #expect(try await repo.gitFileExists(marker), "\(marker) is gone")
         try await assertRepoUnchanged(repo, since: state, worktree: worktree)
@@ -669,9 +717,40 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
         let (repo, stash) = try await makeRepoWithEntry()
         defer { repo.cleanUp() }
 
-        #expect(try await backend.apply(stash, at: repo.root) == .applied)
+        let log = RecordingLog()
+        let real = CLIGitBackend(commandLog: log)
+        #expect(try await real.apply(stash, at: repo.root) == .applied)
+        #expect(log.all.map(\.arguments).filter { $0.starts(with: ["stash", "apply"]) }
+            == [["stash", "apply", "-q", "--no-index", stash.sha]])
         #expect(try repo.bytes("f") == Data("f1\nstashed\nf3\n".utf8))
         #expect(try await repo.stashCount() == 1)
+    }
+
+    @Test func aReachableObjectMissingFromTheListIsRefusedBeforeApply() async throws {
+        let (repo, stash) = try await makeRepoWithEntry()
+        defer { repo.cleanUp() }
+        try await repo.git(["stash", "drop"])
+        await #expect(throws: StashRefusal.stashListChanged) {
+            _ = try await backend.apply(stash, at: repo.root)
+        }
+        #expect(try repo.bytes("f") == Data("f1\nf2\nf3\n".utf8))
+    }
+
+    @Test func anUnreadableMembershipListStopsApplyBeforeGitTouchesTheFiles() async throws {
+        let (repo, stash) = try await makeRepoWithEntry()
+        defer { repo.cleanUp() }
+        try repo.writeExecutable(".git/git-list-failure", """
+            #!/bin/sh
+            if [ "$1" = stash ] && [ "$2" = list ]; then echo list-unavailable >&2; exit 128; fi
+            exec /usr/bin/git "$@"
+
+            """)
+        let log = RecordingLog()
+        let real = CLIGitBackend(gitPath: repo.root.appendingPathComponent(".git/git-list-failure").path, commandLog: log)
+        await #expect(throws: (any Error).self) { try await real.apply(stash, at: repo.root) }
+        #expect(log.all.contains { $0.stderr?.contains("list-unavailable") == true })
+        #expect(!log.all.contains { $0.arguments.starts(with: ["stash", "apply"]) })
+        #expect(try repo.bytes("f") == Data("f1\nf2\nf3\n".utf8))
     }
 
     @Test func aDirtyFileIsRefusedAndNothingChanges() async throws {
@@ -743,148 +822,7 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
         #expect(try repo.bytes("f") == Data("f1\nstaged\nf3\n".utf8))
     }
 
-    // MARK: pop
 
-    @Test func aCleanPopDropsTheEntry() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-
-        #expect(try await backend.pop(stash, at: repo.root) == .applied)
-        #expect(try await repo.stashRef() == nil)
-        #expect(try repo.bytes("f") == Data("f1\nstashed\nf3\n".utf8))
-    }
-
-    @Test func aConflictedPopKeepsTheEntry() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-        try repo.write("f", "f1\ncommitted\nf3\n")
-        try await repo.commitAll("moves f")
-
-        #expect(try await backend.pop(stash, at: repo.root) == .conflicts(["f"]))
-        #expect(try await repo.stashRef() == stash.sha)
-    }
-
-    @Test func aRefusedPopKeepsTheEntry() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-        try repo.write("f", "f1\nf2\nf3 local\n")
-
-        #expect(try await backend.pop(stash, at: repo.root) == .refused(wouldOverwrite: ["f"]))
-        #expect(try await repo.stashRef() == stash.sha)
-    }
-
-    /// RF2: the list shifts under a `Stash` value (another push, from anywhere). The old
-    /// value's position now names a different entry, and neither may be dropped.
-    @Test func popOfAStashWhosePositionMovedIsRefusedAndBothEntriesRemain() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-        try repo.write("g", "g changed\n")
-        try await repo.git(["stash", "push", "-q", "-m", "newer"])
-        let newer = try #require(try await repo.stashRef())
-        let state = try await RepoState.capture(repo)
-        let worktree = worktreeSnapshot(repo)
-
-        await #expect(throws: StashRefusal.stashListChanged) {
-            _ = try await backend.pop(stash, at: repo.root)
-        }
-
-        try await assertRepoUnchanged(repo, since: state, worktree: worktree)
-        #expect(try await repo.stashCount() == 2)
-        #expect(try await repo.revParse("stash@{0}") == newer)
-        #expect(try await repo.revParse("stash@{1}") == stash.sha)
-    }
-
-    /// The list moves between a clean apply and the drop (a push from a terminal, reached
-    /// through `pop`'s `beforeDrop` seam). The changes are in the files, the entry is not
-    /// dropped — and the outcome must not read as a pop.
-    @Test func aPopWhoseListMovesBeforeTheDropKeepsTheEntryAndSaysSo() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-
-        let outcome = try await backend.pop(stash, at: repo.root, beforeDrop: {
-            try repo.write("g", "g changed\n")
-            try await repo.git(["stash", "push", "-q", "-m", "newer", "--", "g"])
-        })
-
-        guard case .appliedButKept(let reason) = outcome else {
-            Issue.record("expected .appliedButKept, got \(outcome)")
-            return
-        }
-        #expect(reason.contains("stash list changed"), "\(reason)")
-        #expect(try repo.bytes("f") == Data("f1\nstashed\nf3\n".utf8))
-        #expect(try await repo.stashCount() == 2)
-        #expect(try await repo.revParse("stash@{1}") == stash.sha)
-    }
-
-    /// The drop itself fails after a clean apply: `refs/stash.lock` is held, as by another git
-    /// process. git's words come back, and the entry stays.
-    @Test func aPopWhoseDropFailsKeepsTheEntryInGitsWords() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-        let lock = repo.root.appendingPathComponent(".git/refs/stash.lock")
-
-        let outcome = try await backend.pop(stash, at: repo.root, beforeDrop: {
-            try Data().write(to: lock)
-        })
-        try? FileManager.default.removeItem(at: lock)
-
-        guard case .appliedButKept(let reason) = outcome else {
-            Issue.record("expected .appliedButKept, got \(outcome)")
-            return
-        }
-        #expect(reason.contains("stash.lock"), "\(reason)")
-        #expect(try repo.bytes("f") == Data("f1\nstashed\nf3\n".utf8))
-        #expect(try await repo.stashRef() == stash.sha)
-        #expect(try await repo.stashCount() == 1)
-    }
-
-    // MARK: drop
-
-    @Test func dropRemovesTheEntryItNames() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-
-        try await backend.drop(stash, at: repo.root)
-
-        #expect(try await repo.stashRef() == nil)
-    }
-
-    @Test func dropOfAStashWhosePositionMovedIsRefusedAndBothEntriesRemain() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-        try repo.write("g", "g changed\n")
-        try await repo.git(["stash", "push", "-q", "-m", "newer"])
-        let newer = try #require(try await repo.stashRef())
-
-        await #expect(throws: StashRefusal.stashListChanged) {
-            try await backend.drop(stash, at: repo.root)
-        }
-
-        #expect(try await repo.stashCount() == 2)
-        #expect(try await repo.revParse("stash@{0}") == newer)
-        #expect(try await repo.revParse("stash@{1}") == stash.sha)
-    }
-
-    /// `rev-parse -q --verify stash@{n}` exits 128 past the end of the list and 1 with no list
-    /// at all; both are a mismatch.
-    @Test func dropOfAVanishedEntryIsRefused() async throws {
-        let (repo, stash) = try await makeRepoWithEntry()
-        defer { repo.cleanUp() }
-        try await repo.git(["stash", "drop", "-q"])
-
-        await #expect(throws: StashRefusal.stashListChanged) {
-            try await backend.drop(stash, at: repo.root)
-        }
-
-        try repo.write("g", "g changed\n")
-        try await repo.git(["stash", "push", "-q", "-m", "other"])
-        let moved = Stash(sha: stash.sha, index: 3, reflogSubject: stash.reflogSubject,
-                          parents: stash.parents, date: stash.date)
-        await #expect(throws: StashRefusal.stashListChanged) {
-            try await backend.drop(moved, at: repo.root)
-        }
-        #expect(try await repo.stashCount() == 1)
-    }
 }
 
 /// The one suite that uses the real Trash: it moves a scratch file there and back, and checks

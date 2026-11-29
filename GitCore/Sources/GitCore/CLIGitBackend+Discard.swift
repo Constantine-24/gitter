@@ -14,7 +14,7 @@ import Foundation
 /// Every git vector is one array literal, optionally `+ batch` (a read, `readInBatches`), and
 /// every `restore` carries `--no-recurse-submodules` (under `submodule.recurse=true`, `restore
 /// --worktree -- sub` throws away the work inside a submodule, M A.5) and takes its paths from a
-/// pathspec file (`withPathspecFile`): one call, all or nothing, however many (Ruling 26).
+/// pathspec file (`withPathspecFile`): all named paths in one call (Ruling 26). A filesystem write can fail partway.
 extension CLIGitBackend {
 
     // MARK: - What the sheet shows
@@ -189,26 +189,21 @@ extension CLIGitBackend {
         // file back through the checkout conversion, so an LF file under `autocrlf=true` would
         // come out all CRLF, a CRLF file under `autocrlf=input` all LF (fix round 3, measured).
         // The record's blob is the file's content as git reads it; its checkout form is what
-        // the bytes must be. Checked before anything changes, so the record is noise if it
-        // fails, and goes again.
+        // the bytes must be. Checked before anything changes, so a refusal can report intact files.
         var recordedForm: RecordedForm?
         if case .lines(let path, _, _, _) = request {
             recordedForm = try await linesForm(of: path, in: record, at: root)
             guard recordedForm != nil else {
-                guard (try? await dropRecord(record, at: root)) == true else {
-                    throw DiscardFailure(
-                        receipt: receipt,
-                        gitsWords: "\(path) is not in its checkout form, so its lines cannot be discarded alone; "
-                            + "nothing was discarded, and the record made for it could not be removed.")
-                }
-                throw DiscardRefusal.needsWholeFile(path)
+                throw DiscardFailure(
+                    receipt: receipt, gitsWords: "\(path) is not in its checkout form. Discard the whole file instead.",
+                    filesUnchanged: true)
             }
         }
 
         // 4. Change. Between the stale check (and the record) and this command is one process
         // start: an edit made in that window is overwritten and is in no record. No git option
         // closes it; it is the same window `applyToIndex` documents. One `restore` for every
-        // path, however many, through a pathspec file (Ruling 26): still all or nothing.
+        // path, however many, through a pathspec file (Ruling 26). A failed write can be partial.
         do {
             switch request {
             case .unstaged:
@@ -225,11 +220,8 @@ extension CLIGitBackend {
                 break
             }
         } catch {
-            // `restore` and the worktree `apply` are all or nothing (M 9, A.5), so a failure
-            // normally changed nothing — and when the same reads prove that, the record is
-            // noise and goes again, by its verified position. Anything else keeps it.
-            let unchanged = (try? await currentExpectation(of: request, at: root)) == request.expected
-            if unchanged, (try? await dropRecord(record, at: root)) == true { throw error }
+            // Once the command has started, even equal diffs can hide changed bytes
+            // (for example, line endings normalized by Git). Keep the outcome uncertain.
             throw DiscardFailure(receipt: receipt, gitsWords: Self.gitsWords(error))
         }
         // The discard is done. What it left is read for the undo's guard; a read that fails
@@ -354,14 +346,14 @@ extension CLIGitBackend {
             let now = try? await discardedFileState(of: path, at: root)
             guard let now, now == receipt.afterDiscard else {
                 return .refused(
-                    "\(path), or HEAD, moved since the discard.", recordKept: try await listed(record, at: root))
+                    "\(path), or HEAD, moved since the discard.", record: await observeRecord(record, at: root))
             }
             do {
                 try await applyToWorktree(patch, reverse: false, at: root)
             } catch {
-                return .refused(Self.gitsWords(error), recordKept: try await listed(record, at: root))
+                return .refused(Self.gitsWords(error), record: await observeRecord(record, at: root))
             }
-            // And the record is dropped only when the file is byte for byte its copy there, in
+            // Verify that the file is byte for byte its recorded copy, in
             // the one form the file had before the discard (`receipt.recordedForm`): raw, or as
             // a checkout writes it (`autocrlf`, `eol=crlf`: the blob is LF, the file CRLF). Only
             // that form is read — a smudge filter runs only for a `checkout` file. Both sides
@@ -374,9 +366,8 @@ extension CLIGitBackend {
             case nil: recorded = nil
             }
             guard let bytes, bytes == recorded else {
-                return .restoredUnverified(recordKept: try await listed(record, at: root))
+                return .restoredUnverified(record: await observeRecord(record, at: root))
             }
-            _ = try? await dropRecord(record, at: root)
             return .restored
         }
 
@@ -397,18 +388,15 @@ extension CLIGitBackend {
         }
 
         // Step 1: the record, as a user apply would (`-q --no-index`, rerere off).
-        let applied = try await Self.discardRefusal { try await self.apply(record, at: root) }
+        let applied = try await Self.discardRefusal { try await self.applyObject(record, at: root) }
         switch applied {
         case .applied: break
-        case .refused(let files): return .refused(files.joined(separator: "\n"), recordKept: try await listed(record, at: root))
-        case .conflicts(let paths): return .conflicted(paths, recordKept: try await listed(record, at: root))
-        // Unreachable for a record, which has no untracked part (no third parent) — git reports
-        // this only for an entry's untracked files. Should it happen, the tracked part did land
-        // and something did not: kept, not dropped. `.appliedButKept` is pop's alone; `apply`
-        // never returns it.
-        case .partiallyApplied, .appliedButKept:
-            return .restoredUnverified(recordKept: try await listed(record, at: root))
-        case .failed(let words): return .refused(words, recordKept: try await listed(record, at: root))
+        case .refused(let files): return .refused(files.joined(separator: "\n"), record: await observeRecord(record, at: root))
+        case .conflicts(let paths): return .conflicted(paths, record: await observeRecord(record, at: root))
+        // Records have no untracked parent. Report an unexpected partial result.
+        case .partiallyApplied:
+            return .restoredUnverified(record: await observeRecord(record, at: root))
+        case .failed(let words): return .refused(words, record: await observeRecord(record, at: root))
         }
 
         var outcome = UndoDiscardOutcome.restored
@@ -426,9 +414,6 @@ extension CLIGitBackend {
                 outcome = .restoredUnstaged
             }
         }
-        // The content is back whatever the drop does; a list that changed under it keeps the
-        // record, listed where the next read shows it.
-        _ = try? await dropRecord(record, at: root)
         return outcome
     }
 
@@ -478,23 +463,12 @@ extension CLIGitBackend {
         }
     }
 
-    /// Drops the record, found again **by sha** — an entry pushed since moved it down, and the
-    /// position the receipt remembers now names that entry — through the verified drop. True
-    /// when it is no longer listed: dropped, or already gone. False when the list changed
-    /// between the read and the drop (`stashListChanged`): the record stays.
-    private func dropRecord(_ record: Stash, at root: URL) async throws -> Bool {
-        guard let current = try await listed(record, at: root) else { return true }
+    private func observeRecord(_ record: Stash, at root: URL) async -> DiscardRecordObservation {
         do {
-            try await drop(current, at: root)
-            return true
-        } catch StashRefusal.stashListChanged {
-            return false
+            return try await stashes(at: root).contains { $0.sha == record.sha } ? .listed : .absent
+        } catch {
+            return .unavailable
         }
-    }
-
-    /// The record as the list shows it now, or nil when it is no longer listed.
-    private func listed(_ record: Stash, at root: URL) async throws -> Stash? {
-        try await stashes(at: root).first { $0.sha == record.sha }
     }
 
     /// Whether any of `paths` has a staged change (the index differs from HEAD).

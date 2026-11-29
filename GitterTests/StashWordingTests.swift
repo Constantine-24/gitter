@@ -74,6 +74,13 @@ import Testing
                 == "Nothing was stashed: the selected files have no changes.")
     }
 
+    @Test func anEmptyEntryAndAnUnconfirmedSaveHaveNoRecoveryPromise() {
+        #expect(StashWording.pushOutcome(.emptyEntry, includeUntracked: true, onlySelected: false)
+            == "Git listed an empty stash entry. No changes were confirmed saved. Gitter left the entry in place.")
+        #expect(StashWording.pushOutcome(.unconfirmed, includeUntracked: true, onlySelected: false)
+            == "The stash list changed. No changes were confirmed saved.")
+    }
+
     @Test func savedWithErrorSaysTheChangesAreInTheStashAndMayStillBeInTheFiles() {
         let outcome = StashPushOutcome.savedWithError(
             Self.stash(), gitsWords: "error: unable to unlink old 'f'\nfatal: could not reset",
@@ -103,69 +110,58 @@ import Testing
 
     struct ApplyCase: Sendable, CustomTestStringConvertible {
         let outcome: StashApplyOutcome
-        let popping: Bool
+        var listed: Bool? = nil
         let sentence: String
-        var testDescription: String { "\(outcome) popping: \(popping)" }
+        var testDescription: String { "\(outcome) listed: \(String(describing: listed))" }
     }
 
     static let applyCases: [ApplyCase] = [
         ApplyCase(
-            outcome: .applied, popping: false,
-            sentence: "Applied stash \"half-done login\". It stays in the list."),
+            outcome: .applied, listed: true,
+            sentence: "Applied stash \"half-done login\". It was still in the list after applying."),
         ApplyCase(
-            outcome: .applied, popping: true,
-            sentence: "Popped stash \"half-done login\": applied and dropped."),
+            outcome: .applied, listed: false,
+            sentence: "Applied stash \"half-done login\". It was no longer in the list after applying."),
         ApplyCase(
-            outcome: .appliedButKept(
-                reason: "The stash list changed before the entry could be dropped."),
-            popping: true,
-            sentence: "Applied stash \"half-done login\", but it was not dropped: The stash list "
-                + "changed before the entry could be dropped. It is still in the list."),
+            outcome: .applied,
+            sentence: "Applied stash \"half-done login\". The stash list could not be checked after applying."),
         ApplyCase(
-            outcome: .appliedButKept(reason: "error: cannot lock ref 'refs/stash'"),
-            popping: true,
-            sentence: "Applied stash \"half-done login\", but it was not dropped: error: cannot "
-                + "lock ref 'refs/stash'. It is still in the list."),
-        ApplyCase(
-            outcome: .conflicts(["a.swift", "b.swift"]), popping: false,
+            outcome: .conflicts(["a.swift", "b.swift"]),
             sentence: "Stash \"half-done login\" applied with conflicts in \"a.swift\" and "
-                + "\"b.swift\". Resolve them, then stage the files. The stash is kept."),
+                + "\"b.swift\". Resolve them, then stage the files. Gitter left the stash entry intact."),
         ApplyCase(
-            outcome: .conflicts(["a", "b", "c", "d", "e"]), popping: true,
+            outcome: .conflicts(["a", "b", "c", "d", "e"]),
             sentence: "Stash \"half-done login\" applied with conflicts in \"a\", \"b\", \"c\" "
-                + "and 2 more. Resolve them, then stage the files. The stash is kept, not "
-                + "dropped."),
+                + "and 2 more. Resolve them, then stage the files. Gitter left the stash entry intact."),
         ApplyCase(
-            outcome: .partiallyApplied(untrackedNotRestored: ["u.txt"]), popping: false,
+            outcome: .partiallyApplied(untrackedNotRestored: ["u.txt"]),
             sentence: "Stash \"half-done login\" applied, except its untracked \"u.txt\": a file "
-                + "of that name already exists and was left as it is. The stash is kept."),
+                + "of that name already exists and was left as it is. Gitter left the stash entry intact."),
         ApplyCase(
-            outcome: .partiallyApplied(untrackedNotRestored: ["u.txt", "v.txt"]), popping: true,
+            outcome: .partiallyApplied(untrackedNotRestored: ["u.txt", "v.txt"]),
             sentence: "Stash \"half-done login\" applied, except its untracked \"u.txt\" and "
-                + "\"v.txt\": files of those names already exist and were left as they are. The "
-                + "stash is kept, not dropped."),
+                + "\"v.txt\": files of those names already exist and were left as they are. Gitter "
+                + "left the stash entry intact."),
         ApplyCase(
-            outcome: .refused(wouldOverwrite: ["f"]), popping: false,
+            outcome: .refused(wouldOverwrite: ["f"]),
             sentence: "Can't apply stash \"half-done login\": it would overwrite \"f\". Commit, "
                 + "stash or move it first. Nothing changed."),
         ApplyCase(
-            outcome: .refused(wouldOverwrite: ["f", "g"]), popping: true,
-            sentence: "Can't pop stash \"half-done login\": it would overwrite \"f\" and \"g\". "
+            outcome: .refused(wouldOverwrite: ["f", "g"]),
+            sentence: "Can't apply stash \"half-done login\": it would overwrite \"f\" and \"g\". "
                 + "Commit, stash or move them first. Nothing changed."),
         ApplyCase(
             outcome: .failed(gitsWords: "fatal: Unable to create '.git/index.lock': File exists."),
-            popping: false,
             sentence: "Couldn't apply stash \"half-done login\": fatal: Unable to create "
-                + "'.git/index.lock': File exists. The stash is kept."),
+                + "'.git/index.lock': File exists. Gitter left the stash entry intact."),
         ApplyCase(
-            outcome: .failed(gitsWords: "error: something"), popping: true,
-            sentence: "Couldn't pop stash \"half-done login\": error: something. The stash is "
-                + "kept, not dropped."),
+            outcome: .failed(gitsWords: "error: something"),
+            sentence: "Couldn't apply stash \"half-done login\": error: something. Gitter left the stash entry intact."),
     ]
 
     @Test(arguments: applyCases)
     func everyApplyOutcomeHasItsSentence(_ c: ApplyCase) {
-        #expect(StashWording.applyOutcome(c.outcome, of: Self.stash(), popping: c.popping) == c.sentence)
+        #expect(StashWording.applyOutcome(c.outcome, of: Self.stash(), listed: c.listed) == c.sentence)
     }
 
     /// Final review M2: a line discard's record holds the whole file, and git refuses to apply
@@ -181,25 +177,18 @@ import Testing
         #expect(!StashWording.isLinesRecord(files))
         #expect(!StashWording.isLinesRecord(Self.stash("On main: 3 lines in a.txt")))
         #expect(
-            StashWording.applyOutcome(.refused(wouldOverwrite: ["a.txt"]), of: lines, popping: false)
+            StashWording.applyOutcome(.refused(wouldOverwrite: ["a.txt"]), of: lines)
                 == "Can't apply stash \"Discarded by Gitter: 3 lines in a.txt\": it would overwrite "
                 + "\"a.txt\". Stage or commit its other changes first. Nothing changed.")
         #expect(
-            StashWording.applyOutcome(.refused(wouldOverwrite: ["a.txt"]), of: one, popping: true)
-                == "Can't pop stash \"Discarded by Gitter: 1 line in a.txt\": it would overwrite "
+            StashWording.applyOutcome(.refused(wouldOverwrite: ["a.txt"]), of: one)
+                == "Can't apply stash \"Discarded by Gitter: 1 line in a.txt\": it would overwrite "
                 + "\"a.txt\". Stage or commit its other changes first. Nothing changed.")
         // Any other entry keeps the general advice.
         #expect(
-            StashWording.applyOutcome(.refused(wouldOverwrite: ["a.txt"]), of: files, popping: false)
+            StashWording.applyOutcome(.refused(wouldOverwrite: ["a.txt"]), of: files)
                 == "Can't apply stash \"Discarded by Gitter: a.txt\": it would overwrite \"a.txt\". "
                 + "Commit, stash or move it first. Nothing changed.")
-    }
-
-    /// Only `.applied` is a notice; everything else stays up until it is read.
-    @Test func onlyACleanApplyIsANotice() {
-        for c in Self.applyCases {
-            #expect(StashWording.isNotice(c.outcome) == (c.outcome == .applied), "\(c.outcome)")
-        }
     }
 
     // MARK: - Refusals
@@ -220,8 +209,8 @@ import Testing
             sentence: "Can't apply stash \"half-done login\" while a rebase is in progress. "
                 + "Commit or abort it first."),
         RefusalCase(
-            refusal: .operationInProgress(.applyingPatches), verb: .pop,
-            sentence: "Can't pop stash \"half-done login\" while git am is applying patches. "
+            refusal: .operationInProgress(.applyingPatches), verb: .apply,
+            sentence: "Can't apply stash \"half-done login\" while git am is applying patches. "
                 + "Commit or abort it first."),
         RefusalCase(
             refusal: .operationInProgress(.squash), verb: .stash,
@@ -266,17 +255,8 @@ import Testing
                 + "submodule, or a repository inside this one), and a stash can't hold their "
                 + "files."),
         RefusalCase(
-            refusal: .stashListChanged, verb: .drop,
-            sentence: "The stash list changed since it was read: \"half-done login\" is no longer "
-                + "stash@{0}. Nothing was dropped."),
-        RefusalCase(
-            refusal: .stashListChanged, verb: .pop,
-            sentence: "The stash list changed since it was read: \"half-done login\" is no longer "
-                + "stash@{0}. Nothing was applied or dropped."),
-        RefusalCase(
             refusal: .stashListChanged, verb: .apply,
-            sentence: "The stash list changed since it was read: \"half-done login\" is no longer "
-                + "stash@{0}. Nothing was applied."),
+            sentence: "That stash is no longer in the list. Nothing was applied."),
         RefusalCase(
             refusal: .nothingSelected, verb: .stash,
             sentence: "Select the files to stash first."),
@@ -319,33 +299,9 @@ import Testing
 
     // MARK: - Drop
 
-    @Test func theDropNoticeGivesTheShortShaAndTheWayBack() {
-        #expect(
-            StashWording.dropped(Self.stash())
-                == "Dropped \"half-done login\" (a1b2c3d). \"git stash apply a1b2c3d\" brings it "
-                + "back until git's cleanup removes it.")
-        // An entry with an empty message is named by its position, never by `""`.
-        #expect(
-            StashWording.dropped(Self.stash("On main: ", index: 3))
-                == "Dropped stash@{3} (a1b2c3d). \"git stash apply a1b2c3d\" brings it back until "
-                + "git's cleanup removes it.")
-    }
-
-    @Test func theDropSheetSaysWhatItDropsAndWhenItIsStale() {
-        #expect(StashWording.dropTitle(Self.stash()) == "Drop stash \"half-done login\"?")
-        #expect(
-            StashWording.dropFiles(tracked: ["a", "b", "c", "d"], untracked: ["u"])
-                == "\"a\", \"b\", \"c\" and 1 more + untracked \"u\"")
-        #expect(StashWording.dropFiles(tracked: ["a"], untracked: []) == "\"a\"")
-        #expect(StashWording.dropFiles(tracked: [], untracked: ["u", "v"]) == "untracked \"u\" and \"v\"")
-        #expect(StashWording.dropFiles(tracked: [], untracked: []) == "No files.")
-        #expect(
-            StashWording.dropSheetStale(movedTo: nil)
-                == "This stash is no longer in the list. Drop Stash will be refused.")
-        #expect(
-            StashWording.dropSheetStale(movedTo: 1)
-                == "The stash list changed: this stash is now stash@{1}. Drop Stash will be "
-                + "refused; close this and ask again.")
+    @Test func dropExplainsWhyItIsUnavailable() {
+        #expect(StashWording.dropButton == "Drop Stash")
+        #expect(StashWording.dropDisabled == "Drop is unavailable because another Git process can change which stash would be removed.")
     }
 
     // MARK: - Blocked reasons
@@ -356,7 +312,7 @@ import Testing
         #expect(StashWording.busy == "Wait for the current change to finish.")
         #expect(
             StashWording.actionsBlocked(by: .merge)
-                == "Stashes can't be applied, popped or dropped while a merge is in progress. "
+                == "Stashes can't be applied while a merge is in progress. "
                 + "Commit or abort it first.")
         #expect(
             StashWording.refusal(.intentToAdd(["n"]), verb: .stash, stash: nil)
@@ -371,7 +327,7 @@ import Testing
     }
 
     @Test func thePopButtonOnANoticeIsNamed() {
-        #expect(NoticeWording.title(.popStash(Self.stash())) == "Pop Stash")
+        #expect(NoticeWording.title(.applyStash(Self.stash())) == "Apply and Keep Stash")
     }
 }
 

@@ -3,18 +3,16 @@ import GitCoreTestSupport
 import Synchronization
 import Testing
 
-// `@testable` for `pop(_:at:beforeDrop:)`, GitCore's one seam inside a backend call (B1.2).
 // `Testing.Tag` is in scope here too, so GitCore's is written `GitCore.Tag` (B1.3).
 @testable import GitCore
 
-/// The store's backend for a test: all 112 requirements of the twelve protocols forwarded to a
+/// The store's backend for a test: all requirements of the twelve protocols forwarded to a
 /// real `CLIGitBackend` on the test's scratch repository, with any one call open to the test
 /// (E3 Task 3, spec Design §2). A test can, around a call:
 /// - `hook` it: run code before or after every such call, and throw to make the call throw;
 /// - `fail` it: the next such call throws the given error without running git;
 /// - `hold` it: the next such call parks before it reaches git until the test releases it;
-/// - replace it, through a typed replacement added when a test needs one (`replacePop`,
-///   `replaceHistoryRow`);
+/// - replace it, through a typed replacement added when a test needs one (`replaceHistoryRow`);
 /// - read `calls`, every call made so far, in order.
 ///
 /// A call is keyed by `Call`, one case per requirement whose raw value is the method's
@@ -32,13 +30,12 @@ import Testing
 ///
 /// The keys and the forwarders were generated from the protocols (the milestone's
 /// `probe-kit/gentb.py`, `genfwd.py`'s parse of B1.3 emitting both) and are one shape each:
-/// `try await around(.key) { try await real.method(…) }`; `pop` and `historyRow` alone were edited,
-/// for `replacePop` and `replaceHistoryRow`.
+/// `try await around(.key) { try await real.method(…) }`; `historyRow` also supports replacement.
 final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, GitRemoteBackend,
     GitStashBackend, GitConflictBackend, GitOperationBackend, GitHistoryBackend, GitTagBackend,
     GitRemoteAdminBackend, GitCompareBackend, GitWorktreeBackend, Sendable
 {
-    /// One case per protocol requirement (112); the raw value is the method's `#function`
+    /// One case per protocol requirement; the raw value is the method's `#function`
     /// spelling. The overloads' cases carry what tells them apart: `stageAllExpecting`,
     /// `discardExpectationTracked` / `discardExpectationUntracked`, `commitByID` (`GitBackend`'s
     /// one-commit read, beside `GitWorkingCopyBackend`'s `commit`), `rebaseOnto`
@@ -108,8 +105,6 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
         case stashAll = "stashAll(message:includeUntracked:at:)"
         case stashPaths = "stashPaths(_:message:at:)"
         case apply = "apply(_:at:)"
-        case pop = "pop(_:at:)"
-        case drop = "drop(_:at:)"
 
         // GitConflictBackend
         case conflictDocument = "conflictDocument(for:at:)"
@@ -204,7 +199,6 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
         /// Holds a call has taken and not yet got past, by serial.
         var parked: [Int: StuckCall] = [:]
         var lastParked = 0
-        var pop: (@Sendable (Stash, URL, CLIGitBackend) async throws -> StashApplyOutcome)?
         var historyRow: (@Sendable (String, URL, CLIGitBackend) async throws -> Int?)?
         /// Errors for the next `conflictDocument(for:at:)` of a path, first in first out.
         var documentFailures: [String: [any Error & Sendable]] = [:]
@@ -247,13 +241,6 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
     /// focus mode's summaries and the focused file's own read run side by side.
     func failConflictDocument(of path: String, with error: any Error & Sendable) {
         state.withLock { $0.documentFailures[path, default: []].append(error) }
-    }
-
-    /// Replaces `pop(_:at:)`: `body` gets the stash, the root and the real backend, whose
-    /// internal `pop(_:at:beforeDrop:)` lets it act between the apply and the drop. The call is
-    /// still logged, hooked, failed and held as any other.
-    func replacePop(_ body: @escaping @Sendable (Stash, URL, CLIGitBackend) async throws -> StashApplyOutcome) {
-        state.withLock { $0.pop = body }
     }
 
     /// Replaces `historyRow(of:at:)`'s answer (H1 Task 2): `body` gets the sha, the root and the
@@ -536,16 +523,6 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
     func apply(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome {
         try await around(.apply) { try await real.apply(stash, at: root) }
     }
-    func pop(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome {
-        try await around(.pop) {
-            if let replacement = state.withLock({ $0.pop }) { return try await replacement(stash, root, real) }
-            return try await real.pop(stash, at: root)
-        }
-    }
-    func drop(_ stash: Stash, at root: URL) async throws {
-        try await around(.drop) { try await real.drop(stash, at: root) }
-    }
-
     // MARK: - GitConflictBackend
 
     func conflictDocument(for file: ConflictedFile, at root: URL) async throws -> ConflictDocument {

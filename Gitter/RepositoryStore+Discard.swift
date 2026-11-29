@@ -528,8 +528,7 @@ extension RepositoryStore {
         case let failure as DiscardFailure:
             return DiscardWording.failure(failure)
         default:
-            // Anything else was thrown before anything was written, or after a change that
-            // provably changed nothing (GitCore drops the record again then).
+            // A failed filing acknowledgment can arrive here before any files changed.
             return afterDiscarding
                 ? DiscardWording.untrackedPartFailed(describe(error))
                 : DiscardWording.discardError(describe(error))

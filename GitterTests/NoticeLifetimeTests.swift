@@ -101,8 +101,8 @@ import Testing
     private static let stashed = Stash(
         sha: String(repeating: "a", count: 40), index: 0, reflogSubject: "On main: wip", parents: [],
         date: Date(timeIntervalSince1970: 0))
-    /// A sticky notice with a button: Stash and Continue's Pop Stash.
-    private static let popStash = Notice(text: "Your changes are in stash@{0}.", actions: [.popStash(stashed)])
+    /// A sticky notice with a button: Stash and Continue's Apply and Keep Stash.
+    private static let applyStash = Notice(text: "Your changes are in stash@{0}.", actions: [.applyStash(stashed)])
     /// A sticky notice without one: a prune's record.
     private static let record = Notice(text: "Pruned \"origin\".", keep: true)
     private static let undo = Notice(text: "Rebased. To undo: git reset --keep 1a2b3c4", keep: true)
@@ -115,11 +115,11 @@ import Testing
     @Test func aLinkStays() {
         #expect(NoticeSlot.choose(for: linkNotice(), replacing: nil) == .sticky)
         // As today, a link replaces whatever sticky notice is up.
-        #expect(NoticeSlot.choose(for: Notice(text: "x", links: [link]), replacing: Self.popStash) == .sticky)
+        #expect(NoticeSlot.choose(for: Notice(text: "x", links: [link]), replacing: Self.applyStash) == .sticky)
     }
 
     @Test func aButtonStays() {
-        #expect(NoticeSlot.choose(for: Self.popStash, replacing: nil) == .sticky)
+        #expect(NoticeSlot.choose(for: Self.applyStash, replacing: nil) == .sticky)
     }
 
     @Test func aKeptNoticeStaysWithNothingUp() {
@@ -131,12 +131,12 @@ import Testing
         #expect(NoticeSlot.choose(for: warning, replacing: nil) == .sticky)
     }
 
-    /// RF1: Pop Stash is up, then the retried action's kept notice comes. Pop Stash stays; the
+    /// RF1: Apply and Keep Stash is up, then the retried action's kept notice comes. Apply and Keep Stash stays; the
     /// kept one shows in the fading slot instead.
     @Test func aKeptNoticeNeverReplacesOneWithAButton() {
-        #expect(NoticeSlot.choose(for: Self.undo, replacing: Self.popStash) == .fading)
+        #expect(NoticeSlot.choose(for: Self.undo, replacing: Self.applyStash) == .fading)
         let warning = Notice(text: "Pushed, but the upstream could not be set.", tone: .warning)
-        #expect(NoticeSlot.choose(for: warning, replacing: Self.popStash) == .fading)
+        #expect(NoticeSlot.choose(for: warning, replacing: Self.applyStash) == .fading)
     }
 
     @Test func aKeptNoticeReplacesOneWithoutAButton() {
@@ -145,16 +145,16 @@ import Testing
 
     @Test func aButtonReplacesAButton() {
         let added = Notice(text: "Added worktree.", actions: [.openWorktree("/tmp/x")])
-        #expect(NoticeSlot.choose(for: added, replacing: Self.popStash) == .sticky)
+        #expect(NoticeSlot.choose(for: added, replacing: Self.applyStash) == .sticky)
     }
 
-    /// The store side of RF1: `show` puts the kept notice in `notice` and leaves Pop Stash up.
-    @Test func showLeavesPopStashUpAndFadesTheKeptNotice() {
+    /// The store side of RF1: `show` puts the kept notice in `notice` and leaves Apply and Keep Stash up.
+    @Test func showLeavesApplyStashUpAndFadesTheKeptNotice() {
         let (store, _, cleanup) = makeTestStore()
         defer { cleanup() }
-        store.show(Self.popStash)
+        store.show(Self.applyStash)
         store.show(Self.undo)
-        #expect(store.stickyNotice == Self.popStash)
+        #expect(store.stickyNotice == Self.applyStash)
         #expect(store.notice == Self.undo)
         // Control: with nothing that has a button up, the kept notice takes the sticky slot.
         store.dismissStickyNotice()

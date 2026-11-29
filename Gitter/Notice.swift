@@ -35,7 +35,7 @@ enum NoticeSlot: Equatable {
     /// The one rule for which notices stay (B4 item 2). A button or a link always takes the
     /// sticky slot, replacing whatever is there, as before. A notice that stays only by the
     /// newer rule — `keep`, or a `.warning` — takes it only when the notice already there
-    /// (`current`) has no button: it never pushes out a Pop Stash or an Undo Discard, and shows
+    /// (`current`) has no button: it never pushes out an Apply and Keep Stash or an Undo Discard, and shows
     /// in the fading slot instead (the log has it as it has every notice). Everything else fades.
     static func choose(for notice: Notice, replacing current: Notice?) -> NoticeSlot {
         if !notice.actions.isEmpty || !notice.links.isEmpty { return .sticky }
@@ -59,16 +59,14 @@ extension Notice {
 enum NoticeAction: Equatable {
     case openLink(URL)
     case copyLink(URL)
-    /// Pops the entry a stash just filed — the way back from "Your changes are in stash …".
-    /// The `Stash` is the entry as it was filed; the button finds it again by sha
-    /// (`popOfferedStash`), and GitCore's check that `stash@{index}` is still this sha guards it.
-    case popStash(Stash)
+    /// Restores the captured stash by SHA and leaves its entry intact.
+    case applyStash(Stash)
     /// Puts back what a discard took (`RepositoryStore.undoDiscard`). Several receipts for one
     /// confirm — Discard All…'s tracked request and its untracked one — in the order they ran;
     /// the undo runs them in reverse.
     case undoDiscard([DiscardReceipt])
     /// Shows the entry a conflict write filed first — "Replaced by Gitter: …", "Reopened by
-    /// Gitter: …" — in the detail pane, found again by sha. Shows, never pops: during an operation
+    /// Gitter: …" — in the detail pane, found again by sha. Shows the contents: during an operation
     /// the stash is refused, and that is when these entries are made.
     case showStash(Stash)
     /// Puts back the tags Delete Tag took (`RepositoryStore.restoreTags`) — the only way back,
@@ -86,7 +84,7 @@ enum NoticeWording {
         switch action {
         case .openLink: "Open"
         case .copyLink: "Copy Link"
-        case .popStash: "Pop Stash"
+        case .applyStash: StashWording.applyButton
         case .undoDiscard: DiscardWording.undoButton
         case .showStash: ConflictWording.showCopy
         case .restoreTag(let receipts): TagWording.restoreButton(count: receipts.count)

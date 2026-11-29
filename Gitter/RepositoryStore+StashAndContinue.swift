@@ -92,7 +92,7 @@ struct RefusalWithStashOffer: LocalizedError {
 ///
 /// 1. `stashAll(message:includeUntracked:)`, through `beginMutation`/`finishMutation` like any
 ///    other write, its refusals in `StashWording`'s sentences.
-/// 2. Filed (`.saved`): the sticky notice `Your changes are in stash "…".` with Pop Stash goes
+/// 2. Filed (`.saved`): the sticky notice `Your changes are in stash "…".` with Apply and Keep Stash goes
 ///    up **first**, then the action runs again (`retry`; a pull without its fetch, `retryPull`).
 ///    Whatever the retry ends in — done, a conflict, another refusal, the pull's Merge-or-Rebase
 ///    sheet when its upstream changed — the notice is already there, and a notice the retry
@@ -101,7 +101,7 @@ struct RefusalWithStashOffer: LocalizedError {
 ///    a stash git refused, or one filed with an error (the changes may be in both places). The
 ///    banner says which.
 ///
-/// The stash is never popped here; the notice offers it.
+/// The notice offers to restore the changes by SHA.
 extension RepositoryStore {
 
     /// Why Stash and Continue is off right now, or nil (also nil when nothing is offered): a
@@ -137,7 +137,7 @@ extension RepositoryStore {
             var failure: Error?
             var outcome: StashPushOutcome?
             do {
-                outcome = try await Self.reportingStash(.stash, nil, root: root) {
+                outcome = try await Self.reportingStash(root: root) {
                     try await backend.stashAll(
                         message: offer.message, includeUntracked: offer.includeUntracked,
                         at: root)
@@ -162,7 +162,10 @@ extension RepositoryStore {
         switch outcome {
         case .saved(let stash):
             showStickyNotice(
-                Notice(text: StashWording.continued(stash: stash), actions: [.popStash(stash)]))
+                Notice(text: StashWording.continued(stash: stash), actions: [.applyStash(stash)]))
+        case .emptyEntry, .unconfirmed:
+            let reason = StashWording.pushOutcome(outcome, includeUntracked: offer.includeUntracked, onlySelected: false)
+            showStickyError(reason + " " + StashWording.retryStopped)
         case .nothingToSave:
             showStickyError(StashWording.continueNothingStashed(offer))
         case .savedWithError(let stash, let gitsWords, let trashed):

@@ -41,8 +41,7 @@ extension CLIGitBackend: GitTagBackend {
         // (`operationInProgress` asks `rev-parse -q --verify MERGE_HEAD`), and a tag
         // `ORIG_HEAD` breaking `git reset`. And `stash`, folded (final fix wave I2, measured):
         // `git stash drop -q stash@{N}` resolves `stash` to the tag — "error: 'stash@{0}' is not
-        // a stash reference", exit 1 — so A1's Drop, Pop's drop and the empty-stash cleanup fail
-        // for every entry in the repository.
+        // a stash reference", exit 1 — for every entry when a user runs the command in a terminal.
         if name == "@" || name.hasPrefix("-") || Self.isRootRefName(name)
             || Self.otherReservedNames.contains(name.uppercased())
         {

@@ -149,21 +149,18 @@ public protocol GitWorkingCopyBackend: Sendable {
     ///    nothing else is refused for an operation, M 20), and for `.lines` anything but a
     ///    plain modification of a text file that is valid UTF-8, or a patch with a context-free
     ///    hunk (`needsWholeFile`). After the record, a `.lines` file must also be in its checkout
-    ///    form (`RecordedForm`), or the record is dropped again and `needsWholeFile` thrown.
+    ///    form (`RecordedForm`), or a `DiscardFailure` reports intact files and the record.
     /// 2. **Stale check**: `discardExpectation` again, compared with `request.expected`;
     ///    any difference is `.changedSinceShown`, with no record written.
-    /// 3. **Record** (tracked kinds): `StashRecord`, `request.recordMessage`.
+    /// 3. **Record** (tracked kinds): `StashRecord`, `request.recordMessage`. If filing cannot be
+    ///    confirmed after store, the error identifies the attempted record and step 4 never starts.
     /// 4. **Change**: `restore --no-recurse-submodules --worktree`, `restore
     ///    --no-recurse-submodules --source=HEAD --staged --worktree`, `apply --reverse
     ///    --whitespace=nowarn` of the patch on the worktree (never `--unidiff-zero`), or the
     ///    Trash, one item at a time.
     ///
-    /// When step 4 fails for a tracked kind, the same diffs are read once more. If they are
-    /// still exactly `expected`, git changed nothing (`restore` and `apply` are all or nothing,
-    /// M 9, A.5), so the record is dropped again — by its verified position — and git's error
-    /// is thrown as it is: an `index.lock` leaves no entry behind. Otherwise, or if that drop
-    /// fails, `DiscardFailure` names the record. A Trash that fails part-way throws
-    /// `DiscardFailure` naming what already went.
+    /// When step 4 fails, `DiscardFailure` carries the filed record or the items already in
+    /// the Trash. A failed tracked write can leave the files partly restored.
     ///
     /// **The window.** Between the stale check and the record, and between the record and step
     /// 4, lie a process start or two in which another program can still edit a file. An edit in
@@ -174,7 +171,7 @@ public protocol GitWorkingCopyBackend: Sendable {
 
     /// Puts a discard back:
     ///
-    /// - `.unstaged`: `stash apply -q --no-index` of the record (rerere off), then the drop.
+    /// - `.unstaged`: `stash apply -q --no-index` of the recorded SHA with rerere off.
     /// - `.stagedAndUnstaged`: the same apply, then — only while HEAD is still
     ///   `receipt.headAtDiscard` and no path had a staged change before the apply —
     ///   `restore --no-recurse-submodules --source=<record>^2 --staged` of the paths W^2 or the
@@ -185,18 +182,15 @@ public protocol GitWorkingCopyBackend: Sendable {
     ///   `receipt.afterDiscard`, else `.refused` with nothing applied — in a file that moved
     ///   on, even by an edit that was then staged or committed, the forward patch's context can
     ///   match elsewhere and git would put the lines there (fix rounds 1 and 2). Then `apply
-    ///   --whitespace=nowarn` of the same patch on the worktree. The record is dropped only
-    ///   when the file's bytes equal the record's copy in the form they had before the discard
+    ///   --whitespace=nowarn` of the same patch on the worktree. The result is verified when the file's bytes equal the record's copy in the form they had before the discard
     ///   (`receipt.recordedForm`): raw (`cat-file blob`) or as a checkout writes it (`cat-file
-    ///   --filters`); otherwise it is kept: `.restoredUnverified`.
+    ///   --filters`), with `.restoredUnverified` when the bytes cannot be verified.
     /// - `.untracked`: each item back from the Trash; one whose path exists again is not
     ///   overwritten (`.partiallyRestored`), and the others still come back.
     ///
-    /// Every drop is the verified one (`GitStashBackend.drop`), of the record found again **by
-    /// sha** in the current list — so an entry pushed since, which moved the record down, is
-    /// never the one dropped. If the list changes between that read and the drop, the drop is
-    /// refused and the record kept; the outcome is still `.restored`, since the content is
-    /// back. A refused or conflicted apply keeps the record.
+    /// Undo leaves the stash list untouched. The receipt identifies the content by SHA even
+    /// when another process has moved or removed its reflog entry. A list observation after
+    /// restoration or refusal can be unavailable without changing the reported outcome.
     ///
     /// Throws `DiscardRefusal.operationInProgress` (or `.unmerged`) before anything runs for
     /// `.unstaged` and `.stagedAndUnstaged`: an operation cannot take their `stash apply`
