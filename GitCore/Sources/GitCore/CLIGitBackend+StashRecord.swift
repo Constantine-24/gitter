@@ -139,15 +139,21 @@ struct StashRecord {
                 return try await backend.listedStash(w, at: root)
             }
         } catch {
-            throw unconfirmed(w, message: message, words: CLIGitBackend.words(of: error))
+            throw unconfirmed(w, message: message, words: CLIGitBackend.words(of: error), storeFailure: failure)
         }
-        if let failure { throw failure }
-        // A writer in another worktree can move the tip after a successful store.
-        throw unconfirmed(w, message: message, words: "The shared stash tip no longer identifies the record.")
+        if let failure, let list = try? await backend.stashes(at: root), !list.contains(where: { $0.sha == w }) {
+            throw failure
+        }
+        // Another worktree can move the tip even when store filed the record and then failed.
+        throw unconfirmed(w, message: message, words: "The shared stash tip no longer identifies the record.", storeFailure: failure)
     }
 
-    private static func unconfirmed(_ sha: String, message: String, words: String) -> GitError {
-        .commandFailed(exitCode: 0, stderr: "The record \"\(message)\" (\(sha)) may have been filed. \(words)")
+    private static func unconfirmed(_ sha: String, message: String, words: String, storeFailure: Error?) -> Error {
+        let context = "The record \"\(message)\" (\(sha)) may have been filed. \(words)"
+        guard let storeFailure else { return GitError.commandFailed(exitCode: 0, stderr: context) }
+        guard case GitError.commandFailed(let code, let stderr) = storeFailure else { return storeFailure }
+        let diagnostic = stderr.isEmpty ? "git exited with code \(code)." : stderr
+        return GitError.commandFailed(exitCode: code, stderr: "\(diagnostic)\n\(context)")
     }
 
     /// What step 1 learns about the named paths: each one's real index entries and HEAD mode.

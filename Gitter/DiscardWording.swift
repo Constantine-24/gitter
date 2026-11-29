@@ -391,9 +391,9 @@ enum DiscardWording {
 
     private static func copyLeft(_ observation: DiscardRecordObservation) -> String {
         switch observation {
-        case .listed: "the copy is still in the Stashes list"
-        case .absent: "the copy is no longer in the Stashes list"
-        case .unavailable: "the Stashes list could not be checked"
+        case .listed: "copy is still in the Stashes list"
+        case .absent: "copy is no longer in the Stashes list"
+        case .unavailable: "Stashes list could not be checked"
         }
     }
 
@@ -408,7 +408,7 @@ enum DiscardWording {
             return "Restored \(restored(receipt)); its staged part came back unstaged because \(why)."
         case .restoredUnverified(let kept):
             return "Restored \(restored(receipt)), but the file could not be checked against the "
-                + "copy; \(copyLeft(kept))."
+                + "copy. The \(copyLeft(kept))."
         case .refused(let words, let kept):
             // `apply` refused over files changed since: GitCore passes only their names.
             let lines = words.split(whereSeparator: \.isNewline).map(String.init)
@@ -416,10 +416,10 @@ enum DiscardWording {
                 !lines.isEmpty && lines.allSatisfy(receipt.request.paths.contains)
                 ? "\(names(lines)) changed since the discard"
                 : quotingPaths(clause(words), receipt.request.paths)
-            return "Couldn't undo: \(why); \(copyLeft(kept))."
+            return "Couldn't undo: \(why); the \(copyLeft(kept))."
         case .conflicted(let paths, let kept):
             return "Undo brought the changes back with conflicts in \(names(paths)). Resolve them, "
-                + "then stage the files; \(copyLeft(kept))."
+                + "then stage the files; the \(copyLeft(kept))."
         case .partiallyRestored(let notRestored):
             let back = receipt.request.paths.filter {
                 receipt.trashed[$0] != nil && !notRestored.contains($0)

@@ -392,11 +392,11 @@ import Testing
         #expect(
             DiscardWording.undone(.restoredUnverified(record: .listed), of: Self.lines, headMoved: false)
                 == "Restored 3 lines of \"a.txt\", but the file could not be checked against the "
-                + "copy; the copy is still in the Stashes list.")
+                + "copy. The copy is still in the Stashes list.")
         #expect(
             DiscardWording.undone(.restoredUnverified(record: .unavailable), of: Self.lines, headMoved: false)
                 == "Restored 3 lines of \"a.txt\", but the file could not be checked against the "
-                + "copy; the Stashes list could not be checked.")
+                + "copy. The Stashes list could not be checked.")
         #expect(
             // GitCore's own words, unquoted; the wording quotes the name like every other.
             DiscardWording.undone(.refused("a.txt, or HEAD, moved since the discard.", record: .listed),

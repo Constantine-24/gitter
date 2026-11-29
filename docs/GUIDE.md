@@ -534,7 +534,7 @@ fails after it starts, the banner says the named files may be partly restored.
 **Undo Discard.** The notice after a discard stays until you close it, and its **Undo
 Discard** puts things back:
 
-- a file's unstaged changes: the record is applied;
+- To restore a file's unstaged changes, Gitter applies the record.
 - staged and unstaged changes: the same, then the staged part is staged again — unless a
   commit was made, or something about that file was staged, since; then the changes come back
   unstaged, and the notice says why;
