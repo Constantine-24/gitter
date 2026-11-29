@@ -44,7 +44,19 @@ struct WorkingCopyReviewTree {
             if status.unstaged != nil { file.unstaged = status }
             files[id] = file
         }
+        self.init(entries: files)
+    }
 
+    init(paths: [String]) {
+        var files = [Data: WorkingCopyReviewFile]()
+        for path in paths {
+            let id = Data(path.utf8)
+            files[id] = WorkingCopyReviewFile(id: id, path: path)
+        }
+        self.init(entries: files)
+    }
+
+    private init(entries files: [Data: WorkingCopyReviewFile]) {
         var folders = Set<Data>()
         var childFolders = [Data: [Data]]()
         var childFiles = [Data: [Data]]()

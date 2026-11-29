@@ -278,7 +278,10 @@ final class WindowRegistry {
             original: window.delegate,
             shouldHide: { [weak self, weak window] in
                 guard let self, let window, let store = self.store(in: window) else { return false }
-                return Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide
+                return !store.isHostedReviewWriting && store.hostedReview?.isDraftEditorOpen != true
+                    && store.hostedReview?.hasUnsettledSummary != true
+                    && store.hostedReview?.requestLink == nil
+                    && Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide
             },
             hide: { [weak self, weak window] in
                 guard let self, let window, let store = self.store(in: window) else { return }
@@ -286,8 +289,9 @@ final class WindowRegistry {
             },
             askFirst: { [weak self, weak window] close in
                 guard let self, let window, let store = self.store(in: window) else { return false }
+                if store.refuseHostedReviewInterruption() { return true }
                 return self.askAboutDrafts(of: store, on: window) { discard in
-                    guard discard else { return }
+                    guard discard, !store.refuseHostedReviewInterruption() else { return }
                     store.dropDrafts(Array(store.resolverDrafts.keys))
                     close()
                 }
@@ -306,7 +310,8 @@ final class WindowRegistry {
     /// leaves the registry — now, or once its busy lane frees. A hidden one is hidden no more. A
     /// second call does nothing.
     func windowClosed(_ store: RepositoryStore) {
-        guard stores.contains(where: { $0 === store }), !store.isClosed else { return }
+        guard stores.contains(where: { $0 === store }), !store.isClosed,
+              !store.refuseHostedReviewInterruption() else { return }
         // At a quit that goes ahead the close was told already (`beginAppTermination`).
         if !isTerminating, let root = store.root { store.eventLog.write("close \(root.path)") }
         store.close()
@@ -385,7 +390,9 @@ final class WindowRegistry {
     /// store not busy (the proxy never hides one) is decided at once, so its window closes for real
     /// — or alerts — before this returns.
     func hide(_ store: RepositoryStore) {
-        guard !store.isClosed, !store.isHidden, let window = window(of: store) else { return }
+        guard !store.isClosed, !store.isHidden, !store.refuseHostedReviewInterruption(),
+              let window = window(of: store) else { return }
+        store.hostedReview?.cancelRead()
         hiddenWindows.orderOut(window)
         store.setHidden(true)
         let key = ObjectIdentifier(store)
@@ -513,6 +520,7 @@ final class WindowRegistry {
     /// first, or it is never freed, C3), then `windowClosed` as for any close — its lane is free of
     /// a write, so the store leaves the registry (a read still on it is stopped by `close()`).
     private func closeForReal(_ store: RepositoryStore) {
+        guard !store.refuseHostedReviewInterruption() else { return }
         if let window = window(of: store) { hiddenWindows.realClose(window) }
         // The close's own `willCloseNotification` has run this already in the app; a recorder
         // closes nothing.

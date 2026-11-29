@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GitCore
 import GitCoreTestSupport
 import Testing
 
@@ -149,6 +150,60 @@ extension QuitFlowTests {
 
             #expect(fake.answers == [.init(1, -128)])
             #expect(QuitFlow.heldQuitEvents.isEmpty)
+        }
+
+        @Test(arguments: [false, true]) func unsavedHostedFeedbackRefusesQuitBeforeClosingAnySheets(
+            summaryUnsettled: Bool
+        ) async throws {
+            defer { QuitFlow.quitEnded() }
+            let (fake, restore) = installRecording()
+            defer { restore() }
+            let (store, _, cleanup) = makeTestStore()
+            defer { cleanup() }
+            let (other, _, cleanupOther) = makeTestStore()
+            defer { cleanupOther() }
+            other.activeSheet = .rename("main")
+            let drafts = HostedDraftStore(directory: URL.temporaryDirectory.appending(path: UUID().uuidString))
+            let account = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase,
+                                           identity: HostedIdentity(id: "account", username: "reviewer"))
+            let services = HostedReviewServices(connections: { [account] },
+                makeClient: { _ in throw HostedReviewError.credentials }, drafts: drafts)
+            let remotes = [Remote(name: "origin", fetchURL: "https://github.com/org/repo.git", pushURL: nil)]
+            let session = HostedReviewSession(remotes: remotes, services: services)
+            store.hostedReview = session
+            if summaryUnsettled {
+                let project = try #require(session.projects.first)
+                session.selectProject(project)
+                session.selectRequest(1)
+                await session.readTask?.value
+                session.setSummaryUnsettled(true, for: HostedDraftScope(project: project, accountID: account.identity.id, number: 1))
+                try #require(session.hasUnsettledSummary)
+            } else {
+                session.isDraftEditorOpen = true
+            }
+
+            let previous = QuitGuard.environment
+            var messages: [String] = []
+            QuitGuard.environment = .init(present: { alert, _, _ in messages.append(alert.informativeText) }, reply: { _ in })
+            defer { QuitGuard.environment = previous }
+            let recorder = Recorder()
+            recorder.stores = [store, other]
+            recorder.attached = true
+            for reason in [QuitFlow.Reason.menu, .appleEvent] {
+                if reason == .appleEvent { QuitFlow.holdCurrentQuitEvent() }
+                let outcome = await QuitFlow.run(reason, environment: recorder.environment(poll: .milliseconds(5), bound: .zero))
+                #expect(outcome == (summaryUnsettled ? .editingHostedSummary : .editingHostedDraft))
+                #expect(other.activeSheet == .rename("main"))
+                #expect(summaryUnsettled ? session.hasUnsettledSummary : session.isDraftEditorOpen)
+                #expect(!QuitFlow.isUnderWay)
+            }
+            #expect(QuitGuard.shouldTerminate([store]) == .terminateCancel)
+            #expect(recorder.polls == 0)
+            #expect(recorder.terminates == 0)
+            let message = summaryUnsettled ? "Finish or discard the unsaved Review Summary before quitting Gitter."
+                : "Save or cancel the hosted review draft before quitting Gitter."
+            #expect(messages == Array(repeating: message, count: 3))
+            #expect(fake.answers == [.init(1, -128)])
         }
 
         @Test(.timeLimit(.minutes(10))) func aTerminateAppKitNeverAsksAboutAnswersTheHeldEventCalledOff() async {

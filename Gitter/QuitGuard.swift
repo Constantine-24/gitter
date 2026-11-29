@@ -166,7 +166,10 @@ enum QuitGuard {
     /// drafts are dropped by nothing but the quit itself.
     static func shouldTerminate(_ stores: [RepositoryStore]) -> NSApplication.TerminateReply {
         draftsAccepted = false
-        if refuseWhileApplyingClipboardPatch(stores) { return .terminateCancel }
+        if refuseWhileApplyingClipboardPatch(stores) || refuseWhileWritingHostedReview(stores)
+            || refuseWhileEditingHostedDraft(stores) || refuseWhileEditingHostedSummary(stores) {
+            return .terminateCancel
+        }
         let asked = AskedLanes(stores)
         let drafts = changedDraftCount(stores)
         guard drafts == 0 else {
@@ -184,7 +187,11 @@ enum QuitGuard {
     /// Wait's call-off does; a write running then is counted as asked about.
     @discardableResult
     private static func decideLanes(_ stores: [RepositoryStore], askedAtQuit: AskedLanes?) -> NSApplication.TerminateReply {
-        if refuseWhileApplyingClipboardPatch(stores, replyPending: askedAtQuit != nil) { return .terminateCancel }
+        let replyPending = askedAtQuit != nil
+        if refuseWhileApplyingClipboardPatch(stores, replyPending: replyPending)
+            || refuseWhileWritingHostedReview(stores, replyPending: replyPending)
+            || refuseWhileEditingHostedDraft(stores, replyPending: replyPending)
+            || refuseWhileEditingHostedSummary(stores, replyPending: replyPending) { return .terminateCancel }
         if let askedAtQuit,
             let calling = callingOff(
                 stores, before: askedAtQuit.countsForWrites, hasWindow: { hasWindow($0, in: AppModel.windows) })
@@ -242,6 +249,44 @@ enum QuitGuard {
             calledOff(reply: { _ in })
         }
         tell(ClipboardPatchWording.quitWhileApplying)
+        return true
+    }
+
+    static func refuseWhileWritingHostedReview(_ stores: [RepositoryStore], replyPending: Bool = false) -> Bool {
+        guard let writing = stores.first(where: \.isHostedReviewWriting) else { return false }
+        if replyPending {
+            callOff()
+        } else {
+            calledOff(reply: { _ in })
+        }
+        writing.refuseHostedReviewInterruption()
+        writing.registry?.show(writing)
+        return true
+    }
+
+    static func refuseWhileEditingHostedDraft(_ stores: [RepositoryStore], replyPending: Bool = false) -> Bool {
+        guard let editing = stores.first(where: { $0.hostedReview?.isDraftEditorOpen == true }) else { return false }
+        log("quit: called off while a hosted review draft editor is open")
+        if replyPending {
+            callOff()
+        } else {
+            calledOff(reply: { _ in })
+        }
+        editing.registry?.show(editing)
+        tell(HostedReviewWording.quitWhileEditingDraft, window: editing.registry?.window(of: editing))
+        return true
+    }
+
+    static func refuseWhileEditingHostedSummary(_ stores: [RepositoryStore], replyPending: Bool = false) -> Bool {
+        guard let editing = stores.first(where: { $0.hostedReview?.hasUnsettledSummary == true }) else { return false }
+        log("quit: called off while a hosted review summary has unsaved changes")
+        if replyPending {
+            callOff()
+        } else {
+            calledOff(reply: { _ in })
+        }
+        editing.registry?.show(editing)
+        tell(HostedReviewWording.quitWhileEditingSummary, window: editing.registry?.window(of: editing))
         return true
     }
 
@@ -495,13 +540,13 @@ enum QuitGuard {
 
     /// The call-off's message for a store with no window: app-modal, one OK, after the reply —
     /// raised from the run loop, so that every other window's work goes on under it (C3).
-    private static func tell(_ text: String) {
+    private static func tell(_ text: String, window: NSWindow? = nil) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = RemoteWording.quitCalledOffTitle
         alert.informativeText = text
         alert.addButton(withTitle: "OK")
-        environment.present(alert, nil, { _ in })
+        environment.present(alert, window, { _ in })
     }
 
     /// The quit goes ahead: from here on a window's close is part of it, and leaves the

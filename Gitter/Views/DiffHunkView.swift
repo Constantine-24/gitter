@@ -3,6 +3,11 @@ import GitCore
 import GitterSyntax
 import SwiftUI
 
+struct DiffLineCommentAction {
+    let title: String
+    let perform: () -> Void
+}
+
 /// One hunk: the `@@` header with its stage/unstage buttons, then the hunk's lines.
 ///
 /// Deliberately *not* wrapped in a stack of its own — the header and the `ForEach` over the
@@ -19,6 +24,8 @@ struct DiffHunkView: View {
     /// The file's syntax colours by line (`RepositoryStore.diffSyntax`), nil until they are read.
     let tokens: [DiffLine.ID: [SyntaxToken]]?
     @Binding var selection: DiffLineSelection
+    var lineComments: ((DiffLine) -> [DiffLineCommentAction])? = nil
+    var hostedFeedback: ((DiffLine) -> HostedReviewLineFeedback?)? = nil
 
     @Environment(RepositoryStore.self) private var store
 
@@ -37,17 +44,28 @@ struct DiffHunkView: View {
         // left the rows below it showing the previous diff's text and numbers.) Hashing the
         // text of each line costs one pass per reload and nothing while scrolling.
         ForEach(hunk.lines, id: \.self) { line in
-            DiffLineRow(
+            let feedback = hostedFeedback?(line)
+            let row = DiffLineRow(
                 line: line,
                 tokens: tokens?[line.id],
                 isSelected: ids.contains(line.id),
-                isSelectable: canStage && (line.kind == .added || line.kind == .removed)
+                isSelectable: canStage && (line.kind == .added || line.kind == .removed),
+                comments: lineComments?(line) ?? [],
+                hostedFeedback: feedback
             ) { extending in
                 if extending {
                     selection.extend(to: line, in: hunk)
                 } else {
                     selection.toggle(line, in: hunk)
                 }
+            }
+            if let feedback {
+                VStack(alignment: .leading, spacing: 0) {
+                    row
+                    if feedback.isExpanded { feedback.cards }
+                }
+            } else {
+                row
             }
         }
     }
@@ -151,6 +169,8 @@ private struct DiffLineRow: View {
     let tokens: [SyntaxToken]?
     let isSelected: Bool
     let isSelectable: Bool
+    let comments: [DiffLineCommentAction]
+    let hostedFeedback: HostedReviewLineFeedback?
     /// Called with `true` for a shift-click, which extends the range instead of toggling.
     let onTap: (Bool) -> Void
 
@@ -175,6 +195,18 @@ private struct DiffLineRow: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 6)
                 .padding(.trailing, 12)
+            if let hostedFeedback { hostedFeedback.marker }
+            ForEach(comments, id: \.title) { comment in
+                Button(action: comment.perform) {
+                    Label(comment.title, systemImage: "plus.bubble")
+                        .labelStyle(.iconOnly)
+                        .font(.caption)
+                        .frame(width: 22)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help(comment.title)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(background)

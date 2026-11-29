@@ -1,4 +1,5 @@
 import Foundation
+import GitCore
 import GitCoreTestSupport
 import Testing
 
@@ -85,6 +86,34 @@ import Testing
         #expect(recorder.terminates == 1)
         #expect(recorder.attachedAtTerminate == [false])
         #expect(recorder.beeps == 0)
+    }
+
+    @Test func quitDismissesAnOpenRequestLinkSheet() async throws {
+        defer { QuitFlow.quitEnded() }
+        let (store, _, cleanup) = makeTestStore()
+        defer { cleanup() }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let account = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase,
+                                       identity: HostedIdentity(id: "1", username: "reviewer"))
+        let services = HostedReviewServices(connections: { [account] },
+                                            makeClient: { _ in throw HostedReviewError.credentials },
+                                            drafts: HostedDraftStore(directory: scratch))
+        let session = HostedReviewSession(
+            remotes: [Remote(name: "origin", fetchURL: "https://github.com/org/repo.git", pushURL: nil)],
+            services: services)
+        store.hostedReview = session
+        session.selectProject(try #require(session.projects.first))
+        session.beginRequestLink()
+        try #require(session.requestLink != nil)
+
+        let call = CallUnderTest { @MainActor in
+            await QuitFlow.run(.menu, environment: .init(
+                stores: { [store] }, sheetsAttached: { session.requestLink != nil },
+                terminate: { QuitFlow.delegateWasAsked() }, beep: {}, bound: .zero))
+        }
+        #expect(await call.value("the quit flow") == .terminateCalled)
+        #expect(session.requestLink == nil)
     }
 
     @Test(.timeLimit(.minutes(10))) func aSecondRequestWhileTheFirstWaitsIsIgnored() async {

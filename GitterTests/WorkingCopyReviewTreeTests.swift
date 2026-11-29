@@ -35,6 +35,15 @@ struct WorkingCopyReviewTreeTests {
         #expect(tree.firstFile?.path == "prefix/child")
     }
 
+    @Test func pathOnlyTreeKeepsByteDistinctHostedFiles() throws {
+        let composed = "folder/é"
+        let decomposed = "folder/e\u{301}"
+        let tree = WorkingCopyReviewTree(paths: [composed, decomposed, "folder"])
+        let children = try #require(tree.roots.first?.children)
+        #expect(children.map(\.id) == [.file(Data(decomposed.utf8)), .file(Data(composed.utf8))])
+        #expect(tree.roots.last?.id == .file(Data("folder".utf8)))
+    }
+
     @Test func disclosureOpensTopLevelAndSelectedAncestorsAndPreservesManualChanges() {
         let tree = WorkingCopyReviewTree(files: [file("a/deep/file"), file("b/deep/file")])
         var disclosure = WorkingCopyReviewDisclosure()

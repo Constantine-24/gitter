@@ -1,0 +1,193 @@
+import Foundation
+import GitCore
+
+enum HostedProvider: String, Codable, Hashable, Sendable {
+    case gitHub, gitLab
+}
+
+struct HostedProject: Codable, Hashable, Sendable {
+    let provider: HostedProvider
+    let baseURL: URL
+    let path: String
+}
+
+struct HostedIdentity: Codable, Hashable, Sendable {
+    let id: String
+    let username: String
+}
+
+struct HostedConnection: Codable, Hashable, Sendable {
+    let provider: HostedProvider
+    let baseURL: URL
+    let identity: HostedIdentity
+}
+
+struct HostedRequest: Hashable, Identifiable, Sendable {
+    let number: Int
+    let title: String
+    let author: String
+    let sourceBranch: String
+    let targetBranch: String
+    let isDraft: Bool
+    let isOpen: Bool
+    let webURL: URL
+
+    var id: Int { number }
+}
+
+struct HostedRevision: Codable, Hashable, Sendable {
+    let base: String
+    let head: String
+    let start: String?
+}
+
+struct HostedFile: Hashable, Identifiable, Sendable {
+    let oldPath: String?
+    let newPath: String?
+    let kind: FileDiffKind
+    let omission: String?
+    let parsedDiff: FileDiff?
+
+    init(oldPath: String?, newPath: String?, kind: FileDiffKind, patch: String?, omission: String? = nil) {
+        self.oldPath = oldPath
+        self.newPath = newPath
+        self.kind = kind
+        self.omission = omission
+        if omission == nil, let patch, let hunks = HostedPatch.hunks(in: patch) {
+            parsedDiff = FileDiff(oldPath: oldPath, newPath: newPath, kind: kind, isBinary: false, hunks: hunks)
+        } else {
+            parsedDiff = nil
+        }
+    }
+
+    var displayPath: String { newPath ?? oldPath ?? "" }
+    var id: String { displayPath }
+}
+
+struct HostedLineAnchor: Codable, Hashable, Sendable {
+    let oldPath: String?
+    let newPath: String?
+    let oldLine: Int?
+    let newLine: Int?
+}
+
+struct HostedDraft: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let body: String
+    let anchor: HostedLineAnchor?
+    let revision: HostedRevision?
+    let requiresBrowser: Bool?
+
+    init(id: String, body: String, anchor: HostedLineAnchor?, revision: HostedRevision?, requiresBrowser: Bool? = nil) {
+        self.id = id
+        self.body = body
+        self.anchor = anchor
+        self.revision = revision
+        self.requiresBrowser = requiresBrowser
+    }
+}
+
+struct HostedDiscussion: Hashable, Identifiable, Sendable {
+    let id: String
+    let author: String
+    let body: String
+    let anchor: HostedLineAnchor?
+    let revision: HostedRevision?
+    let isOutdated: Bool
+    let threadID: String
+    /// Diff feedback can belong to a file or a line the current patch cannot show.
+    let hasDiffLocation: Bool
+
+    init(id: String, author: String, body: String, anchor: HostedLineAnchor?, revision: HostedRevision?,
+         isOutdated: Bool, threadID: String? = nil, hasDiffLocation: Bool? = nil) {
+        self.id = id
+        self.author = author
+        self.body = body
+        self.anchor = anchor
+        self.revision = revision
+        self.isOutdated = isOutdated
+        self.threadID = threadID ?? id
+        self.hasDiffLocation = hasDiffLocation ?? (anchor != nil)
+    }
+}
+
+enum HostedVerdict: String, Hashable, Sendable {
+    case comment, approve, requestChanges
+}
+
+struct HostedReviewSnapshot: Sendable {
+    let request: HostedRequest
+    let revision: HostedRevision
+    let files: [HostedFile]
+    let discussions: [HostedDiscussion]
+    let verdicts: Set<HostedVerdict>
+    let filesIncomplete: Bool
+    let supportsSummary: Bool
+
+    init(request: HostedRequest, revision: HostedRevision, files: [HostedFile], discussions: [HostedDiscussion],
+         verdicts: Set<HostedVerdict>, filesIncomplete: Bool, supportsSummary: Bool = true) {
+        self.request = request
+        self.revision = revision
+        self.files = files
+        self.discussions = discussions
+        self.verdicts = verdicts
+        self.filesIncomplete = filesIncomplete
+        self.supportsSummary = supportsSummary
+    }
+}
+
+enum HostedReviewError: Error, Equatable, Sendable {
+    case unsupported
+    case invalidEndpoint
+    case invalidResponse
+    case responseTooLarge
+    case transport
+    case credentials
+    case revisionChanged
+    case draftsChanged
+    case unavailable
+    case permissionDenied
+    case ambiguous
+}
+
+struct HostedSubmission: Sendable {
+    let feedbackPublished: Bool
+    let verdictApplied: Bool
+    let message: String?
+    let canRetryApproval: Bool
+    let requiresReconciliation: Bool
+
+    init(feedbackPublished: Bool, verdictApplied: Bool, message: String? = nil,
+         canRetryApproval: Bool = false, requiresReconciliation: Bool = false) {
+        self.feedbackPublished = feedbackPublished
+        self.verdictApplied = verdictApplied
+        self.message = message
+        self.canRetryApproval = canRetryApproval
+        self.requiresReconciliation = requiresReconciliation
+    }
+}
+
+protocol HostedReviewClient: Sendable {
+    func identity() async throws -> HostedIdentity
+    func openRequests(in project: HostedProject) async throws -> [HostedRequest]
+    func snapshot(in project: HostedProject, number: Int) async throws -> HostedReviewSnapshot
+    func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft]
+    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
+                   replacing original: HostedDraft?) async throws -> HostedDraft
+    func deleteDraft(in project: HostedProject, number: Int, draft: HostedDraft) async throws
+    func submit(in project: HostedProject, number: Int, revision: HostedRevision, drafts: [HostedDraft],
+                summary: String, verdict: HostedVerdict) async throws -> HostedSubmission
+}
+
+extension HostedReviewClient {
+    func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] { [] }
+
+    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
+                   replacing original: HostedDraft?) async throws -> HostedDraft {
+        throw HostedReviewError.unsupported
+    }
+
+    func deleteDraft(in project: HostedProject, number: Int, draft: HostedDraft) async throws {
+        throw HostedReviewError.unsupported
+    }
+}

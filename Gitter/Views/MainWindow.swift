@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The browser: the refs in the sidebar, and beside them the commits and the detail, split under
 /// one toolbar strip — with the banners and a loading indicator on top, and whatever sheet the
-/// store has asked for. The conflict resolver and working copy review each replace the browser
-/// under the same banners and sheets.
+/// store has asked for. The resolver, working copy review and hosted review can each replace the
+/// browser. Hosted review shows repository errors with a dismiss button and has its own review sheets.
 ///
 /// Two columns, not three (window polish Task 2): on macOS 26 and later each column of a
 /// `NavigationSplitView` gets its own part of the toolbar and its divider runs up through the
@@ -42,6 +42,8 @@ struct MainWindow: View {
                         ResolverFocusView(bannerHeight: bannerHeight)
                     } else if store.workingCopyReview != nil {
                         WorkingCopyReviewView(bannerHeight: bannerHeight)
+                    } else if let session = store.hostedReview {
+                        HostedReviewView(session: session, bannerHeight: bannerHeight)
                     } else {
                         browser
                     }
@@ -55,10 +57,12 @@ struct MainWindow: View {
                     BranchSheetHost(sheet: sheet)
                 }
                 .focusedSceneValue(
-                    \.focusSidebarFilter, store.workingCopyReview == nil ? SidebarFilterFocus { filterFocused = true } : nil
+                    \.focusSidebarFilter, store.workingCopyReview == nil && store.hostedReview == nil
+                        ? SidebarFilterFocus { filterFocused = true } : nil
                 )
                 .focusedSceneValue(
-                    \.findCommits, store.workingCopyReview == nil ? FindCommitsFocus { findCommitsFocusRequest += 1 } : nil
+                    \.findCommits, store.workingCopyReview == nil && store.hostedReview == nil
+                        ? FindCommitsFocus { findCommitsFocusRequest += 1 } : nil
                 )
                 .environment(\.findCommitsFocusRequest, findCommitsFocusRequest)
             }
@@ -71,14 +75,14 @@ struct MainWindow: View {
                     ErrorBanner(message: error, actions: bannerActions) { store.dismissError() }
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                if let notice = store.notice {
+                if store.hostedReview == nil, let notice = store.notice {
                     NoticeBanner(notice: notice, perform: { store.perform($0) }) {
                         store.dismissNotice()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 // Under the transient one: it stays while other notices come and go.
-                if let sticky = store.stickyNotice {
+                if store.hostedReview == nil, let sticky = store.stickyNotice {
                     NoticeBanner(notice: sticky, perform: { store.perform($0) }) {
                         store.dismissStickyNotice()
                     }
@@ -155,6 +159,16 @@ struct MainWindow: View {
             // Trailing, apart from the branch items: these talk to the remotes, the
             // ones on the left only to this repository.
             ToolbarItem(placement: .primaryAction) {
+                Button {
+                    store.enterHostedReview(services: AppModel.hostedReviewServices)
+                } label: {
+                    Label(HostedReviewWording.title, systemImage: "bubble.left.and.text.bubble.right")
+                        .labelStyle(.titleAndIcon)
+                }
+                .help(HostedReviewWording.title)
+                .disabled(!store.canEnterHostedReview)
+            }
+            ToolbarItem(placement: .primaryAction) {
                 RemoteToolbarItem(action: .fetch)
             }
             ToolbarItem(placement: .primaryAction) {
@@ -173,6 +187,7 @@ struct MainWindow: View {
     /// Continue" beside a switch, merge or pull refused over local changes. "Ask Again" beside a
     /// cherry-pick, revert or rebase refused because HEAD or its plan changed meanwhile.
     private var bannerActions: [BannerAction] {
+        guard store.hostedReview == nil else { return [] }
         if store.offeredStashAndContinue != nil {
             return [
                 BannerAction(
@@ -214,14 +229,22 @@ struct MainWindow: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 16) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 48))
                 .foregroundStyle(.secondary)
-            Text("Open a repository to get started")
-                .font(.title3)
-            Button("Open Repository…") { RepositoryOpener.run(front: store) }
-                .keyboardShortcut("o")
+                .accessibilityHidden(true)
+            Text(HostedConnectionSetupWording.welcomeTitle)
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 10) {
+                Button(HostedConnectionSetupWording.openRepository) { RepositoryOpener.run(front: store) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut("o")
+                SettingsLink { Text(HostedConnectionSetupWording.openConnections) }
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

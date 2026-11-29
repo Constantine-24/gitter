@@ -8,6 +8,7 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   commits load as you scroll
 - View diffs of a commit, or of the working copy, with wrapping long lines, and in syntax colours
   for 18 languages (see "Syntax colours" below)
+- Browse and review GitHub pull requests and GitLab merge requests from the repository window
 - Copy a hunk, a file diff, or all changed files, then preview and apply a Git patch from the clipboard
 - Stage and unstage whole files, individual hunks, or a hand-picked set of lines
 - Commit, amend the last commit, or commit every tracked change in one step
@@ -160,6 +161,68 @@ both staged and unstaged edits, both appear in labeled sections in the same pane
 Review Changes is read-only. Choose **Done** to return to Working Copy and
 continue staging or editing your commit draft. For changes already committed
 on a branch, use **Compare Branches…**.
+
+### Review a pull or merge request
+
+1. Open **Review Connections** from the welcome window or **Gitter → Settings**.
+   Choose **Add Connection…**, then choose a provider.
+   - **GitHub.** On GitHub.com, create a fine-grained personal access token. Give it access to
+     the target repository and set its **Pull requests** repository permission to **Read and write**.
+   - **GitLab.** On GitLab.com or your self-managed instance, create a personal access token with
+     the `api` scope. Use the account that can review the project. In Gitter, enter the site's
+     HTTPS address, including any path prefix, such as `https://gitlab.example.com/gitlab`.
+   Paste the token and choose **Connect**. Gitter verifies the account before saving the token in
+   macOS Keychain. Use **Remove Connection** to remove that token from Gitter. Once an account
+   is connected, Review Connections offers **Open Repository…** when no repository is open.
+   If another repository is already open, choose **File → New Window** and use **Open Repository…**
+   in the welcome window.
+2. Open the local repository and choose **Repository → Hosted Review** or the toolbar button.
+   Choose a project matched from its remotes and the account you want to use in the left sidebar.
+   Select a request from **Open Requests**, or choose **Open Link…**, paste a link for the selected
+   project and choose **Open**. For a request from a fork, select the target project. **Done** returns
+   to the local selection and its commit draft.
+3. Expand folders in **Changed Files** and select a file to read its provider diff. Use a line's
+   comment button to write and save a draft. The bubble count in **Changed Files** shows how many
+   discussions and drafts are on a file's current diff. Click a line's bubble to read its threads
+   and replies or manage its saved drafts. **Request Discussions** includes earlier review summaries.
+   Expand **Outside Current Diff** to see older inline feedback and feedback whose location Gitter
+   cannot display in the current patch.
+   Use **Open in Browser** in the request header when a diff is missing or you need the provider's full review controls.
+4. Add a summary if needed, choose a verdict and select **Review and Post…**. GitHub requires
+   a summary for **Comment** and **Request changes**. The confirmation
+   shows the account, request, revision, verdict, summary and saved drafts. GitHub keeps Gitter's
+   unsent drafts on this Mac. GitLab saves drafts on the server. When you post feedback, GitLab
+   publishes every draft pending for your account on the merge request when it processes the review,
+   including drafts added after Gitter's final check. An approval by itself sends only the verdict.
+   Use **Open in Browser** to manage drafts that Gitter cannot preview and publish.
+
+In an inline draft or the **Review Summary**, use **Rich Text** to see formatting as you edit.
+The controls are **Inline Code**, **Code Block**, **Bold** and **Italic**. Use **Format** (the Aa icon) for
+headings, bulleted and numbered lists, block quotes, and HTTP or HTTPS links. Start a prose line
+with one to six hashes followed by a space to make a heading, for example `## Notes`.
+A code block can include an optional language for highlighting on the provider. Choose
+**Markdown** to edit the source.
+Drafts with syntax Gitter cannot edit in Rich Text open in Markdown with their source intact.
+Saved drafts, discussions and the confirmation display supported formatting and show selectable
+Markdown when Gitter cannot render the source.
+
+Use **Refresh Hosted Review** to check for a new revision. A saved inline draft whose line is no
+longer available appears under **Outside Current Diff**. When offered, choose **Move to Current Diff…**,
+click the new line's comment button and save the draft again. Use **Open in Browser** for drafts
+that require GitLab's review controls. Available verdicts depend on the request, account and
+provider. On older GitLab instances, you can publish
+supported saved drafts with the **Review Summary** empty. Use **Open in Browser** to add a review
+summary or request changes when GitLab does not offer those actions in Gitter.
+
+GitLab can treat a line starting with a slash command as a Quick Action on the merge request.
+Gitter blocks drafts and summaries with lines that look like Quick Actions, even inside a fenced
+code block. Copy the text you want to keep and use **Open in Browser** to finish in GitLab.
+
+If GitLab reports that feedback posted and approval still needs attention, use **Retry Approval…**
+when Gitter offers it. It asks for approval again on the reviewed revision. Otherwise, use **Open
+in Browser** to finish the approval. If a write's outcome is uncertain, refresh and check the drafts
+and discussions, then use **Open in Browser** to confirm what landed. Choose **I Checked the
+Outcome** before deciding whether to post again.
 
 ### Copy and paste diffs
 
@@ -351,7 +414,7 @@ refusal also compares every ref of the bare "server" repository.
 
 ### What Gitter sends
 
-Gitter's only connection of its own is the daily update check. It is an HTTPS GET to
+The daily update check is an HTTPS GET to
 `api.github.com`, once a day, that asks for the latest release of Gitter. Gitter itself sets exactly
 four headers on it:
 
@@ -363,12 +426,17 @@ four headers on it:
 macOS adds its standard connection headers (`Host`, `Accept-Encoding`, `Connection`). No cookies,
 credentials, cache or keychain are used. GitHub sees your IP address, as any server does, and the version you
 run in the `User-Agent`; your repositories, paths and settings are not sent. Untick **Gitter ›
-Check for Updates Automatically** to stop it. Every other network call is your own `git`, below.
+Check for Updates Automatically** to stop it.
 
-### Credentials: whatever git already has
+Hosted Review authenticates every HTTPS request to the selected provider with the token for that
+account. Browsing sends the project and request identifiers to retrieve files and
+discussions. Saving GitLab drafts and posting reviews send the comment text, revision and line
+positions needed for the selected action. Git network commands use your own `git` and its credentials.
 
-Gitter never sees, asks for or stores a secret. Every fetch, pull and push is your own
-`git`, so your credential helper (the macOS Keychain helper included), your ssh-agent, your
+### Credentials for Git commands
+
+Every fetch, pull and push is your own `git`, so your credential helper (the macOS Keychain
+helper included), your ssh-agent, your
 `~/.ssh/config` and macOS ssh's Keychain passphrases (`UseKeychain`) all apply as they do in
 a terminal. git is run with `GIT_TERMINAL_PROMPT=0`, so when it would have had to ask for
 something it fails at once, and Gitter says what to do **once, in a terminal**:
@@ -1062,6 +1130,12 @@ Gitter then asks the Dock for your attention, and Show becomes the default (Retu
 in front — while it is in the background AppKit gives the alert no default button. A Dock reopen
 with only hidden windows opens one empty window, since to you the hidden one is closed.
 
+**Closing during Hosted Review.** Finish the hosted review write, or save or cancel the open
+hosted draft editor, before closing the window. A pending **Review Summary** edit also keeps
+the window open. Finish the edit or choose **Retry Saving Summary** when it appears. You can
+copy the text you want to keep and choose **Discard Unsaved Edit…**. Close the **Open Request
+Link** sheet before closing its window.
+
 **Changes not yet resolved.** Closing a window whose Resolve Conflicts holds changes you have not
 resolved asks first: "You have changes in 2 conflicted files that aren't saved. Close anyway?",
 with Cancel and **Discard and Close**. So does the Close in the alert about a hidden window whose
@@ -1069,10 +1143,12 @@ work has ended. Quitting asks once, counting every window's changes, with Cancel
 Quit**, before the question about a running push; Cancel calls the quit off as Don't Quit does,
 and every window stays with its changes (see "Conflicts" above).
 
-**Quit with a sheet up.** ⌘Q, the Dock's Quit and a logout's quit all go through one path: every
-window's sheet is closed (what was typed in it is lost), Gitter waits until AppKit shows none —
-AppKit refuses to quit while a sheet is attached — and then quits through the same question as
-before. If a push or another write (publish, force push, a tag pushed, a delete on a remote) is
+**Quit with a sheet up.** ⌘Q, the Dock's Quit and a logout's quit all go through one path. A hosted
+review write, an open hosted draft editor or a pending **Review Summary** edit stops Quit. Use the
+steps above to finish the write, save or cancel the draft, or recover the summary. For other sheets,
+Gitter closes the sheet in each window (what was typed in it is lost) and waits until AppKit shows
+none before continuing.
+If a push or another write (publish, force push, a tag pushed, a delete on a remote) is
 running in **any** window, the alert asks whether to Wait, Stop and Quit or not quit — on that
 window, brought back to the front first if it was hidden (on its own, app-modal, if the window is
 minimized); a fetch or pull is stopped and waited for without asking. Under Wait, a write that

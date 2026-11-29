@@ -19,7 +19,18 @@ struct WorkingCopyReviewView: View {
                     List(selection: Binding(get: { review.selectedID }, set: { id in
                         if let id { store.selectWorkingCopyReviewFile(id) }
                     })) {
-                        WorkingCopyReviewRows(nodes: review.tree.roots, tree: review.tree, disclosure: $disclosure)
+                        ReviewTreeRows(nodes: review.tree.roots, disclosure: $disclosure) { node, id in
+                            if let file = review.tree.file(id: id) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: WorktreeWording.displayPath(node.name))
+                                    let layers = [file.staged.map { WorkingCopyReviewWording.summary($0, staged: true) },
+                                                  file.unstaged.map { WorkingCopyReviewWording.summary($0, staged: false) }]
+                                    Text(verbatim: layers.compactMap { $0 }.joined(separator: "  /  "))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                     }
                     .listStyle(.inset)
                     .focused($treeFocused)
@@ -140,10 +151,10 @@ struct WorkingCopyReviewView: View {
     }
 }
 
-private struct WorkingCopyReviewRows: View {
+struct ReviewTreeRows<FileRow: View>: View {
     let nodes: [WorkingCopyReviewNode]
-    let tree: WorkingCopyReviewTree
     @Binding var disclosure: WorkingCopyReviewDisclosure
+    @ViewBuilder let fileRow: (WorkingCopyReviewNode, Data) -> FileRow
 
     var body: some View {
         ForEach(nodes) { node in
@@ -152,23 +163,16 @@ private struct WorkingCopyReviewRows: View {
                 DisclosureGroup(isExpanded: Binding(get: { disclosure.expanded.contains(id) }, set: { expanded in
                     if expanded { disclosure.expanded.insert(id) } else { disclosure.expanded.remove(id) }
                 })) {
-                    WorkingCopyReviewRows(nodes: node.children ?? [], tree: tree, disclosure: $disclosure)
+                    ReviewTreeRows(nodes: node.children ?? [], disclosure: $disclosure, fileRow: fileRow)
                 } label: {
                     Label(WorktreeWording.displayPath(node.name), systemImage: "folder")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(WorktreeWording.displayPath(String(decoding: id, as: UTF8.self)))
                         .selectionDisabled()
                 }
             case let .file(id):
-                if let file = tree.file(id: id) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: WorktreeWording.displayPath(node.name))
-                        let layers = [file.staged.map { WorkingCopyReviewWording.summary($0, staged: true) },
-                                      file.unstaged.map { WorkingCopyReviewWording.summary($0, staged: false) }]
-                        Text(verbatim: layers.compactMap { $0 }.joined(separator: "  /  "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .tag(id)
-                }
+                fileRow(node, id).tag(id)
             }
         }
     }

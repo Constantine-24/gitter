@@ -119,6 +119,10 @@ struct GitterApp: App {
                 Button("Show Logs") { AppLog.showLogs() }
             }
         }
+        Settings {
+            HostedReviewConnectionsView(connections: AppModel.hostedConnections)
+        }
+        .restorationBehavior(.disabled)
     }
 }
 
@@ -138,9 +142,16 @@ struct RepositoryCommands: Commands {
         CommandGroup(after: .newItem) {
             Button("Open Repository…") { RepositoryOpener.run(front: store) }
                 .keyboardShortcut("o")
+                .disabled(store?.hostedReview?.requestLink != nil)
         }
         CommandGroup(after: .toolbar) {
-            Button("Refresh") { Task { await store?.refresh() } }
+            Button("Refresh") {
+                if store?.hostedReview != nil {
+                    store?.refreshHostedReview()
+                } else {
+                    Task { await store?.refresh() }
+                }
+            }
                 .keyboardShortcut("r")
                 .disabled(Self.refreshIsOff(store))
         }
@@ -156,7 +167,11 @@ struct RepositoryCommands: Commands {
         // attention acts on the network lane behind it.
         CommandMenu("Repository") {
             Button(WorkingCopyReviewWording.reviewChanges) { store?.beginWorkingCopyReview() }
-                .disabled(store?.canBeginWorkingCopyReview != true)
+                .disabled(store?.hostedReview != nil || store?.canBeginWorkingCopyReview != true)
+            Button(HostedReviewWording.title) {
+                store?.enterHostedReview(services: AppModel.hostedReviewServices)
+            }
+            .disabled(store?.canEnterHostedReview != true)
             Divider()
             Button("Fetch") { store?.fetch() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
@@ -169,7 +184,9 @@ struct RepositoryCommands: Commands {
                 .disabled(isOff(\.pushBlockedReason))
             Button("Stop") { store?.cancelRemoteActivity() }
                 .keyboardShortcut(".", modifiers: .command)
-                .disabled(store?.activeSheet != nil || store?.remoteActivity == nil)
+                .disabled(store?.activeSheet != nil || store?.remoteActivity == nil
+                    || store?.hostedReview?.confirmation != nil || store?.hostedReview?.isDraftEditorOpen == true
+                    || store?.hostedReview?.requestLink != nil)
             Divider()
             // Off while a sheet is up for the same reason as the four above;
             // `stashBlockedReason` says so itself, and why otherwise.
@@ -177,7 +194,7 @@ struct RepositoryCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .option])
                 .disabled(isOff(\.stashBlockedReason))
             Button(ClipboardPatchWording.copyAllChanges) { store?.requestCopyAllChanges() }
-                .disabled(store?.canCopyAllChanges != true)
+                .disabled(store?.hostedReview != nil || store?.canCopyAllChanges != true)
             Button(ClipboardPatchWording.pasteDiff) { store?.requestPasteDiff() }
                 .keyboardShortcut("v", modifiers: [.command, .option])
                 .disabled(isOff(\.pasteDiffBlockedReason))
@@ -231,7 +248,7 @@ struct RepositoryCommands: Commands {
         }
         // B2: housekeeping of the remotes. Each item says why it is off (`MenuReasons`).
         CommandMenu("Remotes") {
-            RemotesMenuContent(store: store?.workingCopyReview == nil ? store : nil)
+            RemotesMenuContent(store: store?.workingCopyReview == nil && store?.hostedReview == nil ? store : nil)
         }
     }
 
@@ -241,20 +258,21 @@ struct RepositoryCommands: Commands {
     /// action's own reason in the front window.
     static func isOff(_ store: RepositoryStore?, _ reason: (RepositoryStore) -> String?) -> Bool {
         guard let store else { return true }
-        return store.workingCopyReview != nil || store.activeSheet != nil || reason(store) != nil
+        return store.workingCopyReview != nil || store.hostedReview != nil || store.activeSheet != nil || reason(store) != nil
     }
 
     /// Whether focus mode's Next and Previous Conflict are off: outside focus mode, or while the
     /// front window's sheet is up.
     static func resolverIsOff(_ store: RepositoryStore?) -> Bool {
-        store?.resolverFocus == nil || store?.activeSheet != nil
+        store?.resolverFocus == nil || store?.hostedReview != nil || store?.activeSheet != nil
     }
 
     /// Whether Resolve Conflicts… is off: with no repository, under a sheet, while it is open, or
     /// with nothing conflicted and no changes kept.
     static func resolveConflictsIsOff(_ store: RepositoryStore?) -> Bool {
         guard let store else { return true }
-        return store.root == nil || store.workingCopyReview != nil || store.activeSheet != nil || store.resolverFocus != nil
+        return store.root == nil || store.workingCopyReview != nil || store.hostedReview != nil
+            || store.activeSheet != nil || store.resolverFocus != nil
             || !store.resolveConflictsAvailable
     }
 
@@ -267,7 +285,7 @@ struct RepositoryCommands: Commands {
     /// Whether Refresh is off: with no window open, no repository in the front window, or while
     /// that window's sheet is up — like the Repository items (Ruling 17).
     static func refreshIsOff(_ store: RepositoryStore?) -> Bool {
-        store?.root == nil || store?.activeSheet != nil
+        store?.root == nil || store?.activeSheet != nil || store?.hostedReview?.canChangeTarget == false
     }
 }
 
@@ -460,19 +478,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// The "Open Repository…" panel, shared by the menu command and the empty state.
+/// The "Open Repository…" panel, shared by the menu command, Welcome and Review Connections.
 @MainActor
 enum RepositoryOpener {
     /// Opens the chosen repository where routing says (`.openPanel`): the window already showing
     /// it, `front` when it shows nothing, or a new window.
-    static func run(front: RepositoryStore?) {
+    @discardableResult
+    static func run(front: RepositoryStore?) -> OpenRoute? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Open"
         panel.message = "Choose a Git repository"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        AppModel.windows.open(url, kind: .openPanel, front: front)
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return AppModel.windows.open(url, kind: .openPanel, front: front)
     }
 }

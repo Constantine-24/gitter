@@ -366,13 +366,19 @@ import Testing
         let backend = TestBackend()
         let (store, cleanup) = await openedTestStore(fixture.repo, backend: backend)
         defer { cleanup() }
-        defer { backend.releaseAll() }
+        defer {
+            backend.releaseAll()
+            let detail = store.detailTask
+            await store.revealTask?.value
+            await detail?.value
+            await store.detailTask?.value
+        }
         #expect(store.commitForDetail(fixture.oldTip) == nil)
 
         let gate = backend.hold(.snapshot)
         store.reveal(fixture.oldTip)
-        #expect(await waitUntil("the header's commit read") { store.commitForDetail(fixture.oldTip) != nil })
-        #expect(gate.waiting)
+        try #require(await waitUntil("the deep history snapshot is parked") { gate.waiting })
+        try #require(await waitUntil("the header's commit read") { store.commitForDetail(fixture.oldTip) != nil })
         #expect(store.snapshot?.commits.contains { $0.sha == fixture.oldTip } == false)
         #expect(store.commitForDetail(fixture.oldTip)?.summary == "o1")
         #expect(backend.calls.contains(.commitByID))
@@ -415,13 +421,19 @@ import Testing
         let backend = TestBackend()
         let (store, cleanup) = await openedTestStore(fixture.repo, backend: backend)
         defer { cleanup() }
-        defer { backend.releaseAll() }
+        defer {
+            backend.releaseAll()
+            let detail = store.detailTask
+            await store.revealTask?.value
+            await detail?.value
+            await store.detailTask?.value
+        }
         #expect(store.snapshot?.commits.contains { $0.sha == fixture.deepMerge } == false)
 
         let gate = backend.hold(.snapshot)
         store.reveal(fixture.deepMerge)
-        #expect(await waitUntil("the header's commit read") { store.commitForDetail(fixture.deepMerge) != nil })
-        #expect(gate.waiting)
+        try #require(await waitUntil("the deep history snapshot is parked") { gate.waiting })
+        try #require(await waitUntil("the header's commit read") { store.commitForDetail(fixture.deepMerge) != nil })
         #expect(store.historyBlockedReason(for: [fixture.deepMerge]) == HistoryWording.mergesInSelection)
 
         gate.release()
