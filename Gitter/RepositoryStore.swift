@@ -1119,7 +1119,10 @@ final class RepositoryStore {
 
     func setLocalQuitPending(_ pending: Bool) {
         isLocalQuitPending = pending
-        if !pending { lastLocalMutationOutcome = nil }
+        if !pending {
+            lastLocalMutationOutcome = nil
+            resumeQuitFollowUpIfAllowed()
+        }
     }
 
     func localMutationOutcome(for id: LocalMutationID) -> LocalMutationOutcome? {
@@ -1314,14 +1317,17 @@ final class RepositoryStore {
     func endTerminating() {
         guard isTerminating else { return }
         isTerminating = false
-        let held = followUpHeldForQuit
-        followUpHeldForQuit = nil
-        // First, so the schedule's immediate tick finds the lane busy with it and skips.
-        if let held, held.generation == generation { held.run() }
+        resumeQuitFollowUpIfAllowed()
         if root != nil, !isClosed { autoFetchScheduler.start(for: self) }
     }
 
-    /// Keeps a lane ending's follow-up for `endTerminating` instead of starting it while quitting.
+    private func resumeQuitFollowUpIfAllowed() {
+        guard !isTerminating, !isLocalQuitPending, let held = followUpHeldForQuit else { return }
+        followUpHeldForQuit = nil
+        if !isClosed, held.generation == generation { held.run() }
+    }
+
+    /// A parked continuation belongs to the generation that authorized it.
     // internal (not private(set) write): used by +Remotes.swift's `runOnLane`
     func holdFollowUpForQuit(_ followUp: @escaping @MainActor () -> Void) {
         followUpHeldForQuit = (generation, followUp)

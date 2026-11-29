@@ -34,6 +34,7 @@ struct LocalQuitPresentation: Equatable {
         var integration: LocalMutationID?
     }
 
+    let waitsForLocalWork: Bool
     private(set) var stores: [RepositoryStore] = []
     private var operations: [Operation] = []
     private var lanes: [Lane] = []
@@ -46,8 +47,11 @@ struct LocalQuitPresentation: Equatable {
     init(_ stores: [RepositoryStore], environment: QuitFlow.Environment) {
         self.environment = environment
         started = environment.now()
+        waitsForLocalWork = stores.contains { $0.activeLocalMutationID != nil }
+        environment.registry?.localQuitRequest = self
         for store in stores {
             enroll(store)
+            guard waitsForLocalWork else { continue }
             let followsLane = store.remoteActivity.map { $0.isWrite || $0.kind == .pull } ?? false
             if followsLane, let activity = store.remoteActivity {
                 lanes.append(Lane(store: store, activity: activity, messages: store.laneMessagesToRead))
@@ -141,6 +145,7 @@ struct LocalQuitPresentation: Equatable {
     }
 
     func releaseAdmission() {
+        if environment.registry?.localQuitRequest === self { environment.registry?.localQuitRequest = nil }
         for store in stores {
             if store.registry?.localQuitRequest === self { store.registry?.localQuitRequest = nil }
             if store.localQuitRequest === self {
@@ -152,7 +157,7 @@ struct LocalQuitPresentation: Equatable {
 
     func dismiss(revealing owner: ObjectIdentifier? = nil) {
         monitor?.cancel()
-        environment.dismissLocal()
+        if presentation != nil { environment.dismissLocal() }
         let affected = Set(presentation?.rows.filter { $0.status == .attention }.map(\.store) ?? [])
         for store in stores {
             let id = ObjectIdentifier(store)

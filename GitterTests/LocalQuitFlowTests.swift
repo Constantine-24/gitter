@@ -362,3 +362,172 @@ extension QuitFlowTests.LocalQuitFlowTests {
         #expect(fixture.registry.registry.pendingOpen?.path == repo.url.path)
     }
 }
+
+extension QuitFlowTests.LocalQuitFlowTests {
+    @Test(.timeLimit(.minutes(10))) func ordinaryQuitFencesWritesFromSheetDrainThroughRemoteQuestion() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let repo = try ScratchRepo()
+        try repo.commit("a", "base\n", "base")
+        try repo.write("a", "edit\n")
+        let (idle, backend) = await fixture.attach(repo)
+        let remote = try ScratchRepo("pushing")
+        try HeldTransport.remoteOneCommitBehind(remote)
+        let (pushing, pushBackend) = await fixture.attach(remote)
+        let push = pushBackend.hold(.push)
+        pushing.push()
+        try #require(await waitUntil("push reached the backend") { push.waiting })
+
+        let prior = QuitGuard.environment
+        defer { QuitGuard.environment = prior }
+        var answer: ((NSApplication.ModalResponse) -> Void)?
+        var replies: [Bool] = []
+        QuitGuard.environment = .init(present: { _, _, reply in answer = reply }, reply: { replies.append($0) })
+        let attached = Recorded(true)
+        var polled = false
+        var environment = fixture.environment
+        environment.sheetsAttached = { polled = true; return attached.value }
+        fixture.answerAppKit = { [unowned fixture] in
+            #expect(QuitFlow.applicationShouldTerminate(environment: fixture.environment) == .terminateLater)
+        }
+        let quit = Task { await QuitFlow.run(.menu, environment: environment) }
+        try #require(await waitUntil("ordinary quit is draining its sheet") { polled })
+        idle.draft.subject = "Commit after cancellation"
+        idle.commit()
+        #expect(idle.activeLocalMutationID == nil)
+        attached.set(false)
+        #expect(await quit.value == .terminateCalled)
+        let cancel = try #require(answer)
+        let newStore = fixture.registry.registry.makeStore()
+        #expect(newStore.isLocalQuitPending && idle.isLocalQuitPending)
+        idle.commit()
+        #expect(idle.activeLocalMutationID == nil)
+        cancel(.alertThirdButtonReturn)
+        #expect(replies == [false] && !newStore.isLocalQuitPending && !idle.isLocalQuitPending)
+        await waitUntilIdle(idle)
+        #expect(!backend.calls.contains(.commit))
+        idle.commit()
+        await waitUntilIdle(idle)
+        #expect(backend.calls.filter { $0 == .commit }.count == 1)
+        #expect(try repo.git("log", "-1", "--format=%s").contains("Commit after cancellation"))
+    }
+
+    enum ParkedPullChange: CaseIterable { case unchanged, checkedOutBranch, headTip, configuredUpstream, upstreamTip }
+
+    @Test(.timeLimit(.minutes(10)), arguments: ParkedPullChange.allCases)
+    func directRemoteQuitParksPullIntegrationUntilCanceled(_ change: ParkedPullChange) async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let pushingRepo = try ScratchRepo("pushing")
+        try HeldTransport.remoteOneCommitBehind(pushingRepo)
+        let (pushing, pushBackend) = await fixture.attach(pushingRepo)
+        let push = pushBackend.hold(.push)
+        pushing.push()
+        try #require(await waitUntil("push is active") { push.waiting })
+        let repo = try ScratchRepo("pulling")
+        try HeldTransport.remoteOneCommitBehind(repo)
+        let ahead = try repo.git("rev-parse", "HEAD")
+        try repo.git("push", "origin", "main")
+        try repo.git("reset", "--hard", "HEAD~1")
+        let original = try repo.git("rev-parse", "HEAD")
+        try repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        let (pulling, backend) = await fixture.attach(repo)
+        let fetch = backend.hold(.fetch)
+        pulling.pull()
+        try #require(await waitUntil("pull is fetching") { fetch.waiting })
+
+        let prior = QuitGuard.environment
+        defer { QuitGuard.environment = prior }
+        var answer: ((NSApplication.ModalResponse) -> Void)?
+        QuitGuard.environment = .init(present: { _, _, reply in answer = reply }, reply: { _ in })
+        #expect(QuitFlow.applicationShouldTerminate(environment: fixture.environment) == .terminateLater)
+        let cancel = try #require(answer)
+        fetch.release()
+        await waitUntilSettled(pulling)
+        #expect(try repo.git("rev-parse", "HEAD") == original)
+        #expect(!backend.calls.contains(.merge))
+        #expect(fixture.state == nil)
+        let window = try #require(fixture.registry.registry.window(of: pulling))
+        #expect(window.delegate?.windowShouldClose?(window) == false && pulling.isHidden)
+        var expectedHead = original
+        switch change {
+        case .unchanged: expectedHead = ahead
+        case .headTip:
+            try repo.git("commit", "--allow-empty", "-m", "External commit")
+            expectedHead = try repo.git("rev-parse", "HEAD")
+        case .checkedOutBranch:
+            try repo.git("switch", "-c", "different-branch")
+            try repo.git("branch", "--set-upstream-to=origin/main")
+        case .configuredUpstream:
+            try repo.git("branch", "replacement", "origin/main")
+            try repo.git("branch", "--set-upstream-to=replacement")
+        case .upstreamTip:
+            try repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        }
+        let validation = backend.hold(.snapshot)
+        cancel(.alertThirdButtonReturn)
+        #expect(pulling.isMutating)
+        try #require(await waitUntil("replayed Pull is validating its target") { validation.waiting })
+        #expect(!backend.calls.contains(.merge))
+        validation.release()
+        await waitUntilSettled(pulling)
+        #expect(try repo.git("rev-parse", "HEAD") == expectedHead)
+        #expect(backend.calls.filter { $0 == .merge }.count == (change == .unchanged ? 1 : 0))
+        if change != .unchanged { #expect(pulling.lastError?.contains("Pull again") == true) }
+    }
+
+    @Test(.timeLimit(.minutes(10))) func lateScheduledTerminationPreservesTheAttentionResult() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        defer { AppModel.windows.endAppTermination() }
+        let local = try await fixture.heldCommit()
+        let repo = try ScratchRepo("refusing")
+        try HiddenWindowTests.refusingRemote(repo)
+        let (remote, backend) = await fixture.attach(repo)
+        let push = backend.hold(.push)
+        remote.push()
+        try #require(await waitUntil("push reached the backend") { push.waiting })
+        var queued: (() -> Void)?
+        var environment = fixture.environment
+        environment.scheduleTermination = { queued = $0 }
+        fixture.answerAppKit = { [unowned fixture] in
+            _ = QuitFlow.applicationShouldTerminate(environment: fixture.environment)
+        }
+        #expect(await QuitFlow.run(.menu, environment: environment) == .localWork)
+        local.hold.release()
+        try #require(await waitUntil("clean result") { fixture.state?.phase == .clean })
+        fixture.choose?(.quitGitter)
+        try #require(await waitUntil("termination queued for the regular run loop") { queued != nil })
+        push.release()
+        try #require(await waitUntil("unread rejection cancels the quit") { fixture.state?.phase == .attention })
+        let attention = fixture.state
+        queued?()
+        #expect(fixture.terminations == 0)
+        #expect(fixture.state == attention && !QuitFlow.isUnderWay)
+    }
+}
+
+extension QuitFlowTests.LocalQuitFlowTests {
+    @Test(.timeLimit(.minutes(10))) func delayedDeliveryCannotClaimTheNextQuitRequest() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        var queued: [() -> Void] = []
+        var timedOut = fixture.environment
+        timedOut.registry = fixture.registry.registry
+        timedOut.scheduleTermination = { queued.append($0) }
+        timedOut.bound = .zero
+        #expect(await QuitFlow.run(.menu, environment: timedOut) == .terminateCalled)
+        try #require(queued.count == 1 && !QuitFlow.isUnderWay)
+        var replacement = timedOut
+        replacement.bound = .seconds(60)
+        let second = Task { await QuitFlow.run(.menu, environment: replacement) }
+        try #require(await waitUntil("a new request queued its delivery") { queued.count == 2 })
+        let newStore = fixture.registry.registry.makeStore()
+        #expect(newStore.isLocalQuitPending, "first repository window opened during Quit")
+        queued[0]()
+        #expect(fixture.terminations == 0)
+        queued[1]()
+        #expect(await second.value == .terminateCalled)
+        #expect(fixture.terminations == 1)
+    }
+}

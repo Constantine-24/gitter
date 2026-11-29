@@ -4,7 +4,7 @@ import AppKit
 @MainActor
 enum QuitFlow {
     enum Reason: String, Sendable {
-        case menu, appleEvent, harness, launchRefusal
+        case menu, appleEvent, harness, launchRefusal, delegate
     }
 
     enum Outcome: Equatable, Sendable {
@@ -46,6 +46,8 @@ enum QuitFlow {
         /// may take to ask the delegate after the terminate before the flow gives up on it.
         var bound: Duration = .seconds(2)
 
+        var registry: WindowRegistry?
+        var scheduleTermination: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
         var now: @MainActor () -> ContinuousClock.Instant = { .now }
         var localWaitBound: Duration = QuitGuard.waitBound
         var presentLocal: @MainActor (LocalQuitPresentation, @escaping @MainActor (LocalQuitChoice) -> Void) -> Void = {
@@ -57,13 +59,14 @@ enum QuitFlow {
             Environment(
                 stores: { AppModel.quitStores() },
                 sheetsAttached: { NSApp.windows.contains { $0.isVisible && $0.attachedSheet != nil } },
-                // From the run loop, as a key event or the Dock's quit event arrives — not called
-                // in this job: `terminate` does not return while `QuitGuard` holds the quit, and
-                // the run loop it spins then cannot drain the main queue from *inside* a
-                // main-queue block (a MainActor job is one), so nothing on the main actor — the
-                // lane's own task included — would run again (measured in Task 11).
-                terminate: { NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0) },
-                beep: { NSSound.beep() })
+                terminate: { NSApp.terminate(nil) }, beep: { NSSound.beep() }, registry: AppModel.windows,
+                scheduleTermination: { deliver in
+                    // A nested AppKit termination loop can drain main-actor work only outside a main-queue job.
+                    let timer = Timer(timeInterval: 0, repeats: false) { _ in
+                        MainActor.assumeIsolated { deliver() }
+                    }
+                    RunLoop.main.add(timer, forMode: .default)
+                })
         }
     }
 
@@ -98,20 +101,16 @@ enum QuitFlow {
         if let refused = refusal(stores) { return refused }
         intent = UUID()
         isUnderWay = true
-        guard stores.contains(where: { $0.activeLocalMutationID != nil }) else { return nil }
-        startLocal(stores, environment: environment)
-        return .localWork
-    }
-
-    private static func startLocal(_ stores: [RepositoryStore], environment: Environment) {
         let request = LocalQuitRequest(stores, environment: environment)
         local = request
+        guard request.waitsForLocalWork else { return nil }
         request.monitor = Task {
             while local === request, !request.confirmed, !Task.isCancelled {
                 if !update(request) { break }
                 try? await Task.sleep(for: environment.poll)
             }
         }
+        return .localWork
     }
 
     @discardableResult
@@ -192,7 +191,10 @@ enum QuitFlow {
         if attentionSinceConfirmation() { return .localWork }
         awaitingDelegate = true
         let asksBefore = delegateAsks
-        environment.terminate()
+        environment.scheduleTermination {
+            guard intent == token, awaitingDelegate, !attentionSinceConfirmation() else { return }
+            environment.terminate()
+        }
         let terminated = clock.now
         while delegateAsks == asksBefore, intent == token {
             if attentionSinceConfirmation() { return .localWork }
@@ -214,22 +216,14 @@ enum QuitFlow {
     }
 
     static func applicationShouldTerminate(environment: Environment = .live) -> NSApplication.TerminateReply {
-        let stores = environment.stores()
-        if isUnderWay && !awaitingDelegate { return .terminateCancel }
-        awaitingDelegate = false
+        if isUnderWay {
+            guard awaitingDelegate else { return .terminateCancel }
+        } else if begin(.delegate, environment: environment) != nil {
+            return .terminateCancel
+        }
         delegateWasAsked()
         if attentionSinceConfirmation() { return .terminateCancel }
-        if stores.contains(where: { $0.activeLocalMutationID != nil }) {
-            if refusal(stores) != nil { return .terminateCancel }
-            local?.dismiss()
-            intent = UUID()
-            startLocal(stores, environment: environment)
-            return .terminateCancel
-        } else if local?.presentation?.phase == .attention {
-            local?.dismiss()
-            local = nil
-        }
-        return QuitGuard.shouldTerminate(stores)
+        return QuitGuard.shouldTerminate(environment.stores())
     }
 
     static func delegateWasAsked() {
