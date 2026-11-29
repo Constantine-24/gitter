@@ -1,34 +1,6 @@
 import AppKit
 
-/// The one way the app quits (E2 Task 2): Quit Gitter (⌘Q), a quit Apple Event (the Dock, a
-/// logout, a shutdown) and the harness's `quit` step all come here.
-///
-/// **Why it exists.** While any window has a sheet attached, AppKit refuses every quit before it
-/// asks the delegate (measured, M1.4): the private `-[NSApplication _shouldTerminate]` returns
-/// false without calling `applicationShouldTerminate`, for SwiftUI sheets and plain `beginSheet`
-/// sheets alike. ⌘Q, the menu item, `NSApp.terminate` (direct or from the run loop) and the quit
-/// Apple Event were all dropped, silently and for good — nothing queues the quit for later.
-///
-/// **What it does** (`run`): it closes every store's sheet (`activeSheet = nil`), waits until no
-/// visible window has an `attachedSheet` — AppKit takes 0.27–0.29 s to detach a dismissed sheet
-/// (M1.5), and every variant that terminated without waiting was a race — and then terminates
-/// from the run loop, where `QuitGuard` answers `applicationShouldTerminate` as before. An open
-/// hosted draft editor or unsaved hosted review summary calls off the quit, keeping its text.
-///
-/// **Under way.** From the request until `QuitGuard` ends the quit, a quit is under way, and a
-/// second request is ignored and logged: a second ⌘Q never stacks a second flow, and never closes
-/// `QuitGuard`'s own question. `applicationShouldTerminate` reached by any path (`delegateWasAsked`)
-/// counts as under way too. Two bounds make sure it never stays under way for good:
-/// - sheets still attached after `bound`: logged, a beep, the app keeps running;
-/// - AppKit dropping the terminate anyway, without asking the delegate within `bound` (a sheet
-///   that came back between the last look and the terminate; RF1): logged, and the flow ends.
-///
-/// **The quit event's reply** (E3, `QuitEventReplies.swift`): a quit Apple Event is held from its
-/// handler on (`holdCurrentQuitEvent`) and answered once, with the quit's outcome
-/// (`answerHeldQuitEvents`): −128 when either bound gives up or `QuitGuard` calls the quit off, 0
-/// when it goes ahead. A request ignored as under way leaves its event held for that outcome.
-///
-/// The stores come from `AppModel.quitStores()`, the one provider `QuitGuard` uses too.
+/// Local writes settle on the regular event loop, before AppKit enters its termination run loop.
 @MainActor
 enum QuitFlow {
     enum Reason: String, Sendable {
@@ -38,6 +10,7 @@ enum QuitFlow {
     enum Outcome: Equatable, Sendable {
         /// `terminate()` was called; whatever AppKit and `QuitGuard` made of it is theirs.
         case terminateCalled
+        case localWork
         /// A quit was already under way; nothing was done.
         case ignoredAlreadyUnderWay
         /// A sheet was still attached at the bound; the app keeps running.
@@ -53,12 +26,16 @@ enum QuitFlow {
     /// `QuitGuard` calls it off (`quitEnded`), or one of the flow's bounds passes.
     private(set) static var isUnderWay = false
 
+    private static var local: LocalQuitRequest?
+    private static var intent: UUID?
+    private static var awaitingDelegate = false
+
     /// How many times `applicationShouldTerminate` has been reached: the flow compares it across
     /// its terminate to tell whether AppKit asked.
     private static var delegateAsks = 0
 
     /// What the flow touches outside itself: the seams its tests inject.
-    struct Environment {
+    @MainActor struct Environment {
         var stores: @MainActor () -> [RepositoryStore]
         /// Whether any visible window still has a sheet attached — what AppKit refuses a quit over.
         var sheetsAttached: @MainActor () -> Bool
@@ -68,6 +45,13 @@ enum QuitFlow {
         /// How long the sheets may take to go (M1.5 measured 0.27–0.29 s); and how long AppKit
         /// may take to ask the delegate after the terminate before the flow gives up on it.
         var bound: Duration = .seconds(2)
+
+        var now: @MainActor () -> ContinuousClock.Instant = { .now }
+        var localWaitBound: Duration = QuitGuard.waitBound
+        var presentLocal: @MainActor (LocalQuitPresentation, @escaping @MainActor (LocalQuitChoice) -> Void) -> Void = {
+            LocalQuitPanel.shared.present($0, choose: $1)
+        }
+        var dismissLocal: @MainActor () -> Void = { LocalQuitPanel.shared.dismiss() }
 
         static var live: Environment {
             Environment(
@@ -85,23 +69,101 @@ enum QuitFlow {
 
     /// Quits, as `reason` asks: the entry points call this.
     static func request(_ reason: Reason) {
-        Task { await run(reason, environment: .live) }
+        let environment = Environment.live
+        guard begin(reason, environment: environment) == nil, let intent else { return }
+        Task { await terminate(reason, intent: intent, environment: environment) }
     }
 
-    /// Closes the sheets, waits until none is attached, terminates, and then waits — at most
-    /// `bound` — for AppKit to ask the delegate, ending the quit if it does not. Returns once all
-    /// of that is over (or at once, if a quit was already under way).
     static func run(_ reason: Reason, environment: Environment) async -> Outcome {
-        guard !isUnderWay else {
-            QuitGuard.log("quit: asked (\(reason.rawValue)) while a quit is under way; ignored")
-            return .ignoredAlreadyUnderWay
-        }
-        let stores = environment.stores()
+        if let outcome = begin(reason, environment: environment) { return outcome }
+        guard let intent else { return .ignoredAlreadyUnderWay }
+        return await terminate(reason, intent: intent, environment: environment)
+    }
+
+    private static func refusal(_ stores: [RepositoryStore]) -> Outcome? {
         if QuitGuard.refuseWhileApplyingClipboardPatch(stores) { return .applyingClipboardPatch }
         if QuitGuard.refuseWhileWritingHostedReview(stores) { return .writingHostedReview }
         if QuitGuard.refuseWhileEditingHostedDraft(stores) { return .editingHostedDraft }
         if QuitGuard.refuseWhileEditingHostedSummary(stores) { return .editingHostedSummary }
+        return nil
+    }
+
+    private static func begin(_ reason: Reason, environment: Environment) -> Outcome? {
+        guard !isUnderWay else {
+            QuitGuard.log("quit: asked (\(reason.rawValue)) while a quit is under way; ignored")
+            return .ignoredAlreadyUnderWay
+        }
+        quitEnded()
+        let stores = environment.stores()
+        if let refused = refusal(stores) { return refused }
+        intent = UUID()
         isUnderWay = true
+        guard stores.contains(where: { $0.activeLocalMutationID != nil }) else { return nil }
+        startLocal(stores, environment: environment)
+        return .localWork
+    }
+
+    private static func startLocal(_ stores: [RepositoryStore], environment: Environment) {
+        let request = LocalQuitRequest(stores, environment: environment)
+        local = request
+        request.monitor = Task {
+            while local === request, !request.confirmed, !Task.isCancelled {
+                if !update(request) { break }
+                try? await Task.sleep(for: environment.poll)
+            }
+        }
+    }
+
+    @discardableResult
+    private static func update(_ request: LocalQuitRequest) -> Bool {
+        let state = request.current()
+        if state.phase == .attention {
+            request.confirmed = false
+            intent = nil
+            awaitingDelegate = false
+            isUnderWay = false
+            request.releaseAdmission()
+            answerHeldQuitEvents(quitting: false)
+        }
+        request.display(state)
+        return state.phase == .waiting || (state.phase == .clean && request.hasUnfinishedRemoteWrite)
+    }
+
+    static func choose(_ choice: LocalQuitChoice, for request: LocalQuitRequest) {
+        guard local === request, let shown = request.presentation, !request.confirmed else { return }
+        switch (choice, shown.phase) {
+        case (.cancelQuit, .waiting), (.keepOpen, .clean), (.keepOpen, .attention):
+            quitEnded()
+            answerHeldQuitEvents(quitting: false)
+        case (.showRepository(let owner), .attention):
+            let affected = shown.rows.filter { $0.status == .attention }
+            guard let row = affected.first(where: { $0.store == owner }),
+                  let store = request.stores.first(where: { ObjectIdentifier($0) == owner }),
+                  let registry = store.registry else { return }
+            if Set(affected.map(\.store)).count == 1 { quitEnded(revealing: owner) }
+            if let path = row.path, store.isClosed || store.root?.path != path || registry.window(of: store) == nil {
+                registry.open(URL(fileURLWithPath: path), kind: .recentOrFinder, front: nil)
+            } else {
+                registry.show(store)
+            }
+        case (.quitGitter, .clean):
+            guard request.current() == shown, let intent else {
+                update(request)
+                return
+            }
+            request.confirmed = true
+            request.monitor?.cancel()
+            request.environment.dismissLocal()
+            Task { await terminate(.menu, intent: intent, environment: request.environment) }
+        default: break
+        }
+    }
+
+    private static func terminate(_ reason: Reason, intent token: UUID, environment: Environment) async -> Outcome {
+        guard intent == token else { return .ignoredAlreadyUnderWay }
+        let stores = environment.stores()
+        if let refused = refusal(stores) { return refused }
+        if attentionSinceConfirmation() { return .localWork }
         let open = stores.count { $0.activeSheet != nil || $0.hostedReview?.hasOpenSheet == true }
         QuitGuard.log("quit: asked (\(reason.rawValue)); closing \(open) sheet(s)")
         for store in stores {
@@ -113,10 +175,12 @@ enum QuitFlow {
         let clock = ContinuousClock()
         let closing = clock.now
         while environment.sheetsAttached() {
+            guard intent == token else { return .ignoredAlreadyUnderWay }
+            if attentionSinceConfirmation() { return .localWork }
             guard clock.now - closing < environment.bound else {
                 QuitGuard.log("quit: a sheet did not close")
                 environment.beep()
-                isUnderWay = false
+                quitEnded()
                 answerHeldQuitEvents(quitting: false)
                 return .sheetsStillAttached
             }
@@ -124,13 +188,17 @@ enum QuitFlow {
         }
 
         QuitGuard.log("quit: no sheet attached after \(clock.now - closing); terminating")
+        guard intent == token else { return .ignoredAlreadyUnderWay }
+        if attentionSinceConfirmation() { return .localWork }
+        awaitingDelegate = true
         let asksBefore = delegateAsks
         environment.terminate()
         let terminated = clock.now
-        while delegateAsks == asksBefore {
+        while delegateAsks == asksBefore, intent == token {
+            if attentionSinceConfirmation() { return .localWork }
             guard clock.now - terminated < environment.bound else {
                 QuitGuard.log("quit: AppKit did not ask")
-                isUnderWay = false
+                quitEnded()
                 answerHeldQuitEvents(quitting: false)
                 return .terminateCalled
             }
@@ -139,17 +207,43 @@ enum QuitFlow {
         return .terminateCalled
     }
 
-    /// `applicationShouldTerminate` was reached: called first thing there, by whatever path the
-    /// quit came. From here the quit is `QuitGuard`'s, and under way until it ends.
+    private static func attentionSinceConfirmation() -> Bool {
+        guard let local, local.confirmed, local.current().phase == .attention else { return false }
+        update(local)
+        return true
+    }
+
+    static func applicationShouldTerminate(environment: Environment = .live) -> NSApplication.TerminateReply {
+        let stores = environment.stores()
+        if isUnderWay && !awaitingDelegate { return .terminateCancel }
+        awaitingDelegate = false
+        delegateWasAsked()
+        if attentionSinceConfirmation() { return .terminateCancel }
+        if stores.contains(where: { $0.activeLocalMutationID != nil }) {
+            if refusal(stores) != nil { return .terminateCancel }
+            local?.dismiss()
+            intent = UUID()
+            startLocal(stores, environment: environment)
+            return .terminateCancel
+        } else if local?.presentation?.phase == .attention {
+            local?.dismiss()
+            local = nil
+        }
+        return QuitGuard.shouldTerminate(stores)
+    }
+
     static func delegateWasAsked() {
         delegateAsks &+= 1
+        awaitingDelegate = false
         isUnderWay = true
     }
 
-    /// `QuitGuard` called the quit off (every `reply(false)` and `.terminateCancel` path): the next
-    /// request starts afresh.
-    static func quitEnded() {
+    static func quitEnded(revealing owner: ObjectIdentifier? = nil) {
+        let request = local
+        local = nil
+        request?.dismiss(revealing: owner)
+        intent = nil
+        awaitingDelegate = false
         isUnderWay = false
     }
 }
-

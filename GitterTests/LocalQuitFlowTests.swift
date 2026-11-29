@@ -1,0 +1,364 @@
+import AppKit
+import GitCore
+import GitCoreTestSupport
+import Testing
+
+@testable import Gitter
+
+extension QuitFlowTests {
+    @MainActor @Suite struct LocalQuitFlowTests {
+        @Test(.timeLimit(.minutes(10))) func quitWaitsBeforeCallingAppKit() async throws {
+            let repo = try ScratchRepo()
+            defer { repo.remove() }
+            try repo.commit("a", "base\n", "base")
+            try repo.write("a", "edited\n")
+            let backend = TestBackend()
+            let (store, cleanup) = await openedTestStore(repo, backend: backend)
+            defer { cleanup() }
+            defer { await releaseAndSettle([backend], [store]) }
+            defer { QuitFlow.quitEnded() }
+
+            store.draft.subject = "Held commit"
+            let commit = backend.hold(.commit)
+            store.commit()
+            try #require(await waitUntil("commit reached Git") { commit.waiting })
+            store.activeSheet = .rename("main")
+            let recorder = Recorder()
+            recorder.stores = [store]
+            var env = recorder.environment(poll: .milliseconds(5), bound: .zero)
+            var shown: LocalQuitPresentation?
+            var choose: ((LocalQuitChoice) -> Void)?
+            env.presentLocal = { shown = $0; choose = $1 }
+            env.dismissLocal = {}
+            let task = Task { await QuitFlow.run(.menu, environment: env) }
+            try #require(await waitUntil("quit started") { QuitFlow.isUnderWay || recorder.terminates > 0 })
+            #expect(recorder.terminates == 0)
+            #expect(store.activeSheet == .rename("main"))
+            #expect(store.isLocalQuitPending)
+            #expect(await task.value == .localWork)
+            try #require(await waitUntil("waiting surface") { shown?.phase == .waiting })
+            let refresh = backend.hold(.snapshot)
+            commit.release()
+            try #require(await waitUntil("post-write refresh") { refresh.waiting })
+            #expect(shown?.phase == .waiting)
+            #expect(recorder.terminates == 0)
+            refresh.release()
+            try #require(await waitUntil("clean result") { shown?.phase == .clean })
+            let sha = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .newlines)
+            #expect(shown?.rows.first?.detail.contains(sha.prefix(8)) == true)
+            #expect(recorder.terminates == 0)
+            choose?(.quitGitter)
+            try #require(await waitUntil("AppKit asked") { recorder.terminates == 1 })
+            #expect(store.activeSheet == nil)
+            #expect(store.isLocalQuitPending, "writes stay fenced through AppKit's decision")
+        }
+    }
+}
+
+extension QuitFlowTests.LocalQuitFlowTests {
+    @MainActor private final class WaitFixture {
+        let windows = HiddenWindowRecorder()
+        let registry: TestRegistry
+        var state: LocalQuitPresentation?
+        var choose: ((LocalQuitChoice) -> Void)?
+        var terminations = 0
+        var now = ContinuousClock.now
+        var answerAppKit: (() -> Void)?
+        var repos: [ScratchRepo] = []
+        var backends: [TestBackend] = []
+        var attached: [NSWindow] = []
+
+        init() { registry = TestRegistry(hiddenWindows: windows.environment) }
+
+        var environment: QuitFlow.Environment {
+            QuitFlow.Environment(stores: { self.registry.registry.stores }, sheetsAttached: { false },
+                terminate: {
+                    self.terminations += 1
+                    if let answer = self.answerAppKit { answer() } else { QuitFlow.delegateWasAsked() }
+                }, beep: {}, now: { self.now }, localWaitBound: .seconds(10),
+                presentLocal: { self.state = $0; self.choose = $1 }, dismissLocal: { self.state = nil })
+        }
+
+        func attach(_ repo: ScratchRepo) async -> (RepositoryStore, TestBackend) {
+            repos.append(repo)
+            let (store, backend, window) = await HiddenWindowTests.attachedStore(repo, in: registry)
+            backends.append(backend)
+            attached.append(window)
+            return (store, backend)
+        }
+
+        func heldCommit() async throws -> (store: RepositoryStore, hold: StuckCall) {
+            let repo = try ScratchRepo()
+            try repo.commit("a.txt", "base\n", "base")
+            try repo.write("a.txt", "edited\n")
+            let (store, backend) = await attach(repo)
+            let hold = backend.hold(.commit)
+            store.draft.subject = "Held commit"
+            store.commit()
+            try #require(await waitUntil("the real commit call") { hold.waiting })
+            return (store, hold)
+        }
+
+        func finish() async {
+            QuitFlow.quitEnded()
+            await releaseAndSettle(backends, registry.registry.stores)
+            registry.remove()
+            for repo in repos { repo.remove() }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(10))) func heldAppleEventsAreResolvedExactlyOnce() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let (store, hold) = try await fixture.heldCommit()
+        let replies = QuitFlowTests.RecordingReplies()
+        QuitFlow.replies = replies
+        defer {
+            QuitFlow.answerHeldQuitEvents(quitting: false)
+            QuitFlow.replies = AppleEventReplies()
+            AppModel.windows.endAppTermination()
+        }
+        QuitFlow.holdCurrentQuitEvent()
+        #expect(await QuitFlow.run(.appleEvent, environment: fixture.environment) == .localWork)
+        try #require(await waitUntil("the waiting choice") { fixture.state?.phase == .waiting })
+        let stale = try #require(fixture.choose)
+        QuitFlow.holdCurrentQuitEvent()
+        #expect(await QuitFlow.run(.appleEvent, environment: fixture.environment) == .ignoredAlreadyUnderWay)
+        #expect(QuitFlow.applicationShouldTerminate(environment: fixture.environment) == .terminateCancel)
+        #expect(replies.answers.isEmpty)
+        stale(.cancelQuit)
+        #expect(replies.answers == [.init(1, -128), .init(2, -128)])
+        #expect(store.isMutating && !store.isLocalQuitPending)
+
+        QuitFlow.holdCurrentQuitEvent()
+        #expect(await QuitFlow.run(.appleEvent, environment: fixture.environment) == .localWork)
+        stale(.cancelQuit)
+        #expect(store.isLocalQuitPending)
+        #expect(replies.answers.count == 2)
+        hold.release()
+        try #require(await waitUntil("clean retry") { fixture.state?.phase == .clean })
+        fixture.answerAppKit = { [unowned fixture] in
+            #expect(QuitFlow.applicationShouldTerminate(environment: fixture.environment) == .terminateNow)
+        }
+        fixture.choose?(.quitGitter)
+        try #require(await waitUntil("the accepted reply") { replies.answers.count == 3 })
+        #expect(replies.answers == [.init(1, -128), .init(2, -128), .init(3, 0)])
+        #expect(fixture.terminations == 1)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func directDelegateHandsOffToTheExistingWait() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let (store, hold) = try await fixture.heldCommit()
+        #expect(QuitFlow.applicationShouldTerminate(environment: fixture.environment) == .terminateCancel)
+        #expect(QuitFlow.applicationShouldTerminate(environment: fixture.environment) == .terminateCancel)
+        #expect(store.isLocalQuitPending)
+        hold.release()
+        try #require(await waitUntil("direct quit result") { fixture.state?.phase == .clean })
+        #expect(fixture.state?.rows.count == 1)
+        fixture.choose?(.keepOpen)
+        #expect(!store.isLocalQuitPending && !QuitFlow.isUnderWay)
+        #expect(fixture.terminations == 0)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func timeoutKeepsGitRunning() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let (store, hold) = try await fixture.heldCommit()
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        try #require(await waitUntil("the initial wait") { fixture.state?.phase == .waiting })
+        fixture.now += .seconds(11)
+        try #require(await waitUntil("timeout") { fixture.state?.phase == .attention })
+        #expect(fixture.state?.rows.first?.detail.contains("still running") == true)
+        #expect(!store.isLocalQuitPending && !QuitFlow.isUnderWay)
+        #expect(store.isMutating && hold.waiting)
+        #expect(fixture.terminations == 0)
+        hold.release()
+        await waitUntilIdle(store)
+        #expect(try fixture.repos[0].git("log", "-1", "--format=%s").contains("Held commit"))
+    }
+
+    @Test(.timeLimit(.minutes(10))) func hiddenStoreFinishingFirstRetainsItsResult() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let first = try await fixture.heldCommit()
+        let second = try await fixture.heldCommit()
+        let firstID = try #require(first.store.activeLocalMutationID)
+        fixture.registry.registry.hide(first.store)
+        let generation = first.store.generation
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        first.store.open(fixture.repos[1].url)
+        #expect(first.store.generation == generation)
+        first.hold.release()
+        try #require(await waitUntil("the hidden result alongside a busy second store") {
+            fixture.state?.rows.contains { $0.store == ObjectIdentifier(first.store) && $0.status == .completed } == true
+        })
+        #expect(fixture.state?.phase == .waiting)
+        #expect(!first.store.isClosed && first.store.isHidden)
+        #expect(fixture.windows.closed.isEmpty && fixture.windows.alerts.isEmpty)
+        second.hold.release()
+        try #require(await waitUntil("both results") { fixture.state?.phase == .clean })
+        #expect(fixture.state?.rows.count == 2)
+        #expect(fixture.state?.rows.first?.mutation == firstID)
+        let newStore = fixture.registry.registry.makeStore()
+        fixture.choose?(.quitGitter)
+        newStore.open(fixture.repos[0].url)
+        #expect(newStore.root == nil && newStore.isLocalQuitPending)
+        try #require(await waitUntil("the confirmed terminate") { fixture.terminations == 1 })
+        QuitGuard.calledOff(reply: { _ in })
+        #expect(!newStore.isLocalQuitPending)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func remoteFailureDuringLocalWaitKeepsAppOpen() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let local = try await fixture.heldCommit()
+        let repo = try ScratchRepo("remote")
+        try HiddenWindowTests.refusingRemote(repo)
+        let (remote, backend) = await fixture.attach(repo)
+        let push = backend.hold(.push)
+        remote.push()
+        try #require(await waitUntil("the push is held") { push.waiting })
+        fixture.registry.registry.hide(remote)
+        remote.activeSheet = .rename("main")
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        local.hold.release()
+        try #require(await waitUntil("clean local result while push is active") { fixture.state?.phase == .clean })
+        let stale = try #require(fixture.choose)
+        push.release()
+        try #require(await waitUntil("the rejected push") { fixture.state?.phase == .attention })
+        #expect(fixture.state?.rows.map(\.status) == [.completed, .attention])
+        #expect(fixture.state?.rows.last?.detail.contains("refused") == true)
+        stale(.quitGitter)
+        #expect(fixture.terminations == 0 && !QuitFlow.isUnderWay)
+        #expect(remote.isHidden && !remote.isClosed)
+        fixture.choose?(.showRepository(ObjectIdentifier(remote)))
+        #expect(!remote.isHidden && !remote.isClosed)
+        #expect(fixture.windows.alerts.isEmpty)
+        #expect(fixture.windows.fronted == [fixture.attached[1]])
+        #expect(remote.activeSheet == .rename("main"))
+        #expect(remote.lastError?.contains("refused") == true)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func pullAlreadyFetchingFinishesItsLocalIntegration() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let local = try await fixture.heldCommit()
+        let repo = try ScratchRepo("pull")
+        try HeldTransport.remoteOneCommitBehind(repo)
+        let sha = try repo.git("rev-parse", "HEAD")
+        try repo.git("push", "origin", "main")
+        try repo.git("reset", "--hard", "HEAD~1")
+        try repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        let (store, backend) = await fixture.attach(repo)
+        let fetch = backend.hold(.fetch)
+        store.pull()
+        try #require(await waitUntil("pull's fetch") { fetch.waiting })
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        local.hold.release()
+        fetch.release()
+        try #require(await waitUntil("both writes finished") { fixture.state?.phase == .clean })
+        #expect(try repo.git("rev-parse", "HEAD") == sha)
+        #expect(fixture.state?.rows.count == 2)
+        #expect(fixture.state?.rows.last?.mutation != nil)
+        #expect(fixture.terminations == 0)
+    }
+}
+
+extension QuitFlowTests.LocalQuitFlowTests {
+    @Test(.timeLimit(.minutes(10))) func confirmedLocalHousekeepingWaitsForItsReceipt() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let repo = try ScratchRepo()
+        try HeldTransport.remoteOneCommitBehind(repo)
+        let (store, backend) = await fixture.attach(repo)
+        store.requestRenameRemote("origin")
+        let rename = backend.hold(.renameRemote)
+        store.confirmRenameRemote("origin", to: "archive")
+        try #require(await waitUntil("the confirmed remote rename") { rename.waiting })
+        try #require(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        let id = try #require(store.activeLocalMutationID)
+        let refresh = backend.hold(.snapshot)
+        rename.release()
+        try #require(await waitUntil("rename post-write refresh") { refresh.waiting })
+        #expect(fixture.state?.phase == .waiting)
+        refresh.release()
+        try #require(await waitUntil("rename receipt") { fixture.state?.phase == .clean })
+        #expect(fixture.state?.rows.first?.mutation == id)
+        #expect(fixture.state?.rows.first?.detail.contains("archive") == true)
+        #expect(fixture.terminations == 0)
+        #expect(try repo.git("remote").trimmingCharacters(in: .newlines) == "archive")
+    }
+
+    @Test(.timeLimit(.minutes(10))) func confirmedQuitStillAsksAboutLiveDrafts() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let local = try await fixture.heldCommit()
+        let repo = try ResolverStoreTests.stoppedMerge()
+        let (store, _) = await fixture.attach(repo)
+        _ = try #require(await ResolverDraftGuardTests.changedDraft(store, "a.txt"))
+        let drafts = store.resolverDrafts
+        let previous = QuitGuard.environment
+        defer { QuitGuard.environment = previous }
+        var answer: ((NSApplication.ModalResponse) -> Void)?
+        var replies: [Bool] = []
+        QuitGuard.environment = .init(present: { _, _, callback in answer = callback }, reply: { replies.append($0) })
+        fixture.answerAppKit = { [unowned fixture] in
+            #expect(QuitFlow.applicationShouldTerminate(environment: fixture.environment) == .terminateLater)
+        }
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        local.hold.release()
+        try #require(await waitUntil("commit finished with drafts still open") { fixture.state?.phase == .clean })
+        fixture.choose?(.quitGitter)
+        try #require(await waitUntil("the draft question") { answer != nil })
+        answer?(.alertFirstButtonReturn)
+        #expect(replies == [false])
+        #expect(store.resolverDrafts == drafts)
+        #expect(!store.isLocalQuitPending && !QuitFlow.isUnderWay)
+    }
+}
+
+extension QuitFlowTests.LocalQuitFlowTests {
+    @Test(.timeLimit(.minutes(10))) func aFailedPushStillChecksTheRemoteWhileQuitWaits() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let local = try await fixture.heldCommit()
+        let repo = try ScratchRepo("verification")
+        try HeldTransport.remoteOneCommitBehind(repo)
+        let (remote, backend) = await fixture.attach(repo)
+        let push = backend.hold(.push)
+        let fetch = backend.hold(.fetch)
+        remote.push()
+        try #require(await waitUntil("the original push") { push.waiting })
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        remote.cancelRemoteActivity()
+        push.release()
+        try #require(await waitUntil("the canceled write started its verification fetch") { fetch.waiting })
+        #expect(remote.isLocalQuitPending && remote.remoteActivity?.kind == .fetch)
+        fetch.release()
+        local.hold.release()
+        try #require(await waitUntil("the unknown remote outcome") { fixture.state?.phase == .attention })
+        #expect(fixture.terminations == 0)
+    }
+}
+
+extension QuitFlowTests.LocalQuitFlowTests {
+    @Test(.timeLimit(.minutes(10))) func showRepositoryReopensAClosedRemoteOwner() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let local = try await fixture.heldCommit()
+        let repo = try ScratchRepo("already-closed")
+        try HiddenWindowTests.refusingRemote(repo)
+        let (remote, backend) = await fixture.attach(repo)
+        let push = backend.hold(.push)
+        remote.push()
+        try #require(await waitUntil("the closing store's push") { push.waiting })
+        fixture.registry.registry.windowClosed(remote)
+        #expect(await QuitFlow.run(.menu, environment: fixture.environment) == .localWork)
+        push.release()
+        local.hold.release()
+        try #require(await waitUntil("the closed store's error") { fixture.state?.phase == .attention })
+        fixture.choose?(.showRepository(ObjectIdentifier(remote)))
+        #expect(fixture.registry.registry.pendingOpen?.path == repo.url.path)
+    }
+}

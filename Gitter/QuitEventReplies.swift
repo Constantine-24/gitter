@@ -54,9 +54,7 @@ extension QuitFlow {
     /// true — and empties the list. Idempotent on an empty list (⌘Q, the menu and the harness
     /// `quit` carry no event, A4).
     ///
-    /// Called at every ending: `QuitGuard.wentAhead` (`.terminateNow`, every `reply(true)`) and
-    /// `QuitGuard.calledOff` (every `reply(false)`), `run`'s two give-ups, and
-    /// `applicationWillTerminate` as a net.
+    /// A canceled local wait and a terminal attention result answer immediately, even while the result panel stays open.
     static func answerHeldQuitEvents(quitting: Bool) {
         guard !heldQuitEvents.isEmpty else { return }
         // Emptied first: an id must not be used after its resume.

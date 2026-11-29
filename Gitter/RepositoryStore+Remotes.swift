@@ -175,7 +175,9 @@ extension RepositoryStore {
             }
             // The decision needs the tracking *after* the fetch, so the one reload happens here,
             // still holding the lane.
-            await laneRefresh(lane)
+            if let failure = await laneRefresh(lane), isLocalQuitPending {
+                return LaneEnding(failure: LocalMutationWording.refreshFailed(failure), alreadyRefreshed: true)
+            }
             // Stop pressed after the fetch finished, while the reload ran: the reload is not
             // cancellable and has completed, but nothing after it may start — Stop means stop.
             if Task.isCancelled {
@@ -552,7 +554,7 @@ extension RepositoryStore {
             // only once it has gone (see `beginRemote`).
             await preempted?.value
             let ending = await work(backend, root, lane) { relay.send($0) }
-            if !ending.alreadyRefreshed { await laneRefresh(lane) }
+            let refreshFailure = ending.alreadyRefreshed ? nil : await laneRefresh(lane)
             let missedWatcherEvent = watcherEventDuringLane
             finishRemote(lane)
             // A sheet the lane ends with never goes over one the user already has open — a new
@@ -566,7 +568,10 @@ extension RepositoryStore {
                 failure = [failure, RemoteWording.sheetNotShown(asked)].compactMap { $0 }
                     .joined(separator: " ")
             }
-            if let mutationGeneration = lane.mutationGeneration {
+            if let id = lane.localID {
+                finishLocalMutation(id, failure: failure.map(RemoteBannerText.init), refreshFailure: refreshFailure,
+                    laneNotice: ending.shownNotice, onSuccess: { if let sheet { self.activeSheet = sheet } })
+            } else if let mutationGeneration = lane.mutationGeneration {
                 if generation == lane.generation {
                     if let sheet { activeSheet = sheet }
                 }
@@ -580,7 +585,7 @@ extension RepositoryStore {
             }
             guard generation == lane.generation else { return }
             // What a held quit must not carry away unread (`QuitGuard`).
-            if let told = failure ?? sheet.map({ "a question: \($0)" })
+            if let told = failure ?? sheet.map({ _ in LocalQuitWording.confirmation })
                 ?? (ending.mustBeRead ? ending.notice?.text : nil)
             {
                 noteLaneMessageToRead(told)
@@ -592,11 +597,12 @@ extension RepositoryStore {
             if let notice = ending.shownNotice { show(notice) }
             // Quitting: a pull's merge or a write's follow-up fetch would only be cut short. Kept,
             // though, in case the quit is called off (`endTerminating`).
-            guard !isTerminating else {
-                if let then = ending.then { holdFollowUpForQuit(then) }
-                return
+            guard let then = ending.then else { return }
+            if isTerminating {
+                holdFollowUpForQuit { [self] in runLaneFollowUp(then, fromPull: kind == .pull) }
+            } else {
+                runLaneFollowUp(then, fromPull: kind == .pull)
             }
-            ending.then?()
         }
     }
 
@@ -613,10 +619,11 @@ extension RepositoryStore {
     /// was pre-empted just as its git finished returns "fetched", and its reload would run beside
     /// the user's action, which reloads itself (Task 11's review).
     // internal (not private): used by +RemoteSheets.swift
-    func laneRefresh(_ lane: RemoteLane) async {
-        guard isCurrentLane(lane) else { return }
+    @discardableResult
+    func laneRefresh(_ lane: RemoteLane) async -> String? {
+        guard isCurrentLane(lane) else { return nil }
         setWatcherEventDuringLane(false)
-        await refresh()
+        return await refreshWithFailure()
     }
 
     // internal (not private): used by +RemoteSheets.swift

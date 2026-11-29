@@ -82,6 +82,7 @@ struct RemoteLane: Sendable {
     /// tag's push or remote delete, a prune's deletes, a fast-forward, a remote's rename and
     /// removal).
     let mutationGeneration: Int?
+    let localID: LocalMutationID?
 }
 
 /// A push the server refused because it has commits this branch does not — the one state from

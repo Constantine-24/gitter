@@ -45,8 +45,7 @@ import AppKit
 /// call-off after it keeps them.
 ///
 /// **Not covered:** a SIGTERM (`kill`, a logout that force-quits) never reaches
-/// `applicationShouldTerminate`, and git is left running as before; and a mutation that is not
-/// on the lane (a merge, a commit) is not waited for. A confirmed clipboard apply specifically
+/// `applicationShouldTerminate`, and git is left running as before. A confirmed clipboard apply specifically
 /// calls off quitting until the result reaches its repository window.
 @MainActor
 enum QuitGuard {

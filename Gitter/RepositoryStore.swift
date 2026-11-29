@@ -170,6 +170,9 @@ final class RepositoryStore {
     /// `private(set)`.
     private(set) var isMutating = false
     private(set) var isLocalQuitPending = false
+    var isRetainedForLocalQuit = false
+    @ObservationIgnored weak var localQuitRequest: LocalQuitRequest?
+    @ObservationIgnored private var admittingLaneFollowUp = false
     private var localMutation: LocalMutation?
     private var lastLocalMutationOutcome: LocalMutationOutcome?
     @ObservationIgnored private var localMutationSequence = 0
@@ -1102,6 +1105,18 @@ final class RepositoryStore {
         var recoveryNotice: Notice?
     }
 
+    func runLaneFollowUp(_ followUp: () -> Void, fromPull: Bool) {
+        localQuitRequest?.captureOutcomes()
+        let errorBefore = errorWriteCount
+        admittingLaneFollowUp = true
+        followUp()
+        admittingLaneFollowUp = false
+        if fromPull, let localQuitRequest {
+            localQuitRequest.trackMutation(in: self, fromPull: true)
+            if errorWriteCount != errorBefore, let lastError { noteLaneMessageToRead(lastError) }
+        }
+    }
+
     func setLocalQuitPending(_ pending: Bool) {
         isLocalQuitPending = pending
         if !pending { lastLocalMutationOutcome = nil }
@@ -1121,11 +1136,15 @@ final class RepositoryStore {
             return (generation, localMutation.id)
         }
         if preparingOnly { return (generation, nil) }
+        return (generation, newLocalMutation(actionName: actionName))
+    }
+
+    private func newLocalMutation(actionName: String?) -> LocalMutationID {
         localMutationSequence += 1
         let id = LocalMutationID(generation: generation, sequence: localMutationSequence)
         localMutation = LocalMutation(id: id, actionName: actionName)
         lastLocalMutationOutcome = nil
-        return (generation, id)
+        return id
     }
 
     func dismissSheetForMutation() -> Bool {
@@ -1135,7 +1154,7 @@ final class RepositoryStore {
     }
 
     func finishLocalMutation(
-        _ id: LocalMutationID, failure: Error?, refreshFailure: String?, commitID: String? = nil,
+        _ id: LocalMutationID, failure: Error?, refreshFailure: String?, commitID: String? = nil, laneNotice: Notice? = nil,
         onSuccess: (() -> Void)? = nil, followUp: (() -> Void)? = nil
     ) {
         guard let active = localMutation, active.id == id, generation == id.generation else { return }
@@ -1165,11 +1184,11 @@ final class RepositoryStore {
         guard isLocalQuitPending else { return }
         let newNotice = notice != priorNotice ? notice : nil
         let newStickyNotice = stickyNotice != priorStickyNotice ? stickyNotice : nil
-        let recovery = newStickyNotice ?? active.recoveryNotice
+        let recovery = newStickyNotice ?? active.recoveryNotice ?? laneNotice.flatMap { $0.keep || !$0.actions.isEmpty ? $0 : nil }
         let confirmation = activeSheet != priorSheet ? activeSheet : nil
         let message = errorWriteCount != priorErrorWrites ? lastError : nil
         let operation = operationPlaceSentence ?? (hasUnmergedFiles ? LocalMutationWording.unresolvedConflicts : nil)
-        let requiresAttention = message != nil || refreshFailure != nil || confirmation != nil || operation != nil
+        let requiresAttention = laneNotice?.tone == .warning || message != nil || refreshFailure != nil || confirmation != nil || operation != nil
             || newNotice?.tone == .warning || newNotice?.keep == true || recovery?.tone == .warning
             || recovery?.keep == true || recovery?.actions.isEmpty == false
         let resultText = [message, refreshFailure.map(LocalMutationWording.refreshFailed)]
@@ -1177,7 +1196,7 @@ final class RepositoryStore {
         lastLocalMutationOutcome = LocalMutationOutcome(
             id: id, actionName: active.actionName, commitID: commitID,
             disposition: requiresAttention ? .needsAttention : .completed,
-            resultText: resultText.isEmpty ? (operation ?? newNotice?.text ?? recovery?.text) : resultText,
+            resultText: resultText.isEmpty ? (operation ?? laneNotice?.text ?? newNotice?.text ?? recovery?.text) : resultText,
             recoveryNotice: recovery, confirmation: confirmation)
     }
 
@@ -1189,7 +1208,7 @@ final class RepositoryStore {
     /// the staging API lives in another file, where `private(set)` would not reach.
     // internal (not private): used by +Staging.swift's `mutate()`
     func beginMutation(applyingClipboardPatch: Bool = false) -> Int? {
-        guard root != nil, !isClosed, !isMutating, !isLocalQuitPending || admittingLocalContinuation else { return nil }
+        guard root != nil, !isClosed, !isMutating, !isLocalQuitPending || admittingLocalContinuation || admittingLaneFollowUp else { return nil }
         isMutating = true
         isApplyingClipboardPatch = applyingClipboardPatch
         if selection == .workingCopy { cancelCopyAllChanges() }
@@ -1356,7 +1375,7 @@ final class RepositoryStore {
         _ kind: RemoteActivity.Kind, remote: String?, holdingMutation: Bool, quiet: Bool = false
     ) -> (lane: RemoteLane, preempted: Task<Void, Never>?)? {
         // A closed window's store claims nothing, and says nothing: nobody would see it.
-        guard root != nil, !isClosed, !isLocalQuitPending else { return nil }
+        guard root != nil, !isClosed, !isLocalQuitPending || admittingLaneFollowUp else { return nil }
         guard !isTerminating else {
             if !quiet, kind != .autoFetch { showStickyError(RemoteWording.refusedWhileQuitting) }
             return nil
@@ -1368,12 +1387,14 @@ final class RepositoryStore {
         }
         watcherEventDuringLane = false
         var mutationGeneration: Int?
+        var localID: LocalMutationID?
         if holdingMutation {
             guard let claimed = beginMutation() else {
                 showStickyError(RemoteWording.mutationBusy)
                 return nil
             }
             mutationGeneration = claimed
+            if let name = LocalQuitWording.housekeepingAction(kind) { localID = newLocalMutation(actionName: name) }
         } else if !quiet {
             // What `beginMutation` does for a mutation: a new attempt supersedes the last one's
             // message and notice.
@@ -1409,7 +1430,7 @@ final class RepositoryStore {
         remoteActivity = RemoteActivity(kind: kind, remote: remote, progress: nil)
         return (
             RemoteLane(
-                token: laneToken, generation: generation, mutationGeneration: mutationGeneration),
+                token: laneToken, generation: generation, mutationGeneration: mutationGeneration, localID: localID),
             preempted
         )
     }
