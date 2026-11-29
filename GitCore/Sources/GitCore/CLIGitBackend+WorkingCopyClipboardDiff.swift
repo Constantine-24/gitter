@@ -275,7 +275,7 @@ extension CLIGitBackend {
         // Git knows the empty tree in its active object format, without an object on disk.
         switch try await clipboardExportGitLine(["rev-parse", "--show-object-format"], at: root) {
         case "sha1": return Self.emptyTree
-        case "sha256": return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+        case "sha256": return Self.emptyTreeSHA256
         default: throw ClipboardDiffExportRefusal.sourceChanged
         }
     }

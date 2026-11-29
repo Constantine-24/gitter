@@ -134,11 +134,20 @@ struct StashRecord {
         } catch {
             failure = error
         }
-        guard try await backend.stashRef(at: root) == w else {
-            throw failure ?? GitError.commandFailed(
-                exitCode: 0, stderr: "git stash store did not file \(w).")
+        do {
+            if try await backend.stashRef(at: root) == w {
+                return try await backend.listedStash(w, at: root)
+            }
+        } catch {
+            throw unconfirmed(w, message: message, words: CLIGitBackend.words(of: error))
         }
-        return try await backend.listedStash(w, at: root)
+        if let failure { throw failure }
+        // A writer in another worktree can move the tip after a successful store.
+        throw unconfirmed(w, message: message, words: "The shared stash tip no longer identifies the record.")
+    }
+
+    private static func unconfirmed(_ sha: String, message: String, words: String) -> GitError {
+        .commandFailed(exitCode: 0, stderr: "The record \"\(message)\" (\(sha)) may have been filed. \(words)")
     }
 
     /// What step 1 learns about the named paths: each one's real index entries and HEAD mode.
@@ -376,7 +385,7 @@ extension CLIGitBackend {
                 }
             }
             if !record.tracked.isEmpty {
-                // One call however many, through a pathspec file (Ruling 26): all or nothing.
+                // One invocation for all the paths, through a pathspec file (Ruling 26).
                 _ = try await withPathspecFile(record.tracked) { file in
                     try await run(["restore", "--no-recurse-submodules", "--source=HEAD", "--staged", "--worktree", "--pathspec-from-file=\(file)", "--pathspec-file-nul"], cwd: root)
                 }

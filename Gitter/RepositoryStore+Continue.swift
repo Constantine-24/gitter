@@ -652,7 +652,7 @@ extension RepositoryStore {
         switch result.outcome {
         case .finished:
             select(.workingCopy)
-            // Pop only once nothing is in progress: it is refused during an operation.
+            // Offer Apply once nothing is in progress: it is refused during an operation.
             let text = ContinueWording.skipped(current, recorded: recorded, then: ContinueWording.finished(operation))
             announceSkip(text, recorded, canApply: true)
         case .stoppedAgain:

@@ -327,7 +327,7 @@ enum DiscardWording {
         "The untracked files were not moved to the Trash: \(reason(refusal))."
     }
 
-    /// An error before the discard wrote any changes or filed a record.
+    /// An error before the discard changed any files. A record may already have been filed.
     static func discardError(_ words: String) -> String {
         "Couldn't discard: \(clause(words)). Nothing was discarded."
     }
@@ -389,8 +389,12 @@ enum DiscardWording {
         }
     }
 
-    private static func copyLeft(_ kept: Stash?) -> String {
-        kept == nil ? "the copy is no longer in the Stashes list" : "the copy is still in the Stashes list"
+    private static func copyLeft(_ observation: DiscardRecordObservation) -> String {
+        switch observation {
+        case .listed: "the copy is still in the Stashes list"
+        case .absent: "the copy is no longer in the Stashes list"
+        case .unavailable: "the Stashes list could not be checked"
+        }
     }
 
     /// The outcome of Undo Discard for one receipt. `headMoved` says why a staged part came back
@@ -403,9 +407,8 @@ enum DiscardWording {
             let why = headMoved ? "a commit was made since" : "something was staged since"
             return "Restored \(restored(receipt)); its staged part came back unstaged because \(why)."
         case .restoredUnverified(let kept):
-            let copy = kept == nil ? "" : ", so the copy stays in the Stashes list"
             return "Restored \(restored(receipt)), but the file could not be checked against the "
-                + "copy\(copy)."
+                + "copy; \(copyLeft(kept))."
         case .refused(let words, let kept):
             // `apply` refused over files changed since: GitCore passes only their names.
             let lines = words.split(whereSeparator: \.isNewline).map(String.init)

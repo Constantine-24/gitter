@@ -528,7 +528,7 @@ extension RepositoryStore {
         case let failure as DiscardFailure:
             return DiscardWording.failure(failure)
         default:
-            // A failure after filing a record is a DiscardFailure.
+            // A failed filing acknowledgment can arrive here before any files changed.
             return afterDiscarding
                 ? DiscardWording.untrackedPartFailed(describe(error))
                 : DiscardWording.discardError(describe(error))

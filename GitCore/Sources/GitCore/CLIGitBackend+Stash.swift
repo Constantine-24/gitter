@@ -55,6 +55,7 @@ extension CLIGitBackend {
         if !typeChanged.isEmpty { throw StashRefusal.pathTypeChanged(typeChanged) }
 
         // `--message ""` is git's own `WIP on <branch>: <sha> <subject>` (M 17).
+        let hasSaveableChanges = Self.hasChangesAPushSaves(status, includeUntracked: includeUntracked)
         let m = message ?? ""
         let before = try await stashRef(at: root)
         let result: ProcessRunner.StreamedResult
@@ -65,13 +66,12 @@ extension CLIGitBackend {
                     : ["stash", "push", "-q", "--message", m],
                 cwd: root, extra: [:], allowedExitCodes: [1, 128])
         } catch where Self.wasKilledBySignal(error) {
-            // Killed part-way (E1 Task 3, fix round 2): read back, as a refusal is. An entry
-            // filed is saved with git not having finished — `.savedWithError`, which the app
-            // shows as a banner naming the entry, with no recovery action; nothing filed is the
-            // killed git.
-            guard let after = try await stashRef(at: root), after != before else { throw error }
+            // With saveable changes, a moved tip can accompany a partially completed push.
+            // A nested-only push cannot account for a neighbour's changes.
+            guard hasSaveableChanges, let after = try await stashRef(at: root), after != before else { throw error }
             return .savedWithError(try await listedStash(after, at: root), gitsWords: Self.words(of: error))
         }
+        if result.exitCode != 0 && !hasSaveableChanges { throw Self.pushFailure(result) }
         let after = try await stashRef(at: root)
 
         guard let after, after != before else {
@@ -82,7 +82,7 @@ extension CLIGitBackend {
             // `stash@{0}` (same trees, parents and message, made in the same second), which git
             // files by adding nothing (measured) while it cleans the files all the same. Told
             // apart by the files: changes git saves were there before and are gone now.
-            if let before, Self.hasChangesAPushSaves(status, includeUntracked: includeUntracked),
+            if let before, hasSaveableChanges,
                 !Self.hasChangesAPushSaves(try await stashStatus(at: root, expandingUntracked: includeUntracked), includeUntracked: includeUntracked)
             {
                 return .saved(try await listedStash(before, at: root))
@@ -96,7 +96,7 @@ extension CLIGitBackend {
         if try await holdsNothing(stash, at: root) { return .emptyEntry }
         // Another worktree may have filed this entry. A nested repository alone cannot
         // contribute any saved changes, even if the shared tip now holds a nonempty entry.
-        guard Self.hasChangesAPushSaves(status, includeUntracked: includeUntracked) else { return .unconfirmed }
+        guard hasSaveableChanges else { return .unconfirmed }
         return .saved(stash)
     }
 
@@ -143,8 +143,7 @@ extension CLIGitBackend {
         }
     }
 
-    /// `refs/stash`, or nil when there is none. The before/after pair of these is what decides
-    /// whether a push or store filed an entry (M A.7).
+    /// The shared stash tip, or nil when absent. Other worktrees can move it between reads.
     func stashRef(at root: URL) async throws -> String? {
         let data = try await run(["rev-parse", "-q", "--verify", "refs/stash"], cwd: root, allowedExitCodes: [1])
         let sha = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -272,7 +271,7 @@ extension CLIGitBackend {
             cwd: root)
         let trees = GitLines.split(data)
         guard trees.count >= 3, trees[0] == trees[1], trees[2] == trees[1] else { return false }
-        return !stash.hasUntrackedPart || trees.count == 4 && trees[3] == Self.emptyTree
+        return !stash.hasUntrackedPart || trees.count == 4 && (trees[3] == Self.emptyTree || trees[3] == Self.emptyTreeSHA256)
     }
 
     /// Whether `status` shows something a push takes: a tracked change that is not a
@@ -305,8 +304,9 @@ extension CLIGitBackend {
         }
     }
 
-    /// git's empty tree.
+    /// Git’s empty tree in each supported object format.
     static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    static let emptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
 
     /// A push that filed nothing and did not exit 0: the refusal it was, or git's own words.
     private static func pushFailure(_ result: ProcessRunner.StreamedResult) -> Error {

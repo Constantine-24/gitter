@@ -36,10 +36,11 @@ public enum StashRefusal: Error, Sendable, Hashable {
 
 /// What a push — `stashAll` or `stashPaths` — did.
 ///
-/// Decided by `refs/stash` before and after, never by git's exit code (M A.7): a push can exit
-/// 1 after filing an entry, and exit 0 without filing one.
+/// A full push uses its exit status, saveable changes and the observed shared stash tip.
+/// When another worktree pushes concurrently, a nonempty observed tip can belong to that writer.
+/// A selected-path record is identified by its constructed object ID.
 public enum StashPushOutcome: Sendable, Hashable {
-    /// The entry was filed and the changes are out of the files.
+    /// The write completed and Gitter identified this entry from its record or the shared tip.
     case saved(Stash)
     /// No changes were saved.
     case nothingToSave
@@ -47,8 +48,7 @@ public enum StashPushOutcome: Sendable, Hashable {
     case emptyEntry
     /// The shared list changed, but this working copy had no changes Git could save.
     case unconfirmed
-    /// The entry was filed, but git (or the step after it) then failed: the changes are in the
-    /// entry *and* may still be in the files. `gitsWords` is what failed, verbatim. `trashed`
+    /// Gitter identified an entry, but git or a later step failed. Changes may remain in the files. `gitsWords` is what failed, verbatim. `trashed`
     /// names every untracked item `stashPaths` had already moved to the Trash before the
     /// failure — original path (relative to the root) → where it went — so each can be found
     /// and put back; the Trash may rename an item, so the URL is the only way to find it (M 15).

@@ -72,7 +72,7 @@ extension RepositoryStore {
         guard dismissSheetForMutation() else { return }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         mutate(result: { backend, root in
-            try await Self.reportingStash(.stash, nil, root: root) {
+            try await Self.reportingStash(root: root) {
                 if onlySelected {
                     try await backend.stashPaths(
                         selected,
@@ -129,12 +129,12 @@ extension RepositoryStore {
             }
             let text = StashWording.applyOutcome(outcome, of: stash, listed: listed)
             if outcome == .applied {
-                showNotice(text)
                 switch Self.stickyNoticeChange(stickyNotice, afterRestoring: stash) {
                 case .keep: break
                 case .dismiss: dismissStickyNotice()
                 case .replace(let notice): showStickyNotice(notice)
                 }
+                if listed == true { showNotice(text) } else { showStickyError(text) }
             } else {
                 showStickyError(text)
             }
@@ -171,7 +171,7 @@ extension RepositoryStore {
     /// own words, such as the exit 128 for a path inside a file/folder swap — goes to the banner
     /// as it is (`describe`).
     static func reportingStash<T>(
-        _ verb: StashVerb, _ stash: Stash?, root: URL, _ work: () async throws -> T
+        root: URL, _ work: () async throws -> T
     ) async throws -> T {
         do {
             return try await work()
@@ -179,9 +179,9 @@ extension RepositoryStore {
             if case .pathTypeChanged(let paths) = refusal {
                 throw StashMessage(
                     text: StashWording.typeChanged(
-                        paths.map { typeChange(of: $0, under: root) }, verb: verb, stash: stash))
+                        paths.map { typeChange(of: $0, under: root) }, verb: .stash, stash: nil))
             }
-            throw StashMessage(text: StashWording.refusal(refusal, verb: verb, stash: stash))
+            throw StashMessage(text: StashWording.refusal(refusal, verb: .stash, stash: nil))
         }
     }
 

@@ -390,21 +390,25 @@ import Testing
                 == "Restored \"p\"; its staged part came back unstaged because something was "
                 + "staged since.")
         #expect(
-            DiscardWording.undone(.restoredUnverified(recordKept: Self.record), of: Self.lines, headMoved: false)
+            DiscardWording.undone(.restoredUnverified(record: .listed), of: Self.lines, headMoved: false)
                 == "Restored 3 lines of \"a.txt\", but the file could not be checked against the "
-                + "copy, so the copy stays in the Stashes list.")
+                + "copy; the copy is still in the Stashes list.")
+        #expect(
+            DiscardWording.undone(.restoredUnverified(record: .unavailable), of: Self.lines, headMoved: false)
+                == "Restored 3 lines of \"a.txt\", but the file could not be checked against the "
+                + "copy; the Stashes list could not be checked.")
         #expect(
             // GitCore's own words, unquoted; the wording quotes the name like every other.
-            DiscardWording.undone(.refused("a.txt, or HEAD, moved since the discard.", recordKept: Self.record),
+            DiscardWording.undone(.refused("a.txt, or HEAD, moved since the discard.", record: .listed),
                 of: Self.lines, headMoved: false)
                 == "Couldn't undo: \"a.txt\", or HEAD, moved since the discard; the copy is still in "
                 + "the Stashes list.")
         #expect(
-            DiscardWording.undone(.refused("error: something\nelse", recordKept: nil), of: Self.unstaged, headMoved: false)
+            DiscardWording.undone(.refused("error: something\nelse", record: .absent), of: Self.unstaged, headMoved: false)
                 == "Couldn't undo: error: something else; the copy is no longer in the Stashes "
                 + "list.")
         #expect(
-            DiscardWording.undone(.conflicted(["a.txt"], recordKept: Self.record), of: Self.unstaged, headMoved: false)
+            DiscardWording.undone(.conflicted(["a.txt"], record: .listed), of: Self.unstaged, headMoved: false)
                 == "Undo brought the changes back with conflicts in \"a.txt\". Resolve them, then "
                 + "stage the files; the copy is still in the Stashes list.")
         #expect(
@@ -422,7 +426,7 @@ import Testing
     /// a list of paths is not a reason on its own.
     @Test func aRefusalThatIsOnlyTheFilesItWouldOverwriteSaysTheyChanged() {
         #expect(
-            DiscardWording.undone(.refused("a.txt", recordKept: Self.record), of: Self.unstaged, headMoved: false)
+            DiscardWording.undone(.refused("a.txt", record: .listed), of: Self.unstaged, headMoved: false)
                 == "Couldn't undo: \"a.txt\" changed since the discard; the copy is still in the "
                 + "Stashes list.")
     }
@@ -430,9 +434,9 @@ import Testing
     @Test func onlyAFullRestoreIsANotice() {
         #expect(DiscardWording.isNotice(.restored))
         #expect(DiscardWording.isNotice(.restoredUnstaged))
-        #expect(!DiscardWording.isNotice(.restoredUnverified(recordKept: nil)))
-        #expect(!DiscardWording.isNotice(.refused("x", recordKept: nil)))
-        #expect(!DiscardWording.isNotice(.conflicted([], recordKept: nil)))
+        #expect(!DiscardWording.isNotice(.restoredUnverified(record: .absent)))
+        #expect(!DiscardWording.isNotice(.refused("x", record: .absent)))
+        #expect(!DiscardWording.isNotice(.conflicted([], record: .absent)))
         #expect(!DiscardWording.isNotice(.partiallyRestored(notRestored: ["u"])))
     }
 

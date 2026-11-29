@@ -37,8 +37,8 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
 @Suite struct StashWriteTests {
     private let backend = CLIGitBackend()
 
-    private func makeRepo() async throws -> TestRepo {
-        let repo = try await TestRepo.makeEmpty()
+    private func makeRepo(objectFormat: String = "sha1") async throws -> TestRepo {
+        let repo = try await TestRepo.makeEmpty(objectFormat: objectFormat)
         try repo.write("f", "f1\nf2\nf3\n")
         try repo.write("g", "g\n")
         try await repo.commitAll("root")
@@ -105,14 +105,16 @@ private final class FolderTrasher: Trasher, @unchecked Sendable {
 
     /// git files an entry holding nothing when the only untracked thing is a nested repository
     /// (M A.7); Gitter leaves it in place and reports the observation.
-    @Test func onlyANestedRepositoryLeavesAnEmptyEntry() async throws {
-        let repo = try await makeRepo()
+    @Test(arguments: ["sha1", "sha256"])
+    func onlyANestedRepositoryLeavesAnEmptyEntry(_ objectFormat: String) async throws {
+        let repo = try await makeRepo(objectFormat: objectFormat)
         defer { repo.cleanUp() }
         try repo.write("nested/x", "x\n")
         try await TestRepo(root: repo.root.appendingPathComponent("nested")).git(["init", "-q"])
 
         let outcome = try await backend.stashAll(message: "m", includeUntracked: true, at: repo.root)
 
+        #expect(try await repo.stashRef()?.count == (objectFormat == "sha256" ? 64 : 40))
         #expect(outcome == .emptyEntry)
         #expect(try await repo.stashCount() == 1)
         #expect(FileManager.default.fileExists(atPath: repo.root.appendingPathComponent("nested/x").path))

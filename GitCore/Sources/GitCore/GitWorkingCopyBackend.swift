@@ -152,7 +152,8 @@ public protocol GitWorkingCopyBackend: Sendable {
     ///    form (`RecordedForm`), or a `DiscardFailure` reports intact files and the record.
     /// 2. **Stale check**: `discardExpectation` again, compared with `request.expected`;
     ///    any difference is `.changedSinceShown`, with no record written.
-    /// 3. **Record** (tracked kinds): `StashRecord`, `request.recordMessage`.
+    /// 3. **Record** (tracked kinds): `StashRecord`, `request.recordMessage`. If filing cannot be
+    ///    confirmed after store, the error identifies the attempted record and step 4 never starts.
     /// 4. **Change**: `restore --no-recurse-submodules --worktree`, `restore
     ///    --no-recurse-submodules --source=HEAD --staged --worktree`, `apply --reverse
     ///    --whitespace=nowarn` of the patch on the worktree (never `--unidiff-zero`), or the
@@ -188,7 +189,8 @@ public protocol GitWorkingCopyBackend: Sendable {
     ///   overwritten (`.partiallyRestored`), and the others still come back.
     ///
     /// Undo leaves the stash list untouched. The receipt identifies the content by SHA even
-    /// when another process has moved or removed its reflog entry.
+    /// when another process has moved or removed its reflog entry. A list observation after
+    /// restoration or refusal can be unavailable without changing the reported outcome.
     ///
     /// Throws `DiscardRefusal.operationInProgress` (or `.unmerged`) before anything runs for
     /// `.unstaged` and `.stagedAndUnstaged`: an operation cannot take their `stash apply`

@@ -1202,10 +1202,14 @@ the same top SHA despite a changed reflog, cannot make an ordinal drop condition
 
 A confirmed empty entry is retained and reported. The push check distinguishes saveable work
 from a nested untracked repository alone, so a concurrent entry cannot count as that push's
-safety copy. **Stash and Continue** retries only after a confirmed save. Undo Discard keeps
+safety copy, including after a failed or interrupted push. For ordinary pushes with saveable
+changes, a concurrent nonempty entry at the shared tip can still be attributed to this push.
+**Stash and Continue** retries only on the backend’s `.saved` result. Undo Discard keeps
 the record and consumes a restored receipt. The line undo checks the worktree, index and HEAD
 before applying its patch, then verifies the restored bytes. A staged-side undo preserves any
 new staging, and Trash restore leaves colliding items in the Trash. A refusal or failure after
-the record was filed retains the record. The refusal says the files stayed as they were only
+record confirmation retains that record. If the store acknowledgment fails, the discard stops
+before changing the files and reports the attempted label and object ID. The refusal says the files stayed as they were only
 when that condition is established. Undo checks current list membership when reporting whether
-the record is still listed.
+the record is still listed. A failed observation preserves the undo outcome and reports that
+the list could not be checked.

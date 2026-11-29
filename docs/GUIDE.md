@@ -98,7 +98,7 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   an untracked file into the Trash — always behind a sheet that says what goes and where the
   copy is kept. The notice offers **Undo Discard** when it can check and restore the copy (see below)
 - **Stash and Continue** offers to save your local changes before retrying a refused switch,
-  merge or pull. It retries only after confirming a stash saved changes. The recovery notice
+  merge or pull. It retries when the push reports a saved entry. The recovery notice
   offers **Apply and Keep Stash** (see below)
 - Fetch quietly in the background: when a repository opens and every 10 minutes after,
   unless **Repository ▸ Fetch Automatically** is unticked (on by default). It never shows a
@@ -385,8 +385,7 @@ choose; the old tip stays in `ORIG_HEAD` and the reflog. A rebase that stops on 
 lands in the operation bar: resolve there and Continue, Skip the commit, or Abort, which puts
 everything back.
 
-Amending is the one more — seventeen confirmed actions, plus amend — and the one with no
-confirmation sheet: it rewrites HEAD and leaves
+Amending is an additional action with its own confirmation: it rewrites HEAD and leaves
 the commit it replaces reachable from no branch, tag or remote. What stands in for the sheet
 is that nothing else asks for it — you tick the Amend toggle yourself and the commit button
 then reads "Amend Commit" — plus a warning, "Amending rewrites history that has already been
@@ -526,7 +525,9 @@ disk), and a hunk or line discard reverse-applies just those lines. **Untracked 
 folders go to the macOS Trash**, never deleted (a folder goes whole, ignored files in it too).
 The sheet is a snapshot: on confirm everything it showed is read again, and if anything
 changed — a file edited in your editor meanwhile — nothing is discarded. If the discard is
-refused or fails after filing its record, Gitter retains it and names it in the banner. A
+refused or fails after Gitter confirms the record, the banner names the copy. If Git may have
+filed the record but Gitter cannot confirm it, the banner gives the requested label and object
+ID. Gitter stops before changing the files. A
 refusal known to leave the files intact says “The files stayed as they were.” If the write
 fails after it starts, the banner says the named files may be partly restored.
 
@@ -544,9 +545,10 @@ Discard** puts things back:
 
 Gitter keeps the `Discarded by Gitter` entry after **Undo Discard**. Once a tracked change is
 restored, its Undo action is consumed. For a line discard Gitter checks the restored bytes
-against the record and reports if it could not verify the match. If an undo reports whether
+against the record. If they differ, Undo reports that it could not verify the match. If an undo reports whether
 the record is still listed, it checks the current list, so a copy removed outside Gitter is
-shown as gone. The record can also be applied from Stashes. A line discard's record holds the
+shown as gone. If that check fails, Undo reports what it restored and says the list could
+not be checked. A listed record can also be applied from Stashes. A line discard's record holds the
 whole file, so stage that file's other changes first. Finder's **Put Back** is also available
 for items in the Trash.
 
@@ -568,8 +570,10 @@ files cannot be discarded before the first commit, since the record needs one.
 When a switch, a checkout, a merge (a squash too) or a pull is refused because of your local
 changes, the error banner offers **Stash and Continue**. It stashes every change — untracked
 files too when git named one in the way — as `Gitter: before switching to b`, `Gitter: before
-merging b` or `Gitter: before pulling`. Once Gitter confirms the safety copy, it runs the same
-action again from the start. A pull does not fetch again because its fetch already worked, so
+merging b` or `Gitter: before pulling`. When the push reports a saved entry, Gitter runs the same action
+again from the start. It identifies the entry by reading Git’s shared stash tip.
+If two worktrees stash changes at the same time, the entry it observes can belong to the other
+worktree. Check the entry’s contents before applying it in that case. A pull does not fetch again because its fetch already worked, so
 the retry needs no network and a Fetch you start meanwhile does not stand in its way. It decides
 again from what the stash's reload read: still diverged from the same upstream, on the same
 branch, it runs the Merge or Rebase you had answered without asking again; a fast-forward now, or
@@ -577,7 +581,7 @@ nothing to do, it does what a fresh pull would; on another branch or another ups
 A fast-forward checks once more, just before it merges, that your branch has nothing the upstream
 lacks; if a fetch moved the upstream meanwhile, nothing is merged and the banner says to pull
 again and choose Merge or Rebase (the first pull's fast-forward checks the same). A notice,
-`Your changes are in stash "Gitter: before pulling".`, stays with a
+`Your changes are in stash "Gitter: before pulling".`, stays with an
 **Apply and Keep Stash** button. Your changes wait in the stash until you choose to apply
 them. If the push fails, produces an empty entry or leaves Gitter unable to confirm saved
 changes, the action stops and the banner says why. In the empty or unconfirmed case, it adds
@@ -869,7 +873,7 @@ The target goes to git as a full commit id, so a tag named like the branch canno
 tracked file has changes, staged or not (untracked files are fine): a sequence that starts clean
 cannot halt half-way on a tracked change of yours. An untracked file that a later commit adds can
 still halt it, and the halted bar then lists what is left. The banner offers **Stash and
-Continue**. Once Gitter confirms a safety copy, the sheet comes back for you to confirm. The
+Continue**. When the push reports a saved entry, the sheet comes back for you to confirm. The
 sheet is a snapshot: if the branch moved, you switched to another branch (even at the same
 commit), the target moved or the commits changed while it was open, nothing runs and the banner
 says "The branch changed while this was open … Ask again to see what it would do now." A rebase

@@ -228,6 +228,11 @@ public struct DiscardFailure: Error, Sendable, Hashable {
     }
 }
 
+/// The result of looking up the exact record after Undo Discard.
+public enum DiscardRecordObservation: Sendable, Hashable {
+    case listed, absent, unavailable
+}
+
 /// What an undo did.
 public enum UndoDiscardOutcome: Sendable, Hashable {
     /// Restored to the working copy and index. Any record is left untouched.
@@ -247,13 +252,13 @@ public enum UndoDiscardOutcome: Sendable, Hashable {
     ///   files it did not restore (`StashApplyOutcome.partiallyApplied`). A record has no
     ///   untracked part, so this is not expected; the worktree then holds whatever that apply
     ///   wrote, and the record holds the pre-discard content.
-    case restoredUnverified(recordKept: Stash?)
+    case restoredUnverified(record: DiscardRecordObservation)
     /// Nothing changed, because the files were edited since the discard (or git refused for
-    /// another reason, given in its words). The record, when there is one, stays listed.
-    case refused(String, recordKept: Stash?)
+    /// another reason, given in its words).
+    case refused(String, record: DiscardRecordObservation)
     /// The record went back with conflicts in these paths (a staged edit on the same lines
-    /// since the discard, M A.1): the files hold git's markers, and the record stays listed.
-    case conflicted([String], recordKept: Stash?)
+    /// since the discard, M A.1): the files hold git's markers.
+    case conflicted([String], record: DiscardRecordObservation)
     /// Untracked items: these could not be put back because a file of that name exists again
     /// (Cocoa error 516, M 15); nothing was overwritten, and they are still in the Trash.
     case partiallyRestored(notRestored: [String])

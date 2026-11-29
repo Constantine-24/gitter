@@ -137,7 +137,7 @@ extension RepositoryStore {
             var failure: Error?
             var outcome: StashPushOutcome?
             do {
-                outcome = try await Self.reportingStash(.stash, nil, root: root) {
+                outcome = try await Self.reportingStash(root: root) {
                     try await backend.stashAll(
                         message: offer.message, includeUntracked: offer.includeUntracked,
                         at: root)

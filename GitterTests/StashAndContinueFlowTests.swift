@@ -97,7 +97,9 @@ import Testing
         #expect(store.headSha == sha)
     }
 
-    @Test(.timeLimit(.minutes(10))) func anEmptyStashStopsThePendingSwitch() async throws {
+    enum EmptyPush: CaseIterable { case empty, neighbour, failed, interrupted }
+    @Test(.timeLimit(.minutes(10)), arguments: EmptyPush.allCases)
+    func anEmptyStashStopsThePendingSwitch(_ push: EmptyPush) async throws {
         let repo = try ScratchRepo()
         defer { repo.remove() }
         try repo.commit("base", "base\n", "base")
@@ -105,7 +107,30 @@ import Testing
         try repo.commit("u", "topic\n", "topic")
         try repo.git("switch", "main")
         try repo.write("u", "local\n")
-        let backend = TestBackend()
+        let linked = repo.directory.appending(path: "linked")
+        try repo.git("worktree", "add", "-q", "--detach", linked.path, "HEAD")
+        try Data("neighbour bytes\n".utf8).write(to: linked.appending(path: "base"))
+        let end: String = switch push {
+        case .empty, .neighbour: "exit 0"
+        case .failed: "echo nested-push-failed >&2; exit 1"
+        case .interrupted: "kill -HUP $$"
+        }
+        let interleave = push == .empty ? ":" : "/usr/bin/git -C '\(linked.path)' stash push -q -m neighbour"
+        let wrapper = repo.url.appending(path: ".git/git-push")
+        try """
+            #!/bin/sh
+            set -e
+            if [ "$1" = stash ] && [ "$2" = push ]; then
+                /usr/bin/git "$@"
+                \(interleave)
+                \(end)
+            else
+                exec /usr/bin/git "$@"
+            fi
+
+            """.write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        let backend = TestBackend(real: CLIGitBackend(gitPath: wrapper.path))
         let (store, cleanup) = await openedTestStore(repo, backend: backend)
         defer { cleanup() }
         store.switchTo(branch: "topic")
@@ -113,15 +138,25 @@ import Testing
         #expect(store.offeredStashAndContinue?.includeUntracked == true)
         backend.hook(.stashAll) {
             try FileManager.default.removeItem(at: repo.url.appending(path: "u"))
-            try repo.write("nested/x", "local\n")
-            try repo.git("-C", "nested", "init", "-q")
+            try repo.write("outer/nested/x", "local\n")
+            try repo.git("-C", "outer/nested", "init", "-q")
         }
         store.stashAndContinue()
         await waitUntilIdle(store)
         #expect(store.currentBranch == "main")
         #expect(backend.calls.filter { $0 == .switchTo }.count == 1)
-        #expect(store.stashes.count == 1)
-        #expect(store.lastError == StashWording.emptyEntry + " " + StashWording.retryStopped)
+        #expect(backend.calls.filter { $0 == .stashAll }.count == 1)
+        #expect(try Data(contentsOf: repo.url.appending(path: "outer/nested/x")) == Data("local\n".utf8))
+        let entries = try repo.git("stash", "list", "--format=%H").split(separator: "\n")
+        #expect(entries.count == (push == .empty ? 1 : 2))
+        let error = try #require(store.lastError)
+        switch push {
+        case .empty: #expect(error == StashWording.emptyEntry + " " + StashWording.retryStopped)
+        case .neighbour: #expect(error == StashWording.unconfirmed + " " + StashWording.retryStopped)
+        case .failed, .interrupted:
+            #expect(!error.contains("neighbour"))
+            #expect(error.lowercased().contains(push == .failed ? "nested-push-failed" : "signal"))
+        }
         #expect(store.stickyNotice == nil)
     }
 

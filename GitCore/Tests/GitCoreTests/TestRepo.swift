@@ -16,11 +16,11 @@ struct TestRepo {
         self.root = root
     }
 
-    static func makeEmpty() async throws -> TestRepo {
+    static func makeEmpty(objectFormat: String = "sha1") async throws -> TestRepo {
         let repo = TestRepo(root: FileManager.default.temporaryDirectory
             .appendingPathComponent("gitter-test-\(UUID().uuidString)", isDirectory: true))
         try FileManager.default.createDirectory(at: repo.root, withIntermediateDirectories: true)
-        try await repo.git(["init", "-q", "-b", "main"])
+        try await repo.git(["init", "-q", "-b", "main", "--object-format=\(objectFormat)"])
         try await repo.git(["config", "user.email", "t@t"])
         try await repo.git(["config", "user.name", "Tester"])
         // Isolate commit tests from the developer's global config: a global
