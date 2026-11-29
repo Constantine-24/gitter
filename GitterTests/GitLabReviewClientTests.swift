@@ -134,6 +134,77 @@ import Testing
         }
     }
 
+    @Test func loadsReplyLocationsFromTheDiscussionRoot() async throws {
+        let oldPosition = Self.positionJSON.replacingOccurrences(of: Self.head, with: String(repeating: "d", count: 40))
+        let fixture = GitLabFixture([
+            response(.request, Self.requestJSON),
+            response(.diffs, Self.diffJSON.array),
+            response(.discussions, """
+                [{"id":"one","notes":[
+                    {"id":45,"author":{"username":"peer"},"body":"Look here","position":\(Self.positionJSON)},
+                    {"id":46,"author":{"username":"author"},"body":"First reply"},
+                    {"id":48,"author":{"username":"peer"},"body":"Later reply","position":\(oldPosition)}
+                ]}]
+                """, next: "2"),
+            response(.discussions, """
+                [{"id":"two","notes":[
+                    {"id":47,"author":{"username":"other"},"body":"Separate thread","position":\(Self.positionJSON)}
+                ]}]
+                """),
+            response(.metadata, Self.currentVersion),
+            response(.approvals, Self.canApprove),
+            response(.request, Self.requestJSON)
+        ])
+
+        let notes = try await fixture.client.snapshot(in: Self.project, number: 4).discussions
+
+        #expect(notes.map(\.id) == ["45", "46", "48", "47"])
+        #expect(notes.map(\.threadID) == ["one", "one", "one", "two"])
+        #expect(notes.allSatisfy { $0.anchor == Self.anchor && $0.revision == Self.revision && !$0.isOutdated })
+    }
+
+    @Test func retainsThreadsWithUnavailableDiffLocations() async throws {
+        let olderHead = String(repeating: "d", count: 40)
+        let olderPosition = Self.positionJSON.replacingOccurrences(of: Self.head, with: olderHead)
+        let filePosition = Self.positionJSON.replacingOccurrences(of: #","new_line":1"#, with: "")
+            .replacingOccurrences(of: #""text""#, with: #""file""#)
+        let fixture = GitLabFixture([
+            response(.request, Self.requestJSON),
+            response(.diffs, Self.diffJSON.array),
+            response(.discussions, """
+                [
+                    {"id":"previous","notes":[
+                        {"id":45,"author":{"username":"peer"},"body":"Previous revision","position":\(olderPosition)},
+                        {"id":46,"author":{"username":"author"},"body":"Reply to older note","position":\(Self.positionJSON)}
+                    ]},
+                    {"id":"file","notes":[
+                        {"id":47,"author":{"username":"peer"},"body":"Whole file","position":\(filePosition)},
+                        {"id":48,"author":{"username":"peer"},"body":"Reply to file note"}
+                    ]},
+                    {"id":"missing","notes":[
+                        {"id":49,"author":{"username":"peer"},"body":"Missing location","type":"DiffNote"}
+                    ]},
+                    {"id":"general","notes":[
+                        {"id":50,"author":{"username":"peer"},"body":"Whole request","position":{}}
+                    ]}
+                ]
+                """),
+            response(.metadata, Self.currentVersion),
+            response(.approvals, Self.canApprove),
+            response(.request, Self.requestJSON)
+        ])
+
+        let notes = try await fixture.client.snapshot(in: Self.project, number: 4).discussions
+
+        let olderRevision = HostedRevision(base: Self.base, head: olderHead, start: Self.start)
+        #expect(notes.map(\.id) == ["45", "46", "47", "48", "49", "50"])
+        #expect(notes.map(\.threadID) == ["previous", "previous", "file", "file", "missing", "general"])
+        #expect(notes.map(\.hasDiffLocation) == [true, true, true, true, true, false])
+        #expect(notes.map(\.revision) == [olderRevision, olderRevision, Self.revision, Self.revision, nil, nil])
+        #expect(notes.map(\.anchor) == [Self.anchor, Self.anchor, nil, nil, nil, nil])
+        #expect(notes.map(\.isOutdated) == [true, true, false, false, false, false])
+    }
+
     @Test func publishesModernCommentWithoutChangingReviewerState() async throws {
         let markdown = "**Summary** with *context* and `check(cafe\u{0301})`."
         let fixture = GitLabFixture(Self.preflight(serverDrafts: Self.draftJSON.array) + [

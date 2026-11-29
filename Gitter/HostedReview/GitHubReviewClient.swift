@@ -34,12 +34,7 @@ struct GitHubReviewClient: HostedReviewClient {
         guard before.matchesReviewState(of: after) else { throw HostedReviewError.revisionChanged }
         let filesIncomplete = after.changedFiles.map { files.count < $0 } ?? (files.count == Self.fileLimit)
 
-        let filesByPath = Self.index(files)
-        var seenComments = Set<Int>()
-        let inline = comments.compactMap { comment -> HostedDiscussion? in
-            guard seenComments.insert(comment.id).inserted else { return nil }
-            return comment.discussion(file: filesByPath[Data(comment.path.utf8)], revision: after.revision)
-        }
+        let inline = Self.discussions(comments, files: files, revision: after.revision)
         var seenReviews = Set<Int>()
         let summaries = reviews.compactMap { review -> HostedDiscussion? in
             guard seenReviews.insert(review.id).inserted else { return nil }
@@ -163,6 +158,19 @@ struct GitHubReviewClient: HostedReviewClient {
 
     private static func index(_ files: [HostedFile]) -> [Data: HostedFile] {
         Dictionary(uniqueKeysWithValues: files.map { (Data($0.displayPath.utf8), $0) })
+    }
+
+    private static func discussions(_ comments: [Comment], files: [HostedFile],
+                                    revision: HostedRevision) -> [HostedDiscussion] {
+        var seen = Set<Int>()
+        let ordered = comments.filter { seen.insert($0.id).inserted }
+        let filesByPath = index(files)
+        var locations: [Int: Comment.Location] = [:]
+        // A reply can arrive before the original comment when collecting pages.
+        for root in ordered where root.inReplyToID == nil {
+            locations[root.id] = root.location(in: filesByPath[Data(root.path.utf8)], revision: revision)
+        }
+        return ordered.map { $0.discussion(at: locations[$0.threadID]) }
     }
 
     private static func reviewComment(for draft: HostedDraft, filesByPath: [Data: HostedFile]) throws -> Review.Comment {
@@ -340,16 +348,31 @@ struct GitHubReviewClient: HostedReviewClient {
         let side: String?
         let commitID: String
         let subjectType: String?
+        let inReplyToID: Int?
         enum CodingKeys: String, CodingKey {
             case id, user, body, path, line, side
             case commitID = "commit_id", subjectType = "subject_type"
+            case inReplyToID = "in_reply_to_id"
         }
 
-        func discussion(file: HostedFile?, revision: HostedRevision) -> HostedDiscussion {
+        struct Location {
+            let anchor: HostedLineAnchor?
+            let revision: HostedRevision?
+            let isOutdated: Bool
+        }
+
+        var threadID: Int { inReplyToID ?? id }
+
+        func location(in file: HostedFile?, revision: HostedRevision) -> Location {
             let outdated = commitID != revision.head || (line == nil && subjectType != "file")
-            let anchor = outdated ? nil : anchor(in: file)
+            let anchor = outdated || subjectType == "file" ? nil : anchor(in: file)
+            return Location(anchor: anchor, revision: outdated ? nil : revision, isOutdated: outdated)
+        }
+
+        func discussion(at location: Location?) -> HostedDiscussion {
             return HostedDiscussion(id: String(id), author: user?.login ?? GitHubReviewWording.unknownAuthor,
-                body: body, anchor: anchor, revision: outdated ? nil : revision, isOutdated: outdated)
+                body: body, anchor: location?.anchor, revision: location?.revision,
+                isOutdated: location?.isOutdated ?? false, threadID: String(threadID), hasDiffLocation: true)
         }
 
         private func anchor(in file: HostedFile?) -> HostedLineAnchor? {

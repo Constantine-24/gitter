@@ -77,6 +77,56 @@ import Testing
         #expect(snapshot.filesIncomplete)
     }
 
+    @Test func loadsReplyLocationsFromTheRootAcrossPages() async throws {
+        let reply = #"{"id":24,"body":"Reply appeared first","path":"new.swift","line":4,"side":"LEFT","commit_id":"\#(baseSHA)","in_reply_to_id":20}"#
+        let separate = #"{"id":25,"body":"Another thread on the same row","path":"new.swift","line":5,"side":"LEFT","commit_id":"\#(headSHA)"}"#
+        let secondReply = #"{"id":28,"body":"Another reply","path":"new.swift","commit_id":"\#(headSHA)","in_reply_to_id":20}"#
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: reviewer),
+            .init(path: "pulls/7", json: pull(changedFiles: 1)),
+            .init(path: "pulls/7/files", page: 1, json: "[\(file)]"),
+            .init(path: "pulls/7/comments", page: 1, json: "[\(reply),\(separate)]", headers: ["Link": nextPage]),
+            .init(path: "pulls/7/comments", page: 2, json: "[\(comment),\(secondReply)]"),
+            .init(path: "pulls/7/reviews", page: 1, json: "[]"),
+            .init(path: "pulls/7", json: pull(changedFiles: 1)),
+        ])
+
+        let notes = try await fixture.client.snapshot(in: project, number: 7).discussions
+
+        let anchor = HostedLineAnchor(oldPath: "old.swift", newPath: "new.swift", oldLine: 5, newLine: 5)
+        #expect(notes.map(\.id) == ["24", "25", "20", "28"])
+        #expect(notes.map(\.threadID) == ["20", "25", "20", "20"])
+        #expect(notes.map(\.anchor) == [anchor, anchor, anchor, anchor])
+        #expect(notes.allSatisfy { $0.revision == revision && !$0.isOutdated })
+    }
+
+    @Test func leavesRepliesWithoutAResolvableRootOffTheDiff() async throws {
+        let staleReply = #"{"id":26,"body":"Reply to old revision","path":"new.swift","line":4,"side":"RIGHT","commit_id":"\#(headSHA)","in_reply_to_id":21}"#
+        let orphan = #"{"id":27,"body":"Missing root","path":"new.swift","line":4,"side":"RIGHT","commit_id":"\#(headSHA)","in_reply_to_id":99}"#
+        let anotherOrphan = #"{"id":28,"body":"Same missing root","path":"new.swift","line":5,"side":"RIGHT","commit_id":"\#(headSHA)","in_reply_to_id":99}"#
+        let fileComment = #"{"id":29,"body":"Whole file","path":"new.swift","commit_id":"\#(headSHA)","subject_type":"file"}"#
+        let omitted = #"{"id":30,"body":"Missing patch","path":"large.swift","line":1,"side":"RIGHT","commit_id":"\#(headSHA)"}"#
+        let general = #"{"id":31,"state":"COMMENTED","body":"Whole request","commit_id":"\#(headSHA)","submitted_at":"2026-11-29T06:00:00Z"}"#
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: reviewer),
+            .init(path: "pulls/7", json: pull(changedFiles: 2)),
+            .init(path: "pulls/7/files", page: 1, json: "[\(file),\(truncated)]"),
+            .init(path: "pulls/7/comments", page: 1,
+                  json: "[\(outdatedComment),\(staleReply),\(orphan),\(anotherOrphan),\(fileComment),\(omitted)]"),
+            .init(path: "pulls/7/reviews", page: 1, json: "[\(general)]"),
+            .init(path: "pulls/7", json: pull(changedFiles: 2)),
+        ])
+
+        let notes = try await fixture.client.snapshot(in: project, number: 7).discussions
+
+        #expect(notes.map(\.id) == ["21", "26", "27", "28", "29", "30", "review-31"])
+        #expect(notes.map(\.threadID) == ["21", "21", "99", "99", "29", "30", "review-31"])
+        #expect(notes.map(\.hasDiffLocation) == [true, true, true, true, true, true, false])
+        #expect(notes.allSatisfy { $0.anchor == nil })
+        #expect(notes.map(\.revision) == [nil, nil, nil, nil, revision, revision, revision])
+        #expect(notes.map(\.isOutdated) == [true, true, false, false, false, false, false])
+    }
+
     @Test func includesSubmittedReviewSummariesFromEveryPageAlongsideInlineComments() async throws {
         let pending = #"{"id":22,"state":"PENDING","body":"Private draft"}"#
         let whitespace = #"{"id":23,"state":"APPROVED","body":" \n","submitted_at":"2026-11-29T06:00:00Z"}"#

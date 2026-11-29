@@ -5,6 +5,9 @@ import Foundation
 enum HostedFeedbackMarkdown {
     enum Block: Equatable {
         case prose([Span])
+        case heading(level: Int, spans: [Span])
+        case list(orderedStart: Int?, items: [[Span]])
+        indirect case quote([Block])
         /// The line break before the closing fence is structural and excluded from text.
         case codeBlock(text: String, language: String?)
     }
@@ -12,6 +15,11 @@ enum HostedFeedbackMarkdown {
     struct Span: Equatable {
         var text: String
         var style: Style
+        var link: String? = nil
+
+        static func == (lhs: Span, rhs: Span) -> Bool {
+            lhs.text == rhs.text && lhs.style == rhs.style && sameLink(lhs.link, rhs.link)
+        }
     }
 
     enum Style: Equatable {
@@ -23,11 +31,35 @@ enum HostedFeedbackMarkdown {
     }
 
     private static let blockSyntax = try! NSRegularExpression(
-        pattern: #"^[ ]{0,3}(?:#[ \t#]|#$|>|(?:[-+*]|[0-9]{1,9}[.)])(?: |$)|(?:-[ ]*){3,}$|(?:\*[ ]*){3,}$|(?:_[ ]*){3,}$|(?:=+|-+)[ ]*$|/[A-Za-z_])"#)
+        pattern: #"^[ ]{0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|(?:=+|-+)[ ]*$|/[A-Za-z_])"#)
+    private static let ruleSyntax = try! NSRegularExpression(
+        pattern: #"^[ ]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$"#)
     private static let providerSyntax = try! NSRegularExpression(
-        pattern: #"(?i)(?:(?:https?|ftp)://|www\.|@[\p{L}\p{N}_-]|[#!$&][0-9]|[%~][\p{L}\p{N}_"]|\^[\p{L}\p{N}_]|\b(?:GH|GL)-[0-9]|\b[0-9a-f]{7,40}\b|:[A-Za-z0-9_+\-]+:|&(?:[a-z][a-z0-9]*|#x[0-9a-f]+|#[0-9]+);|\$[^\s$][^\n$]*\$|\$\$)"#)
+        pattern: #"(?i)(?:(?:https?|ftp)://|www\.|@[\p{L}\p{N}_-]|[!$&][0-9]|(?<=[\p{L}\p{M}\p{N}_./-])#[0-9]|[%~][\p{L}\p{N}_"]|\^[\p{L}\p{N}_]|\b(?:GH|GL)-[0-9]|\b[0-9a-f]{7,40}\b|:[A-Za-z0-9_+\-]+:|&(?:[a-z][a-z0-9]*|#x[0-9a-f]+|#[0-9]+);|\$[^\s$][^\n$]*\$|\$\$)"#)
     private static let colorSyntax = try! NSRegularExpression(
         pattern: #"(?i)\A(?:\\?#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?)\([0-9.,% +/-]+\))\z"#)
+    private static let linkEscapeSyntax = try! NSRegularExpression(
+        pattern: #"%(?![a-fA-F0-9]{2})|&(?:[a-zA-Z][a-zA-Z0-9]*|#[xX][0-9a-fA-F]+|#[0-9]+);"#)
+    private static let maximumQuoteDepth = 8
+
+    static func linkDestination(_ target: String) -> URL? {
+        // Markdown entity decoding and automatic URL repair can otherwise change the destination.
+        let invalidCharacters = "<>\"\\`{}|^".unicodeScalars
+        guard target.unicodeScalars.allSatisfy({ scalar in
+            !scalar.properties.isWhitespace && scalar.properties.generalCategory != .control
+                && scalar.properties.generalCategory != .format
+                && !invalidCharacters.contains(scalar)
+        }), !matches(linkEscapeSyntax, in: target),
+              let url = URL(string: target), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host(), !host.isEmpty, url.user() == nil, url.password() == nil
+        else { return nil }
+        let prefix = scheme + "://"
+        guard target.prefix(prefix.count).lowercased() == prefix,
+              !target.dropFirst(prefix.count).prefix(while: { !"/?#".contains($0) }).contains("%")
+        else { return nil }
+        return url
+    }
 
     static func parse(_ source: String) -> [Block]? {
         guard source.unicodeScalars.allSatisfy({ scalar in
@@ -36,12 +68,17 @@ enum HostedFeedbackMarkdown {
         }) else { return nil }
 
         let lines = source.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        return parseBlocks(lines, quoteDepth: 0)
+    }
+
+    private static func parseBlocks(_ lines: [String], quoteDepth: Int) -> [Block]? {
         var index = 0
         var blocks: [Block] = []
         while index < lines.count {
-            if isBlank(lines[index]) {
+            let line = lines[index]
+            if isBlank(line) {
                 index += 1
-            } else if let fence = Fence(opening: lines[index]) {
+            } else if let fence = Fence(opening: line) {
                 let start = index + 1
                 guard !fence.indented, validLanguage(fence.language),
                       let end = lines[start...].firstIndex(where: fence.closes) else { return nil }
@@ -50,12 +87,31 @@ enum HostedFeedbackMarkdown {
                 guard payload.count != 1 || !payload[start].isEmpty else { return nil }
                 blocks.append(.codeBlock(text: payload.joined(separator: "\n"), language: fence.language))
                 index = end + 1
+            } else if let heading = headingParts(line) {
+                guard !heading.text.unicodeScalars.contains("\t"),
+                      let spans = parseProse(heading.text) else { return nil }
+                blocks.append(.heading(level: heading.level, spans: spans))
+                index += 1
+            } else if quoteContent(line) != nil {
+                guard quoteDepth < maximumQuoteDepth else { return nil }
+                var quoted: [String] = []
+                while index < lines.count, let content = quoteContent(lines[index]) {
+                    quoted.append(content)
+                    index += 1
+                }
+                // Without an explicit marker this could be a lazy continuation of the quote.
+                guard index == lines.count || isBlank(lines[index]),
+                      let nested = parseBlocks(quoted, quoteDepth: quoteDepth + 1) else { return nil }
+                blocks.append(.quote(nested))
+            } else if let item = ListItem(line) {
+                guard let items = parseList(lines, at: &index, first: item) else { return nil }
+                blocks.append(.list(orderedStart: item.ordinal, items: items))
             } else {
                 let start = index
                 repeat {
                     guard isProseLine(lines[index]) else { return nil }
                     index += 1
-                } while index < lines.count && !isBlank(lines[index]) && Fence(opening: lines[index]) == nil
+                } while index < lines.count && !endsProse(lines[index])
 
                 let paragraph = lines[start..<index]
                 guard paragraph.dropLast().allSatisfy({ !$0.hasSuffix("  ") }),
@@ -67,18 +123,63 @@ enum HostedFeedbackMarkdown {
     }
 
     static func serialize(_ blocks: [Block]) -> String? {
+        guard let (source, expected) = serializeBlocks(blocks, quoteDepth: 0),
+              parse(source) == expected else { return nil }
+        return source
+    }
+
+    /// Recover the current structure for an explicit switch to source editing.
+    /// Rich Text publication uses serialize, which also verifies the round trip.
+    static func draftSource(_ blocks: [Block]) -> String? {
+        serializeBlocks(blocks, quoteDepth: 0)?.source
+    }
+
+    private static func serializeBlocks(
+        _ blocks: [Block], quoteDepth: Int
+    ) -> (source: String, expected: [Block])? {
         var parts: [String] = []
         var expected: [Block] = []
         for block in blocks {
             switch block {
             case .prose(let spans):
                 let spans = normalizedProse(spans)
-                if spans.allSatisfy({ $0.style == .plain && $0.text.utf8.allSatisfy({ $0 == 9 || $0 == 10 || $0 == 32 }) }) {
+                if spans.allSatisfy({ $0.link == nil && $0.style == .plain
+                    && $0.text.utf8.allSatisfy({ $0 == 9 || $0 == 10 || $0 == 32 }) }) {
                     continue
                 }
                 guard let source = serializeProse(spans) else { return nil }
                 parts.append(source)
                 expected.append(.prose(spans))
+            case .heading(let level, let spans):
+                let spans = normalizedProse(spans)
+                guard (1...6).contains(level), var text = serializeProse(spans),
+                      !text.unicodeScalars.contains("\n") else { return nil }
+                if let closing = headingClosingMarker(text) {
+                    text.insert("\\", at: closing.lowerBound)
+                }
+                parts.append(String(repeating: "#", count: level) + " " + text)
+                expected.append(.heading(level: level, spans: spans))
+            case .list(let orderedStart, let items):
+                guard !items.isEmpty, (0...999_999_999).contains(orderedStart ?? 0) else { return nil }
+                let normalized = items.map(normalizedProse)
+                var lines: [String] = []
+                for (index, spans) in normalized.enumerated() {
+                    guard let text = serializeProse(spans),
+                          !text.unicodeScalars.contains("\n") else { return nil }
+                    let marker = orderedStart.map { start in
+                        // CommonMark only uses the first number and caps each marker at nine digits.
+                        "\(index <= 999_999_999 - start ? start + index : 1)."
+                    } ?? "-"
+                    lines.append(text.isEmpty ? marker : marker + " " + text)
+                }
+                parts.append(lines.joined(separator: "\n"))
+                expected.append(.list(orderedStart: orderedStart, items: normalized))
+            case .quote(let blocks):
+                guard quoteDepth < maximumQuoteDepth,
+                      let (text, normalized) = serializeBlocks(blocks, quoteDepth: quoteDepth + 1) else { return nil }
+                let lines = text.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }
+                parts.append(lines.joined(separator: "\n"))
+                expected.append(.quote(normalized))
             case .codeBlock(let text, let language):
                 guard validLanguage(language) else { return nil }
                 let fence = backticks(for: text, minimum: 3)
@@ -87,10 +188,82 @@ enum HostedFeedbackMarkdown {
                 expected.append(block)
             }
         }
-        let source = parts.joined(separator: "\n\n")
         // Delimiters and leading punctuation can acquire meaning from neighboring spans or blocks.
-        guard parse(source) == expected else { return nil }
-        return source
+        return (parts.joined(separator: "\n\n"), expected)
+    }
+
+    private static func headingParts(_ line: String) -> (level: Int, text: String)? {
+        guard let match = line.firstMatch(of: #/^[ ]{0,3}(#{1,6})[ \t]+(.*)$/#.matchingSemantics(.unicodeScalar))
+        else { return nil }
+        let whitespace = CharacterSet(charactersIn: " \t")
+        var text = match.2.trimmingCharacters(in: whitespace)
+        if let closing = headingClosingMarker(text) {
+            text = text[..<closing.lowerBound].trimmingCharacters(in: whitespace)
+        }
+        return (match.1.count, text)
+    }
+
+    private static func headingClosingMarker(_ text: String) -> Range<String.Index>? {
+        guard let hashes = text.firstMatch(of: #/(?:^|[ \t]+)(#+)$/#.matchingSemantics(.unicodeScalar))?.1
+        else { return nil }
+        return hashes.startIndex..<hashes.endIndex
+    }
+
+    private static func quoteContent(_ line: String) -> String? {
+        guard let marker = line.firstMatch(of: #/^[ ]{0,3}> ?/#.matchingSemantics(.unicodeScalar)) else { return nil }
+        return String(line[marker.range.upperBound...])
+    }
+
+    private struct ListItem {
+        let marker: Character
+        let ordinal: Int?
+        let indentation: Int
+        let text: String
+        var isOrdered: Bool { ordinal != nil }
+
+        init?(_ line: String) {
+            guard !matches(ruleSyntax, in: line),
+                  let match = line.wholeMatch(of: #/([ ]{0,3})([-+*]|([0-9]{1,9})[.)])(?:([ ]+)(.*))?/#.matchingSemantics(.unicodeScalar)),
+                  let marker = match.2.last else { return nil }
+            let text = String(match.5 ?? "")
+            let padding = match.4?.count ?? 0
+            guard text.isEmpty || padding <= 4 else { return nil }
+            self.marker = marker
+            self.ordinal = match.3.flatMap { Int($0) }
+            self.indentation = match.1.count
+            self.text = text
+        }
+    }
+
+    private static func parseList(_ lines: [String], at index: inout Int, first: ListItem) -> [[Span]]? {
+        var items: [[Span]] = []
+        while index < lines.count, let item = ListItem(lines[index]),
+              item.marker == first.marker, item.indentation == first.indentation {
+            guard Fence(opening: item.text) == nil, isProseLine(item.text),
+                  let spans = parseProse(item.text) else { return nil }
+            items.append(spans)
+            index += 1
+        }
+        // The flat model cannot represent lazy or indented continuations and loose items.
+        guard let nextIndex = lines[index...].firstIndex(where: { !isBlank($0) }) else { return items }
+        let next = lines[nextIndex]
+        let indent = next.utf8.prefix(while: { $0 == 32 }).count
+        guard indent <= first.indentation, next.utf8.dropFirst(indent).first != 9 else { return nil }
+        if let nextItem = ListItem(next) {
+            // An adjacent list of the same kind would merge when we write canonical markers.
+            guard nextItem.isOrdered != first.isOrdered else { return nil }
+        } else {
+            guard nextIndex > index else { return nil }
+        }
+        return items
+    }
+
+    private static func endsProse(_ line: String) -> Bool {
+        if isBlank(line) || Fence(opening: line) != nil || headingParts(line) != nil || quoteContent(line) != nil {
+            return true
+        }
+        guard let item = ListItem(line), !item.text.isEmpty else { return false }
+        return item.ordinal == nil || item.ordinal == 1
     }
 
     private struct Fence {
@@ -144,18 +317,27 @@ enum HostedFeedbackMarkdown {
 
     private static func isProseLine(_ line: String) -> Bool {
         guard !line.utf8.starts(with: [32, 32, 32, 32]), !line.unicodeScalars.contains("\t") else { return false }
-        // Headings, lists, rules, quotes, and GitLab quick actions can change the block structure or meaning.
-        return !matches(blockSyntax, in: line)
+        return !matches(blockSyntax, in: line) && !matches(ruleSyntax, in: line)
     }
 
-    private static func parseProse(_ source: String) -> [Span]? {
+    private static func parseProse(_ source: String, allowsLinks: Bool = true) -> [Span]? {
         let scalars = Array(source.unicodeScalars)
         var spans: [Span] = []
         var index = 0
         var plain = ""
         while index < scalars.count {
             let marker = scalars[index]
-            if marker == "`" || marker == "*" || marker == "_" {
+            if marker == "[" {
+                guard allowsLinks, !hasUnsupportedInline(plain),
+                      let label = readLink(scalars, at: &index) else { return nil }
+                append(plain, style: .plain, to: &spans)
+                plain = ""
+                // Adjacent links to the same target cannot retain separate activation ranges.
+                guard !sameLink(spans.last?.link, label.first?.link) else { return nil }
+                spans.append(contentsOf: label)
+            } else if marker == "!", index + 1 < scalars.count, scalars[index + 1] == "[" {
+                return nil
+            } else if marker == "`" || marker == "*" || marker == "_" {
                 let runEnd = endOfRun(scalars, from: index)
                 if literalUnderscores(scalars, from: index, to: runEnd) {
                     plain.unicodeScalars.append(contentsOf: scalars[index..<runEnd])
@@ -177,6 +359,61 @@ enum HostedFeedbackMarkdown {
         append(plain, style: .plain, to: &spans)
         guard spansAlignWithCharacters(spans), !hasInlineDiff(spans) else { return nil }
         return spans
+    }
+
+    private static func readLink(_ scalars: [Unicode.Scalar], at index: inout Int) -> [Span]? {
+        let labelStart = index + 1
+        var end = labelStart
+        while end < scalars.count, scalars[end] != "]" {
+            switch scalars[end] {
+            case "\n", "[":
+                return nil
+            case "\\" where end + 1 < scalars.count && isASCIIPunctuation(scalars[end + 1]):
+                end += 2
+            case "`":
+                let openingEnd = endOfRun(scalars, from: end)
+                guard readCodeSpan(scalars, at: &end, openingEnd: openingEnd) != nil else { return nil }
+            default:
+                end += 1
+            }
+        }
+        guard end + 1 < scalars.count, scalars[end + 1] == "(",
+              var spans = parseProse(String(String.UnicodeScalarView(scalars[labelStart..<end])), allowsLinks: false),
+              !spans.isEmpty else { return nil }
+        var targetEnd = end + 2
+        guard let target = readLinkTarget(scalars, at: &targetEnd),
+              linkDestination(target) != nil else { return nil }
+        for i in spans.indices {
+            spans[i].link = target
+        }
+        index = targetEnd
+        return spans
+    }
+
+    private static func readLinkTarget(_ scalars: [Unicode.Scalar], at index: inout Int) -> String? {
+        guard index < scalars.count else { return nil }
+        if scalars[index] == "<" {
+            let start = index + 1
+            guard let close = scalars[start...].firstIndex(of: ">"),
+                  close + 1 < scalars.count, scalars[close + 1] == ")" else { return nil }
+            index = close + 2
+            return String(String.UnicodeScalarView(scalars[start..<close]))
+        }
+        let start = index
+        var depth = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            if scalar == ")" && depth == 0 {
+                let end = index
+                index += 1
+                return String(String.UnicodeScalarView(scalars[start..<end]))
+            }
+            guard !scalar.properties.isWhitespace else { return nil }
+            if scalar == "(" { depth += 1 }
+            if scalar == ")" { depth -= 1 }
+            index += 1
+        }
+        return nil
     }
 
     private static func spansAlignWithCharacters(_ spans: [Span]) -> Bool {
@@ -202,6 +439,8 @@ enum HostedFeedbackMarkdown {
         if scalar == "\\", index + 1 < scalars.count {
             let next = scalars[index + 1]
             if next == "\n" { return false }
+            // Keep an escaped issue reference in source so its escape survives editing.
+            if next == "#", index + 2 < scalars.count, (48...57).contains(scalars[index + 2].value) { return false }
             if isASCIIPunctuation(next) {
                 text.unicodeScalars.append(next)
                 index += 2
@@ -215,7 +454,7 @@ enum HostedFeedbackMarkdown {
     }
 
     private static func hasUnsupportedInline(_ text: String) -> Bool {
-        // References and links can be supplied by either provider after CommonMark parsing.
+        // Bare issue references keep their exact spelling so the provider can link them on publication.
         matches(providerSyntax, in: text)
     }
 
@@ -334,35 +573,60 @@ enum HostedFeedbackMarkdown {
         for span in spans {
             switch span.style {
             case .plain, .inlineCode:
-                append(span.text, style: span.style, to: &normalized)
+                append(span.text, style: span.style, link: span.link, to: &normalized)
             case .bold, .italic, .boldItalic:
                 // Markdown emphasis needs non-whitespace immediately inside the delimiters.
                 let scalars = span.text.unicodeScalars
                 let leading = scalars.prefix(while: \.properties.isWhitespace)
                 let remainder = scalars.dropFirst(leading.count)
                 let trailingCount = remainder.reversed().prefix(while: \.properties.isWhitespace).count
-                append(String(leading), style: .plain, to: &normalized)
-                append(String(remainder.dropLast(trailingCount)), style: span.style, to: &normalized)
-                append(String(remainder.suffix(trailingCount)), style: .plain, to: &normalized)
+                append(String(leading), style: .plain, link: span.link, to: &normalized)
+                append(String(remainder.dropLast(trailingCount)), style: span.style, link: span.link, to: &normalized)
+                append(String(remainder.suffix(trailingCount)), style: .plain, link: span.link, to: &normalized)
             }
         }
         return normalized
     }
 
-    private static func append(_ text: String, style: Style, to spans: inout [Span]) {
+    private static func sameLink(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case let (lhs?, rhs?): lhs.utf8.elementsEqual(rhs.utf8)
+        default: false
+        }
+    }
+
+    private static func append(_ text: String, style: Style, link: String? = nil, to spans: inout [Span]) {
         guard !text.isEmpty else { return }
-        if style != .inlineCode, spans.last?.style == style {
+        if style != .inlineCode, spans.last?.style == style, sameLink(spans.last?.link, link) {
             spans[spans.count - 1].text += text
         } else {
-            spans.append(Span(text: text, style: style))
+            spans.append(Span(text: text, style: style, link: link))
         }
     }
 
     private static func serializeProse(_ spans: [Span]) -> String? {
+        serializeInline(spans)?.components(separatedBy: "\n").map(escapeLiteralBlockMarker).joined(separator: "\n")
+    }
+
+    private static func serializeInline(_ spans: [Span]) -> String? {
         var source = ""
         var index = spans.startIndex
         while index < spans.endIndex {
-            let emphasis = spans[index...].prefix { emphasisWidth($0.style) > 0 }
+            if let target = spans[index].link {
+                let linked = spans[index...].prefix { sameLink($0.link, target) }
+                let label = linked.map { Span(text: $0.text, style: $0.style) }
+                guard linkDestination(target) != nil, let text = serializeInline(label),
+                      !text.unicodeScalars.contains("\n") else { return nil }
+                let destination = target.contains("(") || target.contains(")") ? "<" + target + ">" : target
+                if source.unicodeScalars.last == "!" {
+                    source.unicodeScalars.insert("\\", at: source.unicodeScalars.index(before: source.endIndex))
+                }
+                source += "[" + text + "](" + destination + ")"
+                index = linked.endIndex
+                continue
+            }
+            let emphasis = spans[index...].prefix { $0.link == nil && emphasisWidth($0.style) > 0 }
             if emphasis.isEmpty {
                 guard let markup = serialize(spans[index]) else { return nil }
                 source += markup
@@ -371,7 +635,7 @@ enum HostedFeedbackMarkdown {
                 // Adjacent emphasis runs need different delimiters. Use asterisks last when an underscore
                 // would be intraword at the right edge.
                 let next = spans.dropFirst(emphasis.endIndex).first
-                let startsWithUnderscore = emphasis.count.isMultiple(of: 2) && next?.style == .plain
+                let startsWithUnderscore = emphasis.count.isMultiple(of: 2) && next?.link == nil && next?.style == .plain
                     && !canUseDelimiter("_", before: emphasis.last?.text.unicodeScalars.last ?? " ",
                                         after: next?.text.unicodeScalars.first ?? " ", opening: false)
                 for (offset, span) in emphasis.enumerated() {
@@ -382,7 +646,7 @@ enum HostedFeedbackMarkdown {
                 index = emphasis.endIndex
             }
         }
-        return source.components(separatedBy: "\n").map(escapeLiteralBlockMarker).joined(separator: "\n")
+        return source
     }
 
     private static func escapeLiteralBlockMarker(_ line: String) -> String {

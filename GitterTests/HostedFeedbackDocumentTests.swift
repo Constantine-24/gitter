@@ -89,6 +89,30 @@ struct HostedFeedbackDocumentTests {
         #expect(stored == pasted)
     }
 
+    @Test func unsupportedTextInAHeadingCanContinueInMarkdownAndMustStillSave() {
+        var stored = "## Review"
+        let document = HostedFeedbackDocument(source: stored)
+        let editor = HostedFeedbackTextView(usingTextLayoutManager: true)
+        editor.configure(focusesOnOpen: false)
+        editor.show(document.text, mode: document.mode)
+        editor.edited = { document.edit($0, read: { stored }, write: { stored = $0 }) }
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+
+        editor.insertText(" @reviewer", replacementRange: editor.selectedRange())
+        #expect(document.problem == .format)
+        #expect(stored == "## Review")
+        #expect(document.canUseMarkdown)
+        #expect(document.selectMode(.markdown))
+        #expect(document.text.string == "## Review @reviewer")
+
+        document.publish(read: { stored }, write: { _ in })
+        #expect(document.problem == .writeRefused)
+        #expect(stored == "## Review")
+        document.publish(read: { stored }, write: { stored = $0 })
+        #expect(document.problem == nil)
+        #expect(stored == "## Review @reviewer")
+    }
+
     @Test func nativeBoldCommandUsesUnicodeSelectionAndUndo() throws {
         var stored = "_Review_ 🧪 today"
         let document = HostedFeedbackDocument(source: stored)
@@ -181,5 +205,133 @@ struct HostedFeedbackDocumentTests {
         #expect(editor.string == "完成")
         #expect(document.problem == .sourceChanged)
         #expect(stored == "Newer")
+    }
+
+    @Test func aTypedSpaceAfterHashesStartsAHeadingAndNativeReturnFinishesIt() throws {
+        var stored = ""
+        let document = HostedFeedbackDocument(source: stored)
+        let editor = HostedFeedbackTextView(usingTextLayoutManager: true)
+        editor.configure(focusesOnOpen: false)
+        editor.show(document.text, mode: document.mode)
+        editor.edited = { document.edit($0, read: { stored }, write: { stored = $0 }) }
+
+        editor.insertText("##", replacementRange: editor.selectedRange())
+        #expect(editor.string == "##")
+        editor.insertText(" ", replacementRange: editor.selectedRange())
+        editor.insertText("Follow up 🧪 #123", replacementRange: editor.selectedRange())
+
+        #expect(stored == "## Follow up 🧪 #123")
+        #expect(editor.string.trimmingCharacters(in: .newlines) == "Follow up 🧪 #123")
+        let headingFont = try #require(editor.attributedString().attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        #expect(headingFont.pointSize > NSFont.systemFontSize)
+
+        editor.insertNewline(nil)
+        editor.insertText("Plain text", replacementRange: editor.selectedRange())
+        #expect(stored == "## Follow up 🧪 #123\n\nPlain text")
+    }
+
+    @Test func nativeListAndQuoteActionsFormatWholeLinesAndContinueNumbering() throws {
+        var stored = "First 🧪\nSecond"
+        let document = HostedFeedbackDocument(source: stored)
+        let editor = HostedFeedbackTextView(usingTextLayoutManager: true)
+        editor.configure(focusesOnOpen: false)
+        editor.show(document.text, mode: document.mode)
+        editor.edited = { document.edit($0, read: { stored }, write: { stored = $0 }) }
+        let unicode = (editor.string as NSString).range(of: "🧪\nSecond")
+        editor.setSelectedRange(unicode)
+
+        editor.format(.list(ordered: false))
+        #expect(stored == "- First 🧪\n- Second")
+        let bullet = try #require(editor.attributedString().attribute(.paragraphStyle, at: 0,
+            effectiveRange: nil) as? NSParagraphStyle)
+        #expect(bullet.textLists.first?.markerFormat == .disc)
+
+        editor.format(.list(ordered: true))
+        #expect(stored == "1. First 🧪\n2. Second")
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+        editor.insertNewline(nil)
+        editor.insertText("Third", replacementRange: editor.selectedRange())
+        #expect(stored == "1. First 🧪\n2. Second\n3. Third")
+
+        editor.selectAll(nil)
+        editor.format(.quote)
+        #expect(stored == "> 1. First 🧪\n> 2. Second\n> 3. Third")
+        let quote = try #require(editor.attributedString().attribute(.paragraphStyle, at: 0,
+            effectiveRange: nil) as? NSParagraphStyle)
+        #expect(quote.headIndent > bullet.headIndent)
+    }
+
+    @Test func backspaceOnAnEmptyListItemLeavesAnIndependentParagraph() {
+        var stored = "- First"
+        let document = HostedFeedbackDocument(source: stored)
+        let editor = HostedFeedbackTextView(usingTextLayoutManager: true)
+        editor.configure(focusesOnOpen: false)
+        editor.show(document.text, mode: document.mode)
+        editor.edited = { document.edit($0, read: { stored }, write: { stored = $0 }) }
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+
+        editor.insertNewline(nil)
+        #expect(stored == "- First\n-")
+        editor.deleteBackward(nil)
+        #expect(stored == "- First")
+        #expect(editor.selectedRange().location == "First\n".utf16.count)
+        editor.insertText("Plain!", replacementRange: editor.selectedRange())
+        editor.deleteBackward(nil)
+        #expect(stored == "- First\n\nPlain")
+    }
+
+    @Test func formattingALinkWithNativeUndoRestoresNoncanonicalStructuredMarkdown() throws {
+        let original = "###  _Review_  ###\n\n+ First\n+ 🧪 second\n\n> Quoted [docs](<https://example.invalid/a>)\n\nLast\n\n"
+        var stored = original
+        let document = HostedFeedbackDocument(source: stored)
+        let editor = HostedFeedbackTextView(usingTextLayoutManager: true)
+        editor.configure(focusesOnOpen: false)
+
+        #expect(document.mode == .richText)
+        document.selectMode(.markdown)
+        #expect(document.text.string.utf8.elementsEqual(original.utf8))
+        document.selectMode(.richText)
+        editor.show(document.text, mode: document.mode)
+        editor.edited = { document.edit($0, read: { stored }, write: { stored = $0 }) }
+        let undo = try #require(editor.undoManager)
+        undo.groupsByEvent = false
+
+        editor.setSelectedRange((editor.string as NSString).range(of: "🧪 second"))
+        editor.format(.link(destination: "file:///tmp/item", label: ""))
+        #expect(stored == original)
+
+        undo.beginUndoGrouping()
+        editor.format(.link(destination: "https://example.invalid/next", label: ""))
+        undo.endUndoGrouping()
+        #expect(stored.contains("- [🧪 second](https://example.invalid/next)"))
+        #expect(document.problem == nil)
+
+        undo.undo()
+        #expect(stored.utf8.elementsEqual(original.utf8))
+        undo.redo()
+        #expect(stored.contains("- [🧪 second](https://example.invalid/next)"))
+
+        document.selectMode(.markdown)
+        #expect(document.text.string.utf8.elementsEqual(stored.utf8))
+    }
+
+    @Test func headingShortcutKeepsHashesInCodeAndPastedText() {
+        var stored = "```swift\n#\n```"
+        let document = HostedFeedbackDocument(source: stored)
+        let editor = HostedFeedbackTextView(usingTextLayoutManager: true)
+        editor.configure(focusesOnOpen: false)
+        editor.show(document.text, mode: document.mode)
+        editor.edited = { document.edit($0, read: { stored }, write: { stored = $0 }) }
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        editor.insertText(" ", replacementRange: editor.selectedRange())
+        editor.insertText("literal", replacementRange: editor.selectedRange())
+        #expect(stored == "```swift\n# literal\n```")
+
+        document.reload("")
+        stored = ""
+        editor.show(document.text, mode: document.mode)
+        editor.insertText("# pasted", replacementRange: editor.selectedRange())
+        #expect(editor.string == "# pasted")
+        #expect(stored == "\\# pasted")
     }
 }

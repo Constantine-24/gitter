@@ -135,9 +135,139 @@ struct HostedFeedbackMarkdownTests {
         #expect(Markdown.parse("```\n\n```") == nil)
     }
 
+    @Test func headingsKeepTextStylesAndLiteralHashes() {
+        let expected: [Markdown.Block] = [
+            .heading(level: 2, spans: [
+                .init(text: "Déjà ", style: .plain), .init(text: "vu", style: .bold),
+                .init(text: " 👩🏽‍💻", style: .plain)
+            ]),
+            .prose([.init(text: "##tag and #", style: .plain)]),
+            .codeBlock(text: "# Keep #123", language: nil)
+        ]
+        #expect(Markdown.parse("  ## Déjà **vu** 👩🏽‍💻 ###\n\n##tag and #\n\n```\n# Keep #123\n```") == expected)
+        #expect(Markdown.serialize(expected) == "## Déjà **vu** 👩🏽‍💻\n\n##tag and #\n\n```\n# Keep #123\n```")
+        #expect(Markdown.serialize([.heading(level: 1, spans: [.init(text: "Part #", style: .plain)])]) == "# Part \\#")
+        #expect(Markdown.serialize([.prose([.init(text: "#", style: .plain)])]) == "\\#")
+        #expect(Markdown.parse("`# Heading`") == [.prose([.init(text: "# Heading", style: .inlineCode)])])
+    }
+
+    @Test func bareIssueReferencesKeepTheirProviderSpellingInRichText() {
+        let reference: [Markdown.Span] = [.init(text: "#123", style: .plain)]
+        let followUp: [Markdown.Span] = [.init(text: "Follow up #123", style: .plain)]
+        let expected: [Markdown.Block] = [
+            .prose(reference),
+            .heading(level: 1, spans: followUp),
+            .list(orderedStart: nil, items: [followUp]),
+            .quote([.prose(followUp)])
+        ]
+        let source = "#123\n\n# Follow up #123\n\n- Follow up #123\n\n> Follow up #123"
+        #expect(Markdown.parse(source) == expected)
+        #expect(Markdown.serialize(expected)?.utf8.elementsEqual(source.utf8) == true)
+    }
+
+    @Test func flatListsKeepOrderAndInlineStyles() {
+        let first: [Markdown.Span] = [.init(text: "One", style: .bold)]
+        let second: [Markdown.Span] = [.init(text: "λ", style: .inlineCode)]
+        let ordered: [Markdown.Block] = [.list(orderedStart: 8, items: [first, second])]
+        #expect(Markdown.parse("8) **One**\n13) `λ`") == ordered)
+        #expect(Markdown.serialize(ordered) == "8. **One**\n9. `λ`")
+        let unordered: [Markdown.Block] = [.list(orderedStart: nil, items: [first, second])]
+        #expect(Markdown.parse("+ **One**\n+ `λ`") == unordered)
+        #expect(Markdown.parse("* **One**\n* `λ`") == unordered)
+        #expect(Markdown.serialize(unordered) == "- **One**\n- `λ`")
+    }
+
+    @Test func adjacentBulletAndNumberedListsRemainSeparate() {
+        let expected: [Markdown.Block] = [
+            .list(orderedStart: nil, items: [[.init(text: "First", style: .plain)]]),
+            .list(orderedStart: 1, items: [[.init(text: "Second", style: .plain)]])
+        ]
+        #expect(Markdown.parse("- First\n\n1. Second") == expected)
+        #expect(Markdown.parse("- First\n1. Second") == expected)
+        #expect(Markdown.serialize(expected) == "- First\n\n1. Second")
+    }
+
+    @Test func explicitQuoteLinesKeepParagraphsAndFormatting() {
+        let expected: [Markdown.Block] = [.quote([
+            .prose([.init(text: "First line\nsecond line", style: .plain)]),
+            .prose([.init(text: "Second paragraph", style: .italic)]),
+            .heading(level: 3, spans: [.init(text: "Details", style: .plain)]),
+            .list(orderedStart: nil, items: [[.init(text: "One", style: .plain)]])
+        ])]
+        let source = "> First line\n> second line\n>\n> *Second paragraph*\n>\n> ### Details\n>\n> - One"
+        #expect(Markdown.parse(source) == expected)
+        #expect(Markdown.serialize(expected) == source)
+    }
+
+    @Test func unfinishedEditorBlocksHaveRoundTrippableSource() {
+        let examples: [(Markdown.Block, String)] = [
+            (.heading(level: 1, spans: []), "# "),
+            (.quote([]), ">"),
+            (.list(orderedStart: nil, items: [[]]), "-"),
+            (.list(orderedStart: 1, items: [[]]), "1.")
+        ]
+        for (block, source) in examples {
+            #expect(Markdown.parse(source) == [block])
+            #expect(Markdown.serialize([block]) == source)
+        }
+    }
+
+    @Test func inlineLinksKeepLabelStylesAndUnicodeBytes() {
+        let target = "https://example.test/guide?q=coffee&lang=fr#part"
+        let expected: [Markdown.Block] = [.prose([
+            .init(text: "See ", style: .plain),
+            .init(text: "cafe\u{0301} ", style: .plain, link: target),
+            .init(text: "notes", style: .bold, link: target),
+            .init(text: " and ", style: .plain, link: target),
+            .init(text: "x]y", style: .inlineCode, link: target),
+            .init(text: ".", style: .plain)
+        ])]
+        let source = "See [cafe\u{0301} **notes** and `x]y`](\(target))."
+        #expect(Markdown.parse(source) == expected)
+        #expect(Markdown.serialize(expected)?.utf8.elementsEqual(source.utf8) == true)
+        let parentheses = "https://example.test/(section)"
+        let link: [Markdown.Block] = [.prose([.init(text: "Read", style: .plain, link: parentheses)])]
+        #expect(Markdown.parse("[Read](\(parentheses))") == link)
+        #expect(Markdown.serialize(link) == "[Read](<\(parentheses)>)")
+        #expect(Markdown.linkDestination("HTTPS://example.test/caf%C3%A9")?.host() == "example.test")
+    }
+
+    @Test func distinctUnicodeLinkDestinationsKeepTheirOwnBytes() {
+        let composed = "https://example.test/café"
+        let decomposed = "https://example.test/cafe\u{0301}"
+        let expected: [Markdown.Block] = [.prose([
+            .init(text: "Read", style: .plain, link: composed),
+            .init(text: "More", style: .plain, link: decomposed)
+        ])]
+        let source = "[Read](\(composed))[More](\(decomposed))"
+        #expect(Markdown.parse(source) == expected)
+        #expect(Markdown.serialize(expected)?.utf8.elementsEqual(source.utf8) == true)
+        #expect(Markdown.linkDestination(composed)?.absoluteString == "https://example.test/caf%C3%A9")
+        #expect(Markdown.linkDestination(decomposed)?.absoluteString == "https://example.test/cafe%CC%81")
+    }
+
     @Test(arguments: [
-        "# Heading", "Heading\n=====", "Title\n--", "> A quote", "1. item", "- [ ] task", "    indented code", "before\n***\nafter",
-        "| A | B |\n| --- | --- |", "[link](https://example.test)", "![image](url)", "<b>html</b>",
+        "", "/relative", "//example.test", "https:example.test", "https:///no-host", "https://",
+        "javascript:alert(1)", "data:text/html;base64,broken", "file:///tmp/test", "mailto:test@example.test",
+        "https://example.test/bad%escape", "https://user:password@example.test", "https://example.test/a b",
+        "https://example.test/&#x2F;", "https://example.test/\\path", "https://%2Fexample.test",
+        "https://%00example.test", "https://example.test/{malformed}"
+    ])
+    func unsupportedLinkDestinationsStayInSource(_ destination: String) {
+        #expect(Markdown.linkDestination(destination) == nil)
+        #expect(Markdown.parse("[Read](\(destination))") == nil)
+        #expect(Markdown.serialize([.prose([.init(text: "Read", style: .plain, link: destination)])]) == nil)
+    }
+
+    @Test(arguments: [
+        "Heading\n=====", "Title\n--", "- [ ] task", "    indented code", "before\n***\nafter",
+        "| A | B |\n| --- | --- |", "![image](url)", "<b>html</b>",
+        ##"\#123"##, ##"## See \#123"##, "See repo#123", "#", "##",
+        "- One\n  - Nested", "- One\n  continuation", "- One\n\n- Two", "Text\n2. Not an interruption",
+        "> Quote\nlazy continuation", "> [!NOTE]\n> Special quote",
+        #"![image](https://example.test/image)"#, #"[link](https://example.test "title")"#,
+        "[part][ref]", "[a [nested](https://example.test)](https://example.test/outer)",
+        "🇦[🇧🇨](https://example.test)", "[one](https://example.test)[two](https://example.test)",
         "before  \nafter", "before\\\nafter", "a &amp; b", "Some ~text~", "Some ~~text~~",
         "See https://example.test", "See www.example.test", "See ftp://example.test", "team@example.test",
         "Hello :wave:", "GitHub PR GH-17", "GitLab issue GL-17", "{+ new **text** +}", "{- removed -}",

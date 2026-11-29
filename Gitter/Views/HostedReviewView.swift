@@ -6,6 +6,8 @@ struct HostedReviewView: View {
     @State private var disclosure = WorkingCopyReviewDisclosure()
     @State private var draftEditor: HostedDraftEditor.Context?
     @State private var reanchoring: HostedDraft?
+    @State private var deletion: HostedDraft?
+    @State private var expandedFeedback: Set<HostedReviewInlineFeedback.RowID> = []
 
     let session: HostedReviewSession
     let bannerHeight: CGFloat
@@ -69,15 +71,26 @@ struct HostedReviewView: View {
                 submit: { session.submitRequestLink($0, presented: link) },
                 cancel: { session.cancelRequestLink(link) })
         }
+        .alert(HostedReviewWording.deletePrompt, isPresented: Binding(
+            get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+        ), presenting: deletion) { draft in
+            Button(HostedReviewWording.deleteDraft, role: .destructive) {
+                Task { await session.deleteDraft(draft) }
+            }
+            Button(HostedReviewWording.cancel, role: .cancel) {}
+        } message: { draft in
+            Text(verbatim: HostedReviewWording.location(draft.anchor))
+        }
         .onChange(of: session.project) {
-            reanchoring = nil
+            resetFeedback()
             disclosure = WorkingCopyReviewDisclosure()
         }
-        .onChange(of: session.connection) { reanchoring = nil }
+        .onChange(of: session.connection) { resetFeedback() }
         .onChange(of: session.number) {
-            reanchoring = nil
+            resetFeedback()
             disclosure = WorkingCopyReviewDisclosure()
         }
+        .onChange(of: session.snapshot?.revision) { expandedFeedback.removeAll() }
     }
 
     private var sidebar: some View {
@@ -214,6 +227,19 @@ struct HostedReviewView: View {
                         Text(verbatim: WorktreeWording.displayPath(node.name))
                             .lineLimit(1)
                             .truncationMode(.middle)
+                        if let feedback = session.inlineFeedback.files[id] {
+                            Spacer(minLength: 0)
+                            Label {
+                                Text(feedback.count, format: .number).monospacedDigit()
+                            } icon: {
+                                Image(systemName: "text.bubble")
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .accessibilityLabel(HostedReviewWording.inlineFeedbackDetails(
+                                threads: feedback.threadCount, drafts: feedback.draftCount))
+                        }
                     }
                     .help(WorktreeWording.displayPath(String(decoding: id, as: UTF8.self)))
                     .accessibilityElement(children: .combine)
@@ -259,8 +285,8 @@ struct HostedReviewView: View {
                 Divider()
                 HSplitView {
                     fileDetail(snapshot).frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
-                    HostedReviewFeedbackView(session: session, snapshot: snapshot, browserURL: browserURL,
-                        editDraft: editDraft, moveDraft: { reanchoring = $0 })
+                    HostedReviewFeedbackView(session: session, snapshot: snapshot,
+                        feedback: session.inlineFeedback, draftActions: draftActions)
                         .frame(minWidth: 270, idealWidth: 310, maxHeight: .infinity)
                         .layoutPriority(-1)
                 }
@@ -332,8 +358,11 @@ struct HostedReviewView: View {
                 .padding(10)
                 Divider()
                 if let diff = file.parsedDiff, !diff.hunks.isEmpty {
-                    HostedReviewDiffView(diff: diff, lineComments: { commentActions($0, in: file) })
-                        .id(FileRevision(path: Data(file.displayPath.utf8), revision: snapshot.revision))
+                    let path = Data(file.displayPath.utf8)
+                    HostedReviewDiffView(diff: diff, lineComments: { commentActions($0, in: file) },
+                        rows: session.inlineFeedback.files[path]?.rows ?? [:], draftActions: draftActions,
+                        expanded: $expandedFeedback)
+                        .id(FileRevision(path: path, revision: snapshot.revision))
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(verbatim: file.omission ?? HostedReviewWording.patchUnavailable)
@@ -361,6 +390,17 @@ struct HostedReviewView: View {
         let path = project.path.split(separator: "/").map(String.init)
         let route = project.provider == .gitHub ? ["pull"] : ["-", "merge_requests"]
         return (path + route + [String(number)]).reduce(project.baseURL) { $0.appendingPathComponent($1) }
+    }
+
+    private var draftActions: HostedReviewDraftActions {
+        HostedReviewDraftActions(canEdit: session.canEdit, browserURL: browserURL, edit: editDraft,
+            move: { reanchoring = $0 }, remove: { deletion = $0 })
+    }
+
+    private func resetFeedback() {
+        reanchoring = nil
+        deletion = nil
+        expandedFeedback.removeAll()
     }
 
     private func editDraft(_ draft: HostedDraft?) {
@@ -448,6 +488,10 @@ private struct HostedReviewRequestLinkSheet: View {
 private struct HostedReviewDiffView: View {
     let diff: FileDiff
     let lineComments: (DiffLine) -> [DiffLineCommentAction]
+    let rows: [DiffLine.ID: HostedReviewInlineFeedback.Row]
+    let draftActions: HostedReviewDraftActions
+    @Binding var expanded: Set<HostedReviewInlineFeedback.RowID>
+
     @State private var colours: DiffSyntax.Colours = [:]
 
     var body: some View {
@@ -455,7 +499,7 @@ private struct HostedReviewDiffView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(diff.hunks) { hunk in
                     DiffHunkView(file: diff, hunk: hunk, canStage: false, canCopy: false, tokens: colours[diff.id],
-                        selection: .constant(DiffLineSelection()), lineComments: lineComments)
+                        selection: .constant(DiffLineSelection()), lineComments: lineComments, hostedFeedback: feedback(for:))
                 }
             }
         }
@@ -464,6 +508,57 @@ private struct HostedReviewDiffView: View {
             let tokens = await DiffSyntax.reviewColours(for: [diff])
             if !Task.isCancelled { colours = tokens }
         }
+    }
+
+    private func feedback(for line: DiffLine) -> HostedReviewLineFeedback? {
+        guard let row = rows[line.id] else { return nil }
+        return HostedReviewLineFeedback(row: row, actions: draftActions,
+            isExpanded: expanded.contains(row.id), toggle: {
+                if expanded.contains(row.id) { expanded.remove(row.id) }
+                else { expanded.insert(row.id) }
+            })
+    }
+}
+
+@MainActor
+struct HostedReviewLineFeedback {
+    let row: HostedReviewInlineFeedback.Row
+    let actions: HostedReviewDraftActions
+    let isExpanded: Bool
+    let toggle: () -> Void
+
+    private var title: String {
+        HostedReviewWording.inlineFeedbackLabel(isExpanded: isExpanded, oldLine: row.id.oldLine, newLine: row.id.newLine)
+    }
+
+    private var details: String {
+        HostedReviewWording.inlineFeedbackDetails(threads: row.threads.count, drafts: row.drafts.count)
+    }
+
+    var marker: some View {
+        Button(action: toggle) {
+            HStack(spacing: 3) {
+                Image(systemName: isExpanded ? "text.bubble.fill" : "text.bubble")
+                Text(row.count, format: .number).monospacedDigit()
+            }
+            .font(.caption.weight(.medium))
+            .fixedSize()
+            .padding(.horizontal, 4)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.primary)
+        .help(details)
+        .accessibilityLabel(title)
+        .accessibilityValue(details)
+    }
+
+    var cards: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(row.threads) { thread in HostedDiscussionCard(thread: thread) }
+            ForEach(row.drafts) { draft in HostedSavedDraftCard(draft: draft, actions: actions) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 }
 

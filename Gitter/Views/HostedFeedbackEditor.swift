@@ -15,6 +15,10 @@ struct HostedFeedbackEditor: View {
     @State private var language: String?
     @State private var isComposing = false
     @State private var confirmsDiscard = false
+    @State private var showsLink = false
+    @State private var linkLabel = ""
+    @State private var linkDestination = ""
+    @State private var linkNeedsLabel = false
 
     init(source: Binding<String>, blocksSubmission: Binding<Bool>, title: String, prompt: String, height: CGFloat,
          canEdit: Bool = true, focusesOnOpen: Bool = false) {
@@ -65,6 +69,18 @@ struct HostedFeedbackEditor: View {
                 isComposing = false
                 updateSubmissionGate()
             }
+        }
+        .alert(HostedFeedbackFormattingWording.link, isPresented: $showsLink) {
+            if linkNeedsLabel {
+                TextField(HostedFeedbackFormattingWording.linkLabel, text: $linkLabel)
+            }
+            TextField(HostedFeedbackFormattingWording.linkAddress, text: $linkDestination)
+            Button(HostedReviewWording.cancel, role: .cancel) {}
+            Button(HostedFeedbackFormattingWording.applyLink) {
+                commands.textView?.format(.link(destination: linkDestination, label: linkLabel))
+            }
+            .disabled(HostedFeedbackMarkdown.linkDestination(linkDestination) == nil
+                || (linkNeedsLabel && linkLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
     }
 
@@ -127,11 +143,44 @@ struct HostedFeedbackEditor: View {
                 formatButton(HostedReviewWording.codeBlock, icon: "curlybraces", command: .codeBlock)
                 formatButton(HostedReviewWording.bold, icon: "bold", command: .bold)
                 formatButton(HostedReviewWording.italic, icon: "italic", command: .italic)
+                formatMenu
             }
             .buttonStyle(.borderless)
             .disabled(!canEdit || isComposing)
             .fixedSize()
         }
+    }
+
+    private var formatMenu: some View {
+        Menu {
+            Menu(HostedFeedbackFormattingWording.heading) {
+                ForEach(1...6, id: \.self) { level in
+                    Button(HostedFeedbackFormattingWording.heading(level)) { commands.textView?.format(.heading(level)) }
+                }
+            }
+            Button(HostedFeedbackFormattingWording.paragraph) { commands.textView?.format(.paragraph) }
+            Divider()
+            Button(HostedFeedbackFormattingWording.bullets) { commands.textView?.format(.list(ordered: false)) }
+            Button(HostedFeedbackFormattingWording.numbered) { commands.textView?.format(.list(ordered: true)) }
+            Button(HostedFeedbackFormattingWording.quote) { commands.textView?.format(.quote) }
+            Divider()
+            Button(HostedFeedbackFormattingWording.link) {
+                guard let view = commands.textView, let link = view.linkSelection else { return }
+                linkDestination = link.destination ?? ""
+                linkLabel = ""
+                linkNeedsLabel = link.range.length == 0
+                showsLink = true
+            }
+            Button(HostedFeedbackFormattingWording.removeLink) { commands.textView?.format(.removeLink) }
+        } label: {
+            Label(HostedFeedbackFormattingWording.format, systemImage: "textformat")
+                .labelStyle(.iconOnly)
+                .font(.system(size: 11, weight: .medium))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(HostedFeedbackFormattingWording.format)
+        .accessibilityLabel(HostedFeedbackFormattingWording.format)
     }
 
     private var modeMenu: some View {
@@ -195,6 +244,21 @@ struct HostedFeedbackEditor: View {
     }
 }
 
+private enum HostedFeedbackFormattingWording {
+    static let format = "Format"
+    static let heading = "Heading"
+    static func heading(_ level: Int) -> String { "Heading \(level)" }
+    static let paragraph = "Paragraph"
+    static let bullets = "Bulleted List"
+    static let numbered = "Numbered List"
+    static let quote = "Block Quote"
+    static let link = "Link"
+    static let linkLabel = "Link text"
+    static let linkAddress = "HTTP or HTTPS address"
+    static let applyLink = "Apply Link"
+    static let removeLink = "Remove Link"
+}
+
 @MainActor
 @Observable
 final class HostedFeedbackDocument {
@@ -227,10 +291,10 @@ final class HostedFeedbackDocument {
     }
 
     var canUseMarkdown: Bool {
-        mode == .markdown || problem != .format || HostedFeedbackMarkup.isPlain(text)
+        mode == .markdown || problem != .format || markdownRecovery != nil
     }
 
-    /// Return true when an explicit switch to Markdown takes a pending plain edit as source.
+    /// Return true when an explicit switch to Markdown recovers a pending edit as source.
     @discardableResult
     func selectMode(_ mode: Mode) -> Bool {
         guard mode != self.mode else { return false }
@@ -238,8 +302,8 @@ final class HostedFeedbackDocument {
             show(markdown, preferred: mode)
             return false
         }
-        guard mode == .markdown, HostedFeedbackMarkup.isPlain(text) else { return false }
-        show(text.string, preferred: .markdown)
+        guard mode == .markdown, let markdownRecovery else { return false }
+        show(markdownRecovery, preferred: .markdown)
         return true
     }
 
@@ -296,6 +360,12 @@ final class HostedFeedbackDocument {
         return HostedFeedbackMarkdown.serialize(blocks)
     }
 
+    private var markdownRecovery: String? {
+        if HostedFeedbackMarkup.isPlain(text) { return text.string }
+        guard let blocks = HostedFeedbackMarkup.blocks(in: text) else { return nil }
+        return HostedFeedbackMarkdown.draftSource(blocks)
+    }
+
     private func show(_ markdown: String, preferred: Mode) {
         if preferred == .richText, let blocks = HostedFeedbackMarkdown.parse(markdown) {
             mode = .richText
@@ -348,7 +418,10 @@ private final class HostedFeedbackCommands {
 
 @MainActor
 final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
-    enum Command { case bold, italic, inlineCode, codeBlock }
+    enum Command: Equatable {
+        case bold, italic, inlineCode, codeBlock, paragraph, heading(Int), list(ordered: Bool), quote
+        case link(destination: String, label: String), removeLink
+    }
 
     static let writingInset = NSSize(width: 5, height: 7)
     static let linePadding: CGFloat = 5
@@ -379,6 +452,7 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
         textContainer?.widthTracksTextView = true
         textContainerInset = Self.writingInset
         textContainer?.lineFragmentPadding = Self.linePadding
+        textContentStorage?.includesTextListMarkers = false
         isAutomaticLinkDetectionEnabled = false
         isAutomaticDataDetectionEnabled = false
         isAutomaticQuoteSubstitutionEnabled = false
@@ -439,10 +513,80 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        if let inserted = insertString as? String, inserted == " ", applyHeadingShortcut(replacementRange) { return }
         inputDepth += 1
         super.insertText(insertString, replacementRange: replacementRange)
         inputDepth -= 1
         finishCompositionIfNeeded()
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        guard canFormat, let storage = textStorage, codeAtSelection == nil else {
+            super.insertNewline(sender)
+            return
+        }
+        let selection = selectedRange()
+        let line = HostedFeedbackMarkup.line(in: storage, at: selection.location)
+        let block = HostedFeedbackMarkup.context(in: storage, at: line.location)
+        let body = HostedFeedbackMarkup.body(of: line, in: storage)
+        guard !block.isPlain, NSMaxRange(selection) <= NSMaxRange(body) else {
+            super.insertNewline(sender)
+            return
+        }
+        if body.length == 0 {
+            leaveEmptyBlock(block, at: line)
+            return
+        }
+        let next: HostedFeedbackBlock
+        if case .heading = block.kind { next = HostedFeedbackBlock(quoteDepth: block.quoteDepth) } else { next = block }
+        let before = NSRange(location: line.location, length: selection.location - line.location)
+        let after = NSRange(location: NSMaxRange(selection), length: NSMaxRange(body) - NSMaxRange(selection))
+        let replacement = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: before))
+        replacement.append(HostedFeedbackMarkup.lineBreak(in: block))
+        replacement.append(HostedFeedbackMarkup.styled(storage.attributedSubstring(from: after), as: next))
+        if line.length != body.length || (after.length == 0 && !next.isPlain) {
+            replacement.append(HostedFeedbackMarkup.lineBreak(in: next))
+        }
+        replace(line, with: replacement, selection: NSRange(location: selection.location + 1, length: 0))
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        if canFormat, codeAtSelection == nil, let storage = textStorage, selectedRange().length == 0 {
+            let line = HostedFeedbackMarkup.line(in: storage, at: selectedRange().location)
+            let block = HostedFeedbackMarkup.context(in: storage, at: line.location)
+            if !block.isPlain, line.location == selectedRange().location,
+               HostedFeedbackMarkup.body(of: line, in: storage).length == 0 {
+                leaveEmptyBlock(block, at: line)
+                return
+            }
+        }
+        super.deleteBackward(sender)
+    }
+
+    private func leaveEmptyBlock(_ block: HostedFeedbackBlock, at line: NSRange) {
+        let depth = block.kind == .prose ? max(0, block.quoteDepth - 1) : block.quoteDepth
+        let replacement = HostedFeedbackMarkup.lineBreak(in: HostedFeedbackBlock(quoteDepth: depth))
+        replace(line, with: replacement, selection: NSRange(location: line.location, length: 0))
+    }
+
+    private func applyHeadingShortcut(_ replacementRange: NSRange) -> Bool {
+        guard canFormat, beforeComposition == nil, codeAtSelection == nil, let storage = textStorage else { return false }
+        let selection = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
+        guard selection.length == 0 else { return false }
+        let line = HostedFeedbackMarkup.line(in: storage, at: selection.location)
+        let block = HostedFeedbackMarkup.context(in: storage, at: line.location)
+        guard block.kind == .prose else { return false }
+        let prefix = NSRange(location: line.location, length: selection.location - line.location)
+        guard (1...6).contains(prefix.length),
+              (storage.string as NSString).substring(with: prefix).utf8.allSatisfy({ $0 == 35 }),
+              HostedFeedbackMarkup.isPlain(storage.attributedSubstring(from: prefix), ignoringBlock: true)
+        else { return false }
+        let heading = HostedFeedbackBlock(.heading(prefix.length), quoteDepth: block.quoteDepth)
+        let body = NSRange(location: selection.location, length: NSMaxRange(line) - selection.location)
+        let replacement = body.length == 0 ? HostedFeedbackMarkup.lineBreak(in: heading)
+            : HostedFeedbackMarkup.styled(storage.attributedSubstring(from: body), as: heading)
+        replace(line, with: replacement, selection: NSRange(location: line.location, length: 0))
+        return true
     }
 
     private func finishCompositionIfNeeded() {
@@ -481,6 +625,7 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
 
     // AppKit does not send textDidChange when undo changes only attributes.
     @objc private func undoStateChanged() {
+        updateTypingAttributes()
         reportEdit()
     }
 
@@ -496,20 +641,34 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
         reportSelection()
     }
 
+    private var canFormat: Bool {
+        isEditable && mode == .richText && selectedRanges.count == 1 && !hasMarkedText() && beforeComposition == nil
+    }
+
     func format(_ command: Command) {
-        guard isEditable, mode == .richText, selectedRanges.count == 1,
-              !hasMarkedText(), let storage = textStorage else { return }
+        guard canFormat, let storage = textStorage else { return }
         let selection = selectedRange()
-        if command == .codeBlock {
+        switch command {
+        case .codeBlock:
             formatCodeBlock(in: storage, selection: selection)
-        } else if !HostedFeedbackMarkup.containsCode(in: storage, range: selection), codeAtSelection == nil {
-            formatInline(command, in: storage, selection: selection)
+        case .paragraph, .heading, .list, .quote:
+            formatBlocks(command, in: storage, selection: selection)
+        case .link(let destination, let label):
+            if HostedFeedbackMarkdown.linkDestination(destination) != nil {
+                formatLink(destination, label: label, in: storage)
+            }
+        case .removeLink:
+            formatLink(nil, label: "", in: storage)
+        case .bold, .italic, .inlineCode:
+            if !HostedFeedbackMarkup.containsCode(in: storage, range: selection), codeAtSelection == nil {
+                formatInline(command, in: storage, selection: selection)
+            }
         }
         focusEditor()
     }
 
     func setLanguage(_ language: String) {
-        guard isEditable, let storage = textStorage, let (code, range) = codeAtSelection,
+        guard canFormat, let storage = textStorage, let (code, range) = codeAtSelection,
               language != (code.language ?? "") else { return }
         let replacement = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
         replacement.addAttribute(.hostedCode, value: HostedFeedbackCode(language: language.isEmpty ? nil : language),
@@ -520,7 +679,10 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
     private func formatInline(_ command: Command, in storage: NSAttributedString, selection: NSRange) {
         if selection.length == 0 {
             let current = HostedFeedbackMarkup.style(in: typingAttributes)
-            typingAttributes = HostedFeedbackMarkup.attributes(toggling(command, on: current, remove: has(command, current)))
+            typingAttributes = HostedFeedbackMarkup.attributes(
+                toggling(command, on: current, remove: has(command, current)),
+                block: HostedFeedbackMarkup.context(in: typingAttributes),
+                link: typingAttributes[.hostedLink] as? String)
             return
         }
         let replacement = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: selection))
@@ -535,19 +697,102 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
         let original = NSAttributedString(attributedString: replacement)
         original.enumerateAttributes(in: range) { attributes, range, _ in
             let style = toggling(command, on: HostedFeedbackMarkup.style(in: attributes), remove: remove)
-            replacement.setAttributes(HostedFeedbackMarkup.attributes(style), range: range)
+            replacement.setAttributes(HostedFeedbackMarkup.attributes(style,
+                block: HostedFeedbackMarkup.context(in: attributes), link: attributes[.hostedLink] as? String), range: range)
         }
         replace(selection, with: replacement, selection: selection)
+    }
+
+    private func formatBlocks(_ command: Command, in storage: NSAttributedString, selection: NSRange) {
+        let start = HostedFeedbackMarkup.line(in: storage, at: selection.location)
+        let last = HostedFeedbackMarkup.line(in: storage, at: max(selection.location, NSMaxRange(selection) - 1))
+        let range = NSUnionRange(start, last)
+        guard !HostedFeedbackMarkup.containsCode(in: storage, range: range), codeAtSelection == nil else { return }
+        let first = HostedFeedbackMarkup.context(in: storage, at: start.location)
+        let replacement = NSMutableAttributedString()
+        var lastContext: HostedFeedbackBlock?
+        var line = start
+        while true {
+            let old = HostedFeedbackMarkup.context(in: storage, at: line.location)
+            let block: HostedFeedbackBlock
+            switch command {
+            case .paragraph:
+                block = .plain
+            case .heading(let level):
+                block = HostedFeedbackBlock(.heading(level), quoteDepth: old.quoteDepth)
+            case .list(let ordered):
+                if let lastContext, lastContext.quoteDepth == old.quoteDepth {
+                    block = lastContext
+                } else {
+                    block = HostedFeedbackBlock(.list(ordered ? 1 : nil), quoteDepth: old.quoteDepth)
+                }
+            case .quote:
+                let depth = first.quoteDepth > 0 ? max(0, old.quoteDepth - 1) : max(1, old.quoteDepth)
+                block = HostedFeedbackBlock(old.kind, quoteDepth: depth, list: old.textList)
+            default:
+                return
+            }
+            if line.length == 0, !block.isPlain {
+                replacement.append(HostedFeedbackMarkup.lineBreak(in: block))
+            } else {
+                replacement.append(HostedFeedbackMarkup.styled(storage.attributedSubstring(from: line), as: block))
+            }
+            if line == last { break }
+            lastContext = block
+            line = HostedFeedbackMarkup.line(in: storage, at: NSMaxRange(line))
+        }
+        replace(range, with: replacement, selection: selection)
+    }
+
+    var linkSelection: (range: NSRange, destination: String?)? {
+        guard canFormat, let storage = textStorage, codeAtSelection == nil else { return nil }
+        let selection = selectedRange()
+        let line = HostedFeedbackMarkup.line(in: storage, at: selection.location)
+        let body = HostedFeedbackMarkup.body(of: line, in: storage)
+        guard NSMaxRange(selection) <= NSMaxRange(body),
+              !HostedFeedbackMarkup.containsCode(in: storage, range: selection) else { return nil }
+        if body.length == 0 { return (selection, nil) }
+        var effective = NSRange()
+        let index = min(selection.location, NSMaxRange(body) - 1)
+        let destination = storage.attribute(.hostedLink, at: index, longestEffectiveRange: &effective, in: body) as? String
+        guard selection.length == 0, destination != nil else { return (selection, destination) }
+        return (effective, destination)
+    }
+
+    private func formatLink(_ destination: String?, label: String, in storage: NSAttributedString) {
+        guard let selection = linkSelection else { return }
+        let range = selection.range
+        let replacement: NSAttributedString
+        if range.length == 0 {
+            guard let destination, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !label.unicodeScalars.contains(where: CharacterSet.newlines.contains) else { return }
+            replacement = NSAttributedString(string: label, attributes: HostedFeedbackMarkup.attributes(.plain,
+                block: HostedFeedbackMarkup.context(in: typingAttributes), link: destination))
+        } else {
+            let original = storage.attributedSubstring(from: range)
+            let updated = NSMutableAttributedString(attributedString: original)
+            original.enumerateAttributes(in: NSRange(location: 0, length: range.length)) { attributes, range, _ in
+                updated.setAttributes(HostedFeedbackMarkup.attributes(HostedFeedbackMarkup.style(in: attributes),
+                    block: HostedFeedbackMarkup.context(in: attributes), link: destination), range: range)
+            }
+            replacement = updated
+        }
+        replace(range, with: replacement, selection: NSRange(location: range.location, length: replacement.length))
     }
 
     private func formatCodeBlock(in storage: NSAttributedString, selection: NSRange) {
         if let (_, range) = codeAtSelection {
             let replacement = NSAttributedString(string: storage.attributedSubstring(from: range).string,
-                attributes: HostedFeedbackMarkup.attributes(.plain))
+                attributes: HostedFeedbackMarkup.attributes(.plain,
+                    block: HostedFeedbackMarkup.context(in: storage, at: range.location)))
             replace(range, with: replacement, selection: selection)
             return
         }
         guard !HostedFeedbackMarkup.containsCode(in: storage, range: selection) else { return }
+        let line = HostedFeedbackMarkup.line(in: storage, at: selection.location)
+        let block = HostedFeedbackMarkup.context(in: storage, at: line.location)
+        guard block.isPlain, HostedFeedbackMarkup.isPlain(storage.attributedSubstring(from: selection),
+            ignoringInline: true) else { return }
         let raw = storage.string as NSString
         let before = selection.location > 0 && raw.character(at: selection.location - 1) != 10 ? "\n\n" : ""
         let after = NSMaxRange(selection) < raw.length && raw.character(at: NSMaxRange(selection)) != 10 ? "\n" : ""
@@ -564,6 +809,7 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
         guard shouldChangeText(in: range, replacementString: replacement.string) else { return }
         storage.replaceCharacters(in: range, with: replacement)
         setSelectedRange(selection)
+        updateTypingAttributes()
         didChangeText()
         breakUndoCoalescing()
     }
@@ -586,9 +832,18 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
     private func updateTypingAttributes() {
         guard selectedRange().length == 0 else { return }
         if let (code, _) = codeAtSelection {
-            typingAttributes = HostedFeedbackMarkup.attributes(code)
-        } else if typingAttributes[.hostedCode] != nil || mode == .markdown {
+            let block = textStorage.map { HostedFeedbackMarkup.context(in: $0, at: selectedRange().location) } ?? .plain
+            typingAttributes = HostedFeedbackMarkup.attributes(code, block: block)
+        } else if mode == .markdown {
             typingAttributes = HostedFeedbackMarkup.attributes(.plain)
+        } else if let storage = textStorage {
+            let location = selectedRange().location
+            let line = HostedFeedbackMarkup.line(in: storage, at: location)
+            let block = HostedFeedbackMarkup.context(in: storage, at: line.location)
+            let style = typingAttributes[.hostedCode] == nil ? HostedFeedbackMarkup.style(in: typingAttributes) : .plain
+            let link = location < NSMaxRange(HostedFeedbackMarkup.body(of: line, in: storage))
+                ? storage.attribute(.hostedLink, at: location, effectiveRange: nil) as? String : nil
+            typingAttributes = HostedFeedbackMarkup.attributes(style, block: block, link: link)
         }
     }
 
@@ -597,7 +852,7 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
         case .bold: style == .bold || style == .boldItalic
         case .italic: style == .italic || style == .boldItalic
         case .inlineCode: style == .inlineCode
-        case .codeBlock: false
+        default: false
         }
     }
 
@@ -623,10 +878,40 @@ private final class HostedFeedbackCode: NSObject {
     }
 }
 
+/// Carries the Markdown meaning independently of visual attributes added by TextKit.
+@MainActor
+private final class HostedFeedbackBlock: NSObject {
+    enum Kind: Equatable {
+        case prose
+        case heading(Int)
+        case list(Int?)
+    }
+
+    static let plain = HostedFeedbackBlock()
+    let kind: Kind
+    let quoteDepth: Int
+    let textList: NSTextList?
+
+    init(_ kind: Kind = .prose, quoteDepth: Int = 0, list: NSTextList? = nil) {
+        self.kind = kind
+        self.quoteDepth = quoteDepth
+        if case .list(let start) = kind {
+            let format: NSTextList.MarkerFormat = start == nil ? .disc : .init(rawValue: "{decimal}.")
+            textList = list ?? NSTextList(markerFormat: format, options: [], startingItemNumber: start ?? 1)
+        } else {
+            textList = nil
+        }
+    }
+
+    var isPlain: Bool { kind == .prose && quoteDepth == 0 }
+}
+
 private extension NSAttributedString.Key {
     static let hostedStyle = Self("Gitter.HostedFeedbackStyle")
     static let hostedCode = Self("Gitter.HostedFeedbackCode")
     static let hostedFenceEnd = Self("Gitter.HostedFeedbackFenceEnd")
+    static let hostedBlock = Self("Gitter.HostedFeedbackBlock")
+    static let hostedLink = Self("Gitter.HostedFeedbackLink")
 }
 
 @MainActor
@@ -635,30 +920,64 @@ private enum HostedFeedbackMarkup {
     typealias Span = HostedFeedbackMarkdown.Span
     typealias Style = HostedFeedbackMarkdown.Style
 
-    static func attributed(_ blocks: [Block]) -> NSAttributedString {
+    static func attributed(_ blocks: [Block], quoteDepth: Int = 0) -> NSAttributedString {
+        let prose = HostedFeedbackBlock(quoteDepth: quoteDepth)
         let text = NSMutableAttributedString()
-        for (index, block) in blocks.enumerated() {
-            if index > 0 {
-                let separator: String
-                if case .codeBlock = blocks[index - 1] { separator = "\n" } else { separator = "\n\n" }
-                text.append(NSAttributedString(string: separator, attributes: attributes(.plain)))
+        for block in blocks {
+            if text.length > 0 {
+                let endsLine = (text.string as NSString).character(at: text.length - 1) == 10
+                text.append(NSAttributedString(string: endsLine ? "\n" : "\n\n", attributes: attributes(.plain, block: prose)))
             }
             switch block {
             case .prose(let spans):
-                for span in spans {
-                    text.append(NSAttributedString(string: span.text, attributes: attributes(span.style)))
+                text.append(attributed(spans, as: prose))
+            case .heading(let level, let spans):
+                let heading = HostedFeedbackBlock(.heading(level), quoteDepth: quoteDepth)
+                text.append(spans.isEmpty ? lineBreak(in: heading) : attributed(spans, as: heading))
+            case .list(let start, let items):
+                let list = HostedFeedbackBlock(.list(start), quoteDepth: quoteDepth)
+                for (index, spans) in items.enumerated() {
+                    text.append(attributed(spans, as: list))
+                    if index + 1 < items.count || spans.isEmpty { text.append(lineBreak(in: list)) }
+                }
+            case .quote(let nested):
+                if nested.isEmpty {
+                    text.append(lineBreak(in: HostedFeedbackBlock(quoteDepth: quoteDepth + 1)))
+                } else {
+                    text.append(attributed(nested, quoteDepth: quoteDepth + 1))
                 }
             case .codeBlock(let content, let language):
-                text.append(code(content, language: language))
+                text.append(code(content, language: language, block: prose))
             }
         }
         return text
     }
 
+    private static func attributed(_ spans: [Span], as block: HostedFeedbackBlock) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        for span in spans {
+            text.append(NSAttributedString(string: span.text, attributes: attributes(span.style, block: block, link: span.link)))
+        }
+        return text
+    }
+
+    static func styled(_ text: NSAttributedString, as block: HostedFeedbackBlock) -> NSAttributedString {
+        let result = NSMutableAttributedString(attributedString: text)
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { original, range, _ in
+            result.setAttributes(attributes(style(in: original), block: block, link: original[.hostedLink] as? String),
+                range: range)
+        }
+        return result
+    }
+
+    static func lineBreak(in block: HostedFeedbackBlock) -> NSAttributedString {
+        NSAttributedString(string: "\n", attributes: attributes(.plain, block: block))
+    }
+
     // The last displayed newline gives empty blocks an insertion point. Its attribute
     // distinguishes it from newlines that belong to the actual code.
-    static func code(_ text: String, language: String?) -> NSAttributedString {
-        let attributes = attributes(HostedFeedbackCode(language: language))
+    static func code(_ text: String, language: String?, block: HostedFeedbackBlock = .plain) -> NSAttributedString {
+        let attributes = attributes(HostedFeedbackCode(language: language), block: block)
         let result = NSMutableAttributedString(string: text, attributes: attributes)
         var boundary = attributes
         boundary[.hostedFenceEnd] = true
@@ -666,13 +985,21 @@ private enum HostedFeedbackMarkup {
         return result
     }
 
-    static func attributes(_ code: HostedFeedbackCode) -> [NSAttributedString.Key: Any] {
-        attributes(.inlineCode).merging([.hostedCode: code]) { _, code in code }
+    static func attributes(_ code: HostedFeedbackCode, block: HostedFeedbackBlock) -> [NSAttributedString.Key: Any] {
+        attributes(.inlineCode, block: block).merging([.hostedCode: code]) { _, code in code }
     }
 
-    static func attributes(_ style: Style) -> [NSAttributedString.Key: Any] {
-        let size = NSFont.systemFontSize
-        let base = NSFont.systemFont(ofSize: size)
+    static func attributes(_ style: Style, block: HostedFeedbackBlock = .plain, link: String? = nil)
+        -> [NSAttributedString.Key: Any] {
+        var size = NSFont.systemFontSize
+        let isHeading: Bool
+        if case .heading(let level) = block.kind {
+            size += CGFloat(max(2, 12 - level * 2))
+            isHeading = true
+        } else {
+            isHeading = false
+        }
+        let base = isHeading ? NSFont.boldSystemFont(ofSize: size) : NSFont.systemFont(ofSize: size)
         let font: NSFont
         switch style {
         case .plain: font = base
@@ -691,15 +1018,48 @@ private enum HostedFeedbackMarkup {
             result[.hostedStyle] = "inlineCode"
             result[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.12)
         }
+        if !block.isPlain {
+            let paragraph = NSMutableParagraphStyle()
+            let indent = CGFloat(block.quoteDepth) * 16
+            paragraph.firstLineHeadIndent = indent
+            paragraph.headIndent = indent
+            if let list = block.textList { paragraph.textLists = [list] }
+            result[.paragraphStyle] = paragraph
+            result[.hostedBlock] = block
+            if block.quoteDepth > 0 { result[.foregroundColor] = NSColor.secondaryLabelColor }
+        }
+        if let link {
+            // Keep clicks in the editor as selection. Only the read-only renderer activates URLs.
+            result[.hostedLink] = link
+            result[.foregroundColor] = NSColor.linkColor
+            result[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
         return result
     }
 
-    static func style(in attributes: [NSAttributedString.Key: Any]) -> Style {
-        style(of: attributes[.hostedStyle])
+    static func context(in attributes: [NSAttributedString.Key: Any]) -> HostedFeedbackBlock {
+        attributes[.hostedBlock] as? HostedFeedbackBlock ?? .plain
     }
 
-    private static func style(of value: Any?) -> Style {
-        switch value as? String {
+    static func context(in text: NSAttributedString, at location: Int) -> HostedFeedbackBlock {
+        guard location < text.length else { return .plain }
+        return text.attribute(.hostedBlock, at: location, effectiveRange: nil) as? HostedFeedbackBlock ?? .plain
+    }
+
+    static func line(in text: NSAttributedString, at location: Int) -> NSRange {
+        (text.string as NSString).lineRange(for: NSRange(location: location, length: 0))
+    }
+
+    static func body(of line: NSRange, in text: NSAttributedString) -> NSRange {
+        let raw = text.string as NSString
+        if line.length > 0, raw.character(at: NSMaxRange(line) - 1) == 10 {
+            return NSRange(location: line.location, length: line.length - 1)
+        }
+        return line
+    }
+
+    static func style(in attributes: [NSAttributedString.Key: Any]) -> Style {
+        switch attributes[.hostedStyle] as? String {
         case "bold": .bold
         case "italic": .italic
         case "boldItalic": .boldItalic
@@ -717,10 +1077,11 @@ private enum HostedFeedbackMarkup {
         return hasCode
     }
 
-    static func isPlain(_ text: NSAttributedString) -> Bool {
+    static func isPlain(_ text: NSAttributedString, ignoringBlock: Bool = false, ignoringInline: Bool = false) -> Bool {
         var plain = true
         text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, stop in
-            if style(in: attributes) != .plain || attributes[.hostedCode] != nil {
+            if attributes[.hostedCode] != nil || (!ignoringBlock && !context(in: attributes).isPlain)
+                || (!ignoringInline && (style(in: attributes) != .plain || attributes[.hostedLink] != nil)) {
                 plain = false
                 stop.pointee = true
             }
@@ -728,8 +1089,14 @@ private enum HostedFeedbackMarkup {
         return plain
     }
 
+    private struct Row {
+        let block: HostedFeedbackBlock
+        let content: NSRange
+        var code: HostedFeedbackCode?
+    }
+
     static func blocks(in text: NSAttributedString) -> [Block]? {
-        var result: [Block] = []
+        var rows: [Row] = []
         var valid = true
         let raw = text.string as NSString
         let whole = NSRange(location: 0, length: text.length)
@@ -744,33 +1111,69 @@ private enum HostedFeedbackMarkup {
                 let endsLine = NSMaxRange(range) == raw.length || raw.character(at: last) == 10
                     || raw.character(at: NSMaxRange(range)) == 10
                 guard startsLine, endsLine else { valid = false; stop.pointee = true; return }
-                result.append(.codeBlock(text: raw.substring(with: content), language: code.language))
+                rows.append(Row(block: context(in: text, at: range.location), content: content, code: code))
             } else {
-                result.append(contentsOf: prose(in: text, range: range))
+                var location = range.location
+                while location < NSMaxRange(range) {
+                    let line = NSIntersectionRange(raw.lineRange(for: NSRange(location: location, length: 0)), range)
+                    let content = body(of: line, in: text)
+                    rows.append(Row(block: context(in: text, at: location), content: content))
+                    location = NSMaxRange(line)
+                }
             }
         }
-        return valid ? result : nil
+        return valid ? blocks(for: rows[...], in: text, raw: raw, quoteDepth: 0) : nil
     }
 
-    private static func prose(in text: NSAttributedString, range: NSRange) -> [Block] {
-        let raw = text.string as NSString
-        var start = range.location
-        var paragraphs: [Block] = []
-        for paragraph in raw.substring(with: range).components(separatedBy: "\n\n") {
-            let length = paragraph.utf16.count
-            let leading = paragraph.utf16.prefix { $0 == 10 }.count
-            let trailing = paragraph.utf16.reversed().prefix { $0 == 10 }.count
-            if length > leading + trailing {
-                var spans: [Span] = []
-                let content = NSRange(location: start + leading, length: length - leading - trailing)
-                text.enumerateAttribute(.hostedStyle, in: content) { value, range, _ in
-                    spans.append(Span(text: raw.substring(with: range), style: style(of: value)))
+    private static func blocks(for rows: ArraySlice<Row>, in text: NSAttributedString, raw: NSString,
+                               quoteDepth: Int) -> [Block] {
+        var result: [Block] = []
+        var remaining = rows
+        while let row = remaining.first {
+            if row.block.quoteDepth > quoteDepth {
+                let nested = remaining.prefix { $0.block.quoteDepth > quoteDepth }
+                result.append(.quote(blocks(for: nested, in: text, raw: raw, quoteDepth: quoteDepth + 1)))
+                remaining = remaining.dropFirst(nested.count)
+            } else if let code = row.code {
+                result.append(.codeBlock(text: raw.substring(with: row.content), language: code.language))
+                remaining.removeFirst()
+            } else {
+                switch row.block.kind {
+                case .heading(let level):
+                    result.append(.heading(level: level, spans: spans(in: text, raw: raw, range: row.content)))
+                    remaining.removeFirst()
+                case .list(let start):
+                    let items = remaining.prefix { $0.code == nil && $0.block.kind == row.block.kind
+                        && $0.block.quoteDepth == quoteDepth }
+                    result.append(.list(orderedStart: start, items: items.map { spans(in: text, raw: raw, range: $0.content) }))
+                    remaining = remaining.dropFirst(items.count)
+                case .prose:
+                    guard row.content.length > 0 else { remaining.removeFirst(); continue }
+                    let paragraph = remaining.prefix { $0.code == nil && $0.block.kind == .prose
+                        && $0.block.quoteDepth == quoteDepth && $0.content.length > 0 }
+                    let content = NSUnionRange(row.content, paragraph.last?.content ?? row.content)
+                    result.append(.prose(spans(in: text, raw: raw, range: content)))
+                    remaining = remaining.dropFirst(paragraph.count)
                 }
-                paragraphs.append(.prose(spans))
             }
-            start += length + 2
         }
-        return paragraphs
+        return result
+    }
+
+    private static func spans(in text: NSAttributedString, raw: NSString, range: NSRange) -> [Span] {
+        var spans: [Span] = []
+        text.enumerateAttributes(in: range) { attributes, range, _ in
+            let style = style(in: attributes)
+            let link = attributes[.hostedLink] as? String
+            let value = raw.substring(with: range)
+            if let last = spans.last, last.style == style, last.link?.utf8.elementsEqual(link?.utf8 ?? "".utf8)
+                ?? (link == nil) {
+                spans[spans.count - 1].text += value
+            } else {
+                spans.append(Span(text: value, style: style, link: link))
+            }
+        }
+        return spans
     }
 }
 
@@ -779,26 +1182,65 @@ struct HostedFeedbackText: View {
 
     var body: some View {
         if let blocks = HostedFeedbackMarkdown.parse(source) {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { item in
-                    switch item.element {
-                    case .prose(let spans):
-                        Text(attributed(spans)).textSelection(.enabled)
-                    case .codeBlock(let text, let language):
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let language {
-                                Text(verbatim: language).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
-                        }
-                        .padding(6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.quaternary, in: .rect(cornerRadius: 4))
-                    }
-                }
-            }
+            HostedFeedbackBlocks(blocks: blocks)
         } else {
             Text(verbatim: source).textSelection(.enabled)
+        }
+    }
+}
+
+private struct HostedFeedbackBlocks: View {
+    let blocks: [HostedFeedbackMarkdown.Block]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { item in
+                switch item.element {
+                case .prose(let spans):
+                    Text(attributed(spans)).textSelection(.enabled)
+                case .heading(let level, let spans):
+                    Text(attributed(spans))
+                        .font(headingFont(level))
+                        .accessibilityAddTraits(.isHeader)
+                        .textSelection(.enabled)
+                case .list(let start, let items):
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { item in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(verbatim: start.map { "\($0 + item.offset)." } ?? "•")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Text(attributed(item.element)).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(.leading, 6)
+                case .quote(let blocks):
+                    HostedFeedbackBlocks(blocks: blocks)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 10)
+                        .frame(minHeight: 14, alignment: .leading)
+                        .overlay(alignment: .leading) { Rectangle().fill(.tertiary).frame(width: 2) }
+                case .codeBlock(let text, let language):
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let language {
+                            Text(verbatim: language).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
+                    }
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary, in: .rect(cornerRadius: 4))
+                }
+            }
+        }
+    }
+
+    private func headingFont(_ level: Int) -> Font {
+        switch level {
+        case 1: .title2.bold()
+        case 2: .title3.bold()
+        default: .headline
         }
     }
 
@@ -813,6 +1255,7 @@ struct HostedFeedbackText: View {
             case .boldItalic: text.inlinePresentationIntent = [.stronglyEmphasized, .emphasized]
             case .inlineCode: text.font = .body.monospaced()
             }
+            if let link = span.link { text.link = HostedFeedbackMarkdown.linkDestination(link) }
             paragraph.append(text)
         }
         return paragraph

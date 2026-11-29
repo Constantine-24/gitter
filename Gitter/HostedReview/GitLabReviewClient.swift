@@ -386,14 +386,22 @@ struct GitLabReviewClient: HostedReviewClient {
 
     private func discussions(_ threads: [Discussion], revision: HostedRevision) -> [HostedDiscussion] {
         var seen: Set<Int> = []
-        return threads.flatMap(\.notes).compactMap { note in
-            guard note.system != true, seen.insert(note.id).inserted else { return nil }
-            let hasPosition = note.position?.isEmpty == false
-            return HostedDiscussion(
-                id: String(note.id), author: note.author.username, body: note.body, anchor: note.position?.anchor,
-                revision: note.position?.revision,
-                isOutdated: hasPosition && (note.position?.revision != revision || note.position?.anchor == nil))
+        var discussions: [HostedDiscussion] = []
+        for thread in threads {
+            guard let root = thread.notes.first else { continue }
+            let threadID = thread.id ?? String(root.id)
+            let anchor = root.position?.anchor
+            let rootRevision = root.position?.revision
+            let isOutdated = rootRevision.map { $0 != revision } ?? false
+            let hasDiffLocation = root.position?.isEmpty == false || root.type == "DiffNote"
+                || root.type == "LegacyDiffNote"
+            for note in thread.notes where note.system != true && seen.insert(note.id).inserted {
+                discussions.append(HostedDiscussion(
+                    id: String(note.id), author: note.author.username, body: note.body, anchor: anchor,
+                    revision: rootRevision, isOutdated: isOutdated, threadID: threadID, hasDiffLocation: hasDiffLocation))
+            }
         }
+        return discussions
     }
 
     private func mergeRequests(in project: HostedProject) throws -> [String] {
@@ -633,6 +641,7 @@ private extension GitLabReviewClient {
     }
 
     struct Discussion: Decodable {
+        let id: String?
         let notes: [Note]
     }
 
@@ -641,6 +650,7 @@ private extension GitLabReviewClient {
         let author: User
         let body: String
         let system: Bool?
+        let type: String?
         let position: Position?
     }
 

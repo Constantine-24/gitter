@@ -72,6 +72,7 @@ final class HostedReviewSession {
     private(set) var submission: HostedSubmission?
     private var selectedVerdict: HostedVerdict = .comment
     private var loaded: LoadedReview?
+    private(set) var inlineFeedback = HostedReviewInlineFeedback()
     private(set) var hasLoadedRequests = false
     private var pendingConnectionsChange = false
     private var local = HostedDraftRecord()
@@ -106,7 +107,7 @@ final class HostedReviewSession {
             let displayedSummary = local.summary
             updateLocal(for: target) { record in
                 guard sameText(displayedSummary, record.summary) else {
-                    local = record
+                    setLocal(record)
                     throw HostedReviewError.draftsChanged
                 }
                 record.summary = newValue
@@ -316,7 +317,7 @@ final class HostedReviewSession {
         do {
             var current = try loadLocal(for: target)
             guard current.uncertainty == reconciledUncertainty else {
-                local = current
+                setLocal(current)
                 issue = .reconcile
                 return
             }
@@ -433,6 +434,7 @@ final class HostedReviewSession {
         number = nil
         selectedPath = nil
         loaded = nil
+        inlineFeedback = HostedReviewInlineFeedback()
         requiresRefresh = false
         local = HostedDraftRecord()
         reconciledUncertainty = nil
@@ -475,6 +477,7 @@ final class HostedReviewSession {
         loaded = review
         requiresRefresh = false
         self.local = local
+        updateInlineFeedback()
         if let selectedPath, !review.snapshot.files.contains(where: { Data($0.displayPath.utf8) == selectedPath }) {
             self.selectedPath = nil
         }
@@ -506,6 +509,17 @@ final class HostedReviewSession {
 
     private struct DraftStorageError: Error {}
 
+    private func updateInlineFeedback() {
+        guard let snapshot, let provider = project?.provider else { return }
+        inlineFeedback = HostedReviewInlineFeedback(snapshot: snapshot, drafts: drafts, provider: provider)
+    }
+
+    private func setLocal(_ record: HostedDraftRecord) {
+        let draftsChanged = project?.provider == .gitHub && !sameDrafts(local.drafts, record.drafts)
+        local = record
+        if draftsChanged { updateInlineFeedback() }
+    }
+
     private func loadLocal(for target: Target) throws -> HostedDraftRecord {
         do { return try services.drafts.load(target.scope) }
         catch { throw DraftStorageError() }
@@ -514,7 +528,7 @@ final class HostedReviewSession {
     private func saveLocal(_ record: HostedDraftRecord, for target: Target) throws {
         do { try services.drafts.save(record, for: target.scope) }
         catch { throw DraftStorageError() }
-        local = record
+        setLocal(record)
     }
 
     private func setIssue(_ error: Error) {
@@ -528,7 +542,7 @@ final class HostedReviewSession {
         do {
             var current = try loadLocal(for: target)
             guard current.uncertainty == nil else {
-                local = current
+                setLocal(current)
                 issue = .reconcile
                 return false
             }
@@ -615,7 +629,7 @@ final class HostedReviewSession {
         do {
             let record = try loadLocal(for: target)
             guard record.uncertainty == nil else {
-                local = record
+                setLocal(record)
                 issue = .reconcile
                 return false
             }
@@ -656,7 +670,7 @@ final class HostedReviewSession {
         do {
             let record = try loadLocal(for: target)
             guard record.uncertainty == nil else {
-                local = record
+                setLocal(record)
                 issue = .reconcile
                 return
             }
@@ -665,7 +679,7 @@ final class HostedReviewSession {
             guard plan.writeGeneration == record.writeGeneration, sameText(plan.summary, actualSummary),
                   sameDrafts(confirmedLocal, record.drafts),
                   !plan.approvalOnly || record.retryApproval == plan.revision else {
-                local = record
+                setLocal(record)
                 throw HostedReviewError.draftsChanged
             }
             let client = try await verifiedClient(for: target.connection)

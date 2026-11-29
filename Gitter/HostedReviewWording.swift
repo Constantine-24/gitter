@@ -40,8 +40,9 @@ enum HostedReviewWording {
     static let chooseFile = "Choose a changed file"
     static let patchUnavailable = "This patch is unavailable in Gitter. Open the request in your browser to see the change."
     static let incompleteFiles = "The provider returned only part of the file list. Open the request in your browser to check for more changes."
-    static let discussions = "Discussions"
-    static let outdatedDiscussions = "Outdated Discussions"
+    static let discussions = "Request Discussions"
+    static let outsideDiffFeedback = "Outside Current Diff"
+    static let olderRevision = "Older Revision"
     static let noDiscussions = "None yet"
     static let draft = "Draft"
     static let closed = "Closed"
@@ -112,6 +113,7 @@ enum HostedReviewWording {
     static let reviewBusy = "A review write is in progress. Wait for it to finish."
     static let invalidDraft = "The draft could not be saved for this revision. Check the comment text and choose a line in the current diff."
     static let browserDraft = "This draft must be managed in GitLab. Open the merge request in your browser to continue."
+    static let browserDraftsBlockPosting = "Some drafts must be managed in GitLab before posting this review."
     static let draftEditorOpen = "Save or cancel the open hosted review draft before continuing."
     static let quitWhileEditingDraft = "Save or cancel the hosted review draft before quitting Gitter."
     static let gitLabUnsupported = "This GitLab action is unavailable in Gitter. For older GitLab versions, clear the summary to publish supported saved drafts. Use the browser for drafts with GitLab quick actions."
@@ -178,14 +180,33 @@ enum HostedReviewWording {
         old ? "Comment on old line \(number)" : "Comment on new line \(number)"
     }
 
+    static func inlineFeedbackDetails(threads: Int, drafts: Int) -> String {
+        let discussionCount = "\(threads) \(threads == 1 ? "discussion" : "discussions")"
+        let draftCount = "\(drafts) \(drafts == 1 ? "draft" : "drafts")"
+        if threads == 0 { return draftCount }
+        if drafts == 0 { return discussionCount }
+        return "\(discussionCount), \(draftCount)"
+    }
+
+    static func inlineFeedbackLabel(isExpanded: Bool, oldLine: Int?, newLine: Int?) -> String {
+        let title = isExpanded ? "Hide Inline Feedback" : "Show Inline Feedback"
+        guard let line = lineLocation(old: oldLine, new: newLine) else { return title }
+        return "\(title), \(line)"
+    }
+
     static func location(_ anchor: HostedLineAnchor?) -> String {
         guard let anchor else { return entireRequest }
         let path = WorktreeWording.displayPath(anchor.newPath ?? anchor.oldPath ?? "")
-        switch (anchor.oldLine, anchor.newLine) {
-        case let (old?, new?): return "\(path) · Old line \(old), new line \(new)"
-        case let (old?, nil): return "\(path) · Old line \(old)"
-        case let (nil, new?): return "\(path) · New line \(new)"
-        case (nil, nil): return path
+        guard let line = lineLocation(old: anchor.oldLine, new: anchor.newLine) else { return path }
+        return "\(path) · \(line)"
+    }
+
+    private static func lineLocation(old: Int?, new: Int?) -> String? {
+        switch (old, new) {
+        case let (old?, new?): return "Old line \(old), new line \(new)"
+        case let (old?, nil): return "Old line \(old)"
+        case let (nil, new?): return "New line \(new)"
+        case (nil, nil): return nil
         }
     }
 

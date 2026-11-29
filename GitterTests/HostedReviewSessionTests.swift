@@ -230,7 +230,8 @@ struct HostedReviewSessionTests {
         await session.readTask?.value
         session.selectRequest(1)
         await session.readTask?.value
-        session.selectPath(Data("e\u{301}.swift".utf8))
+        let path = Data("e\u{301}.swift".utf8)
+        session.selectPath(path)
         let file = try #require(session.selectedFile)
         #expect(Array(file.displayPath.utf8) == [101, 204, 129, 46, 115, 119, 105, 102, 116])
         let line = try #require(file.parsedDiff?.hunks.first?.lines.last)
@@ -238,17 +239,30 @@ struct HostedReviewSessionTests {
                                       oldLine: line.oldNumber, newLine: line.newNumber)
         #expect(await session.saveDraft(body: "local draft", anchor: anchor))
         let earlier = try #require(session.drafts.first)
+        let originalRow = try #require(session.inlineFeedback.files[path]?.rows[line.id])
+        #expect(originalRow.drafts == [earlier])
         session.summary = "review"
+
+        session.refresh()
+        await session.readTask?.value
+        #expect(session.inlineFeedback.files[path]?.rows[line.id]?.id == originalRow.id)
 
         await client.advance()
         session.refresh()
         await session.readTask?.value
-        #expect(session.selectedPath == Data("e\u{301}.swift".utf8))
+        #expect(session.selectedPath == path)
         #expect(!session.canPrepareSubmission)
         #expect(session.drafts.first?.revision?.head == "first")
+        #expect(session.inlineFeedback.files[path] == nil)
+        #expect(session.inlineFeedback.unavailableDrafts == [earlier])
         #expect(await session.saveDraft(body: earlier.body, anchor: anchor, editing: earlier))
-        #expect(session.drafts.first?.revision?.head == "second")
+        let moved = try #require(session.drafts.first)
+        #expect(moved.revision?.head == "second")
+        #expect(session.inlineFeedback.files[path]?.rows[line.id]?.drafts == [moved])
+        #expect(session.inlineFeedback.unavailableDrafts.isEmpty)
         #expect(session.canPrepareSubmission)
+        #expect(await session.deleteDraft(moved))
+        #expect(session.inlineFeedback.files.isEmpty)
     }
 
     @Test func gitLabServerPathAliasesKeepAddedAndDeletedAnchorsCurrent() async throws {
@@ -267,9 +281,17 @@ struct HostedReviewSessionTests {
         await session.readTask?.value
         #expect(session.canKeepDraftAnchor(added))
         #expect(session.canKeepDraftAnchor(deleted))
+        #expect(session.inlineFeedback.files[Data("Added.swift".utf8)]?.rows[0]?.drafts == [added])
+        #expect(session.inlineFeedback.files[Data("Deleted.swift".utf8)]?.rows[0]?.drafts == [deleted])
         #expect(session.canPrepareSubmission)
         session.prepareSubmission()
         #expect(session.confirmation?.drafts == [added, deleted])
+        session.cancelSubmission()
+        await client.setPending([deleted])
+        session.refresh()
+        await session.readTask?.value
+        #expect(session.inlineFeedback.files[Data("Added.swift".utf8)] == nil)
+        #expect(session.inlineFeedback.files[Data("Deleted.swift".utf8)]?.rows[0]?.drafts == [deleted])
     }
 
     @Test func browserOnlyPendingDraftDisablesBatchAndEditing() async throws {

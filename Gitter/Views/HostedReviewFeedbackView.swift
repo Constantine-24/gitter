@@ -3,12 +3,12 @@ import SwiftUI
 struct HostedReviewFeedbackView: View {
     @Bindable var session: HostedReviewSession
     let snapshot: HostedReviewSnapshot
-    let browserURL: URL?
-    let editDraft: (HostedDraft?) -> Void
-    let moveDraft: (HostedDraft) -> Void
+    let feedback: HostedReviewInlineFeedback
+    let draftActions: HostedReviewDraftActions
 
-    @State private var deletion: HostedDraft?
     @State private var discardingRecovery = false
+
+    private var browserURL: URL? { draftActions.browserURL }
 
     var body: some View {
         ScrollView {
@@ -18,25 +18,14 @@ struct HostedReviewFeedbackView: View {
                 Divider()
                 review
                 Divider()
-                discussions(HostedReviewWording.discussions, snapshot.discussions.filter { !$0.isOutdated })
-                let older = snapshot.discussions.filter(\.isOutdated)
-                if !older.isEmpty {
+                discussions
+                if !feedback.unavailableThreads.isEmpty || !feedback.unavailableDrafts.isEmpty {
                     Divider()
-                    discussions(HostedReviewWording.outdatedDiscussions, older)
+                    unavailableFeedback
                 }
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .alert(HostedReviewWording.deletePrompt, isPresented: Binding(
-            get: { deletion != nil }, set: { if !$0 { deletion = nil } }
-        ), presenting: deletion) { draft in
-            Button(HostedReviewWording.deleteDraft, role: .destructive) {
-                Task { await session.deleteDraft(draft) }
-            }
-            Button(HostedReviewWording.cancel, role: .cancel) {}
-        } message: { draft in
-            Text(verbatim: HostedReviewWording.location(draft.anchor))
         }
         .alert(HostedReviewWording.discardRecoveryPrompt, isPresented: $discardingRecovery) {
             Button(HostedReviewWording.discardRecoveryDrafts, role: .destructive) { session.clearRecoveryDrafts() }
@@ -93,10 +82,10 @@ struct HostedReviewFeedbackView: View {
             if draft.requiresBrowser != true {
                 let copy = HostedDraft(id: "", body: draft.body, anchor: draft.anchor, revision: draft.revision)
                 if session.canKeepDraftAnchor(draft) {
-                    Button(HostedReviewWording.useRecoveryCopy) { editDraft(copy) }
+                    Button(HostedReviewWording.useRecoveryCopy) { draftActions.edit(copy) }
                         .disabled(!session.canEdit)
                 } else {
-                    Button(HostedReviewWording.moveRecoveryCopy) { moveDraft(copy) }
+                    Button(HostedReviewWording.moveRecoveryCopy) { draftActions.move(copy) }
                         .disabled(!session.canEdit)
                 }
             }
@@ -107,9 +96,14 @@ struct HostedReviewFeedbackView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(HostedReviewWording.drafts).font(.headline)
+                if !session.drafts.isEmpty {
+                    Text(session.drafts.count, format: .number)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
                 if session.project?.provider == .gitLab {
                     Spacer(minLength: 0)
-                    Button(HostedReviewWording.addComment) { editDraft(nil) }
+                    Button(HostedReviewWording.addComment) { draftActions.edit(nil) }
                         .controlSize(.small)
                         .fixedSize()
                         .disabled(!session.canEdit)
@@ -118,32 +112,8 @@ struct HostedReviewFeedbackView: View {
             if session.drafts.isEmpty {
                 Text(HostedReviewWording.nonePending).font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(session.drafts) { draft in
-                VStack(alignment: .leading, spacing: 6) {
-                    HostedDraftText(draft: draft)
-                    if draft.requiresBrowser == true {
-                        Text(HostedReviewWording.browserDraft).font(.callout).foregroundStyle(.secondary)
-                        if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
-                    } else {
-                        let stale = !session.canKeepDraftAnchor(draft)
-                        if stale {
-                            Text(HostedReviewWording.staleDraft).font(.callout).foregroundStyle(.secondary)
-                        }
-                        HStack {
-                            if stale {
-                                Button(HostedReviewWording.reanchor) { moveDraft(draft) }
-                            } else {
-                                Button(HostedReviewWording.editDraft) { editDraft(draft) }
-                            }
-                            Button(HostedReviewWording.deleteDraft, role: .destructive) { deletion = draft }
-                        }
-                        .disabled(!session.canEdit)
-                        .controlSize(.small)
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: .rect(cornerRadius: 6))
+            ForEach(feedback.requestDrafts) { draft in
+                HostedSavedDraftCard(draft: draft, actions: draftActions)
             }
         }
     }
@@ -151,6 +121,7 @@ struct HostedReviewFeedbackView: View {
     private var review: some View {
         let limitsVerdicts = snapshot.verdicts.count < 3 && snapshot.request.isOpen
         let moreReviewURL = limitsVerdicts ? browserURL : nil
+        let hasBrowserDrafts = session.drafts.contains { $0.requiresBrowser == true }
         return VStack(alignment: .leading, spacing: 6) {
             if let scope = summaryScope, snapshot.supportsSummary || !session.summary.isEmpty || session.hasUnsettledSummary {
                 Text(HostedReviewWording.summary).font(.headline)
@@ -164,10 +135,15 @@ struct HostedReviewFeedbackView: View {
             }
             if !snapshot.supportsSummary {
                 Text(HostedReviewWording.summaryUnsupported).font(.callout).foregroundStyle(.secondary)
-                if moreReviewURL == nil, let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
+                if !hasBrowserDrafts, moreReviewURL == nil, let browserURL {
+                    Link(HostedReviewWording.openInBrowser, destination: browserURL)
+                }
             }
             submissionControls
-            if limitsVerdicts {
+            if hasBrowserDrafts {
+                Text(HostedReviewWording.browserDraftsBlockPosting).font(.caption).foregroundStyle(.secondary)
+                if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL).font(.caption) }
+            } else if limitsVerdicts {
                 if let moreReviewURL {
                     Link(HostedReviewWording.openInBrowser, destination: moreReviewURL).font(.caption)
                 } else {
@@ -235,27 +211,122 @@ struct HostedReviewFeedbackView: View {
                 set: { session.setSummaryUnsettled($0, for: scope) })
     }
 
-    @ViewBuilder private func discussions(_ title: String, _ items: [HostedDiscussion]) -> some View {
-        if items.isEmpty {
+    @ViewBuilder private var discussions: some View {
+        if feedback.requestThreads.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title).font(.headline)
+                Text(HostedReviewWording.discussions).font(.headline)
                 Text(HostedReviewWording.noDiscussions).font(.caption).foregroundStyle(.secondary)
             }
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.headline)
-                ForEach(items) { discussion in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: discussion.author).font(.callout.weight(.medium))
-                        Text(verbatim: HostedReviewWording.location(discussion.anchor)).font(.caption).foregroundStyle(.secondary)
-                        HostedFeedbackText(source: discussion.body)
-                    }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary, in: .rect(cornerRadius: 6))
+                Text(HostedReviewWording.discussions).font(.headline)
+                ForEach(feedback.requestThreads) { thread in
+                    HostedDiscussionCard(thread: thread)
                 }
             }
         }
+    }
+
+    private var unavailableFeedback: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(feedback.unavailableThreads) { thread in
+                    let location = thread.root.anchor.map { HostedReviewWording.location($0) }
+                    HostedDiscussionCard(thread: thread, location: location)
+                }
+                ForEach(feedback.unavailableDrafts) { draft in
+                    HostedSavedDraftCard(draft: draft, location: draft.anchor.map { HostedReviewWording.location($0) },
+                        needsMove: !session.canKeepDraftAnchor(draft), actions: draftActions)
+                }
+                if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
+            }
+            .padding(.top, 6)
+        } label: {
+            HStack(spacing: 8) {
+                Text(HostedReviewWording.outsideDiffFeedback)
+                Text(feedback.unavailableThreads.count + feedback.unavailableDrafts.count, format: .number)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct HostedReviewDraftActions {
+    let canEdit: Bool
+    let browserURL: URL?
+    let edit: (HostedDraft?) -> Void
+    let move: (HostedDraft) -> Void
+    let remove: (HostedDraft) -> Void
+}
+
+struct HostedSavedDraftCard: View {
+    let draft: HostedDraft
+    var location: String? = nil
+    var needsMove = false
+    let actions: HostedReviewDraftActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(HostedReviewWording.draft).font(.caption.weight(.semibold))
+                if let location {
+                    Text(verbatim: location).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            HostedFeedbackText(source: draft.body)
+            if draft.requiresBrowser == true {
+                Text(HostedReviewWording.browserDraft).font(.callout).foregroundStyle(.secondary)
+                if let browserURL = actions.browserURL {
+                    Link(HostedReviewWording.openInBrowser, destination: browserURL)
+                }
+            } else {
+                if needsMove {
+                    Text(HostedReviewWording.staleDraft).font(.callout).foregroundStyle(.secondary)
+                }
+                HStack {
+                    if needsMove {
+                        Button(HostedReviewWording.reanchor) { actions.move(draft) }
+                    } else {
+                        Button(HostedReviewWording.editDraft) { actions.edit(draft) }
+                    }
+                    Button(HostedReviewWording.deleteDraft, role: .destructive) { actions.remove(draft) }
+                }
+                .disabled(!actions.canEdit)
+                .controlSize(.small)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: .rect(cornerRadius: 6))
+    }
+}
+
+struct HostedDiscussionCard: View {
+    let thread: HostedReviewInlineFeedback.Thread
+    var location: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let location {
+                Text(verbatim: location).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(thread.notes) { note in
+                if note.id != thread.root.id { Divider() }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: note.author).font(.callout.weight(.medium))
+                        if note.id == thread.root.id && thread.root.isOutdated {
+                            Text(HostedReviewWording.olderRevision).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    HostedFeedbackText(source: note.body)
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: .rect(cornerRadius: 6))
     }
 }
 

@@ -94,6 +94,21 @@ struct HostedDiscussion: Hashable, Identifiable, Sendable {
     let anchor: HostedLineAnchor?
     let revision: HostedRevision?
     let isOutdated: Bool
+    let threadID: String
+    /// Diff feedback can belong to a file or a line the current patch cannot show.
+    let hasDiffLocation: Bool
+
+    init(id: String, author: String, body: String, anchor: HostedLineAnchor?, revision: HostedRevision?,
+         isOutdated: Bool, threadID: String? = nil, hasDiffLocation: Bool? = nil) {
+        self.id = id
+        self.author = author
+        self.body = body
+        self.anchor = anchor
+        self.revision = revision
+        self.isOutdated = isOutdated
+        self.threadID = threadID ?? id
+        self.hasDiffLocation = hasDiffLocation ?? (anchor != nil)
+    }
 }
 
 enum HostedVerdict: String, Hashable, Sendable {

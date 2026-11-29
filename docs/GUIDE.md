@@ -182,8 +182,10 @@ on a branch, use **Compare Branches…**.
    project and choose **Open**. For a request from a fork, select the target project. **Done** returns
    to the local selection and its commit draft.
 3. Expand folders in **Changed Files** and select a file to read its provider diff. Use a line's
-   comment button to write and save a draft. Published review summaries, inline discussions and
-   outdated discussions appear in the review pane.
+   comment button to write and save a draft. The bubble count in **Changed Files** shows how many
+   discussions and drafts are on a file's current diff. Click a line's bubble to read its threads
+   and replies or manage its saved drafts. The review pane shows **Request Discussions** and has
+   an **Outside Current Diff** section for older feedback and locations Gitter cannot show inline.
    Use **Open in Browser** in the request header when a diff is missing or you need the provider's full review controls.
 4. Add a summary if needed, choose a verdict and select **Review and Post…**. GitHub requires
    a summary for **Comment** and **Request changes**. The confirmation
@@ -194,14 +196,18 @@ on a branch, use **Compare Branches…**.
    Use **Open in Browser** to manage drafts that Gitter cannot preview and publish.
 
 In an inline draft or the **Review Summary**, use **Rich Text** to see formatting as you edit.
-The controls are **Inline Code**, **Code Block**, **Bold** and **Italic**. A code block can include
-an optional language for highlighting on the provider. Choose **Markdown** to edit the source.
+The controls are **Inline Code**, **Code Block**, **Bold** and **Italic**. Use **Format** for
+headings, bulleted and numbered lists, block quotes, and HTTP or HTTPS links. Start a prose line
+with one to six hashes followed by a space to make a heading, for example `## Notes`.
+A code block can include an optional language for highlighting on the provider. Choose
+**Markdown** to edit the source.
 Drafts with syntax Gitter cannot edit in Rich Text open in Markdown with their source intact.
 Saved drafts, discussions and the confirmation display supported formatting and show selectable
 Markdown when Gitter cannot render the source.
 
-Use **Refresh Hosted Review** to check for a new revision. When a saved inline draft refers to
-an older revision, choose **Move to Current Diff…**, select a line and save the draft again. Available
+Use **Refresh Hosted Review** to check for a new revision. A saved inline draft whose line is no
+longer available appears under **Outside Current Diff**. Choose **Move to Current Diff…**, click
+the new line's comment button and save the draft again. Available
 verdicts depend on the request, account and provider. On older GitLab instances, you can publish
 supported saved drafts with the **Review Summary** empty. Use **Open in Browser** to add a review
 summary or request changes when GitLab does not offer those actions in Gitter.
