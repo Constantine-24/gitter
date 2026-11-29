@@ -90,7 +90,6 @@ enum HostedReviewWording {
     static let retryApproval = "Retry Approval…"
     static let approvalOnly = "Approve Revision"
     static let limitedVerdicts = "The provider limits the actions available for this request. Open it in your browser for the provider’s review controls."
-    static let browserReviewOptions = "More Review Options in Browser"
     static let inspectOutcome = "Refresh the request and inspect its drafts and discussions. Check the request in your browser before deciding whether to try again."
     static let acknowledgeOutcome = "I Checked the Outcome"
     static let recoveryDrafts = "Draft Copies for Recovery"

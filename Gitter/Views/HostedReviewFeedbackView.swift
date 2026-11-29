@@ -169,7 +169,7 @@ struct HostedReviewFeedbackView: View {
             submissionControls
             if limitsVerdicts {
                 if let moreReviewURL {
-                    Link(HostedReviewWording.browserReviewOptions, destination: moreReviewURL).font(.caption)
+                    Link(HostedReviewWording.openInBrowser, destination: moreReviewURL).font(.caption)
                 } else {
                     Text(HostedReviewWording.limitedVerdicts).font(.caption).foregroundStyle(.secondary)
                 }
