@@ -60,6 +60,7 @@ enum HostedReviewWording {
     static let deletePrompt = "Delete this draft comment?"
     static let reanchor = "Move to Current Diff…"
     static let staleDraft = "This comment refers to an older or unavailable revision. Choose a line in the current diff before posting."
+    static let staleDraftsBlockPosting = "Before posting, open \(outsideDiffFeedback) and choose \(reanchor) for drafts that need a new line."
     static let reanchorInstruction = "Choose a comment button on the line where this draft should move."
     static let summary = "Review Summary"
     static let summaryPrompt = "Write a review summary…"

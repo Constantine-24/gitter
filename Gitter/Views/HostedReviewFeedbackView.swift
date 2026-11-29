@@ -122,6 +122,9 @@ struct HostedReviewFeedbackView: View {
         let limitsVerdicts = snapshot.verdicts.count < 3 && snapshot.request.isOpen
         let moreReviewURL = limitsVerdicts ? browserURL : nil
         let hasBrowserDrafts = session.drafts.contains { $0.requiresBrowser == true }
+        let hasMovableStaleDrafts = snapshot.request.isOpen && feedback.unavailableDrafts.contains {
+            $0.requiresBrowser != true && !session.canKeepDraftAnchor($0)
+        }
         return VStack(alignment: .leading, spacing: 6) {
             if let scope = summaryScope, snapshot.supportsSummary || !session.summary.isEmpty || session.hasUnsettledSummary {
                 Text(HostedReviewWording.summary).font(.headline)
@@ -140,6 +143,9 @@ struct HostedReviewFeedbackView: View {
                 }
             }
             submissionControls
+            if hasMovableStaleDrafts {
+                Text(HostedReviewWording.staleDraftsBlockPosting).font(.caption).foregroundStyle(.secondary)
+            }
             if hasBrowserDrafts {
                 Text(HostedReviewWording.browserDraftsBlockPosting).font(.caption).foregroundStyle(.secondary)
                 if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL).font(.caption) }

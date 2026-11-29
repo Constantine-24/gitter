@@ -149,6 +149,13 @@ struct HostedFeedbackMarkdownTests {
         #expect(Markdown.serialize([.heading(level: 1, spans: [.init(text: "Part #", style: .plain)])]) == "# Part \\#")
         #expect(Markdown.serialize([.prose([.init(text: "#", style: .plain)])]) == "\\#")
         #expect(Markdown.parse("`# Heading`") == [.prose([.init(text: "# Heading", style: .inlineCode)])])
+
+        let padded: [Markdown.Block] = [.heading(level: 2, spans: [
+            .init(text: " \t\u{00A0}Déjà ", style: .plain), .init(text: "vu", style: .bold),
+            .init(text: " ", style: .plain), .init(text: " docs ", style: .plain, link: "https://example.test"),
+            .init(text: " \t", style: .plain)
+        ])]
+        #expect(Markdown.serialize(padded) == "## \u{00A0}Déjà **vu** [ docs ](https://example.test)")
     }
 
     @Test func bareIssueReferencesKeepTheirProviderSpellingInRichText() {

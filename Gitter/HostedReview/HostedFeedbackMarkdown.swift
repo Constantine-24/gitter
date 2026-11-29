@@ -151,7 +151,7 @@ enum HostedFeedbackMarkdown {
                 parts.append(source)
                 expected.append(.prose(spans))
             case .heading(let level, let spans):
-                let spans = normalizedProse(spans)
+                let spans = normalizedHeading(spans)
                 guard (1...6).contains(level), var text = serializeProse(spans),
                       !text.unicodeScalars.contains("\n") else { return nil }
                 if let closing = headingClosingMarker(text) {
@@ -192,13 +192,14 @@ enum HostedFeedbackMarkdown {
         return (parts.joined(separator: "\n\n"), expected)
     }
 
+    private static let headingWhitespace = CharacterSet(charactersIn: " \t")
+
     private static func headingParts(_ line: String) -> (level: Int, text: String)? {
         guard let match = line.firstMatch(of: #/^[ ]{0,3}(#{1,6})[ \t]+(.*)$/#.matchingSemantics(.unicodeScalar))
         else { return nil }
-        let whitespace = CharacterSet(charactersIn: " \t")
-        var text = match.2.trimmingCharacters(in: whitespace)
+        var text = match.2.trimmingCharacters(in: headingWhitespace)
         if let closing = headingClosingMarker(text) {
-            text = text[..<closing.lowerBound].trimmingCharacters(in: whitespace)
+            text = text[..<closing.lowerBound].trimmingCharacters(in: headingWhitespace)
         }
         return (match.1.count, text)
     }
@@ -584,6 +585,22 @@ enum HostedFeedbackMarkdown {
                 append(String(remainder.dropLast(trailingCount)), style: span.style, link: span.link, to: &normalized)
                 append(String(remainder.suffix(trailingCount)), style: .plain, link: span.link, to: &normalized)
             }
+        }
+        return normalized
+    }
+
+    private static func normalizedHeading(_ spans: [Span]) -> [Span] {
+        // ATX headings discard ASCII spaces and tabs outside inline markup.
+        var normalized = normalizedProse(spans)
+        if let first = normalized.first, first.style == .plain, first.link == nil {
+            let text = first.text.unicodeScalars.drop(while: headingWhitespace.contains)
+            if text.isEmpty { normalized.removeFirst() } else { normalized[0].text = String(text) }
+        }
+        if let last = normalized.last, last.style == .plain, last.link == nil {
+            let scalars = last.text.unicodeScalars
+            let trailing = scalars.reversed().prefix(while: headingWhitespace.contains).count
+            let text = scalars.dropLast(trailing)
+            if text.isEmpty { normalized.removeLast() } else { normalized[normalized.count - 1].text = String(text) }
         }
         return normalized
     }

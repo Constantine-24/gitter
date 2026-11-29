@@ -346,9 +346,19 @@ struct HostedReviewSessionTests {
             await session.readTask?.value
         }
         first.summary = "newer text"
+        let file = try #require(first.selectedFile)
+        let path = Data(file.displayPath.utf8)
+        let line = try #require(file.parsedDiff?.hunks.first?.lines.last)
+        let anchor = HostedLineAnchor(oldPath: file.oldPath, newPath: file.newPath,
+                                      oldLine: line.oldNumber, newLine: line.newNumber)
+        try #require(await first.saveDraft(body: "Draft from the first window", anchor: anchor))
+        let draft = try #require(first.drafts.first)
+        #expect(second.inlineFeedback.files[path] == nil)
         second.summary = "a stale editor change"
         #expect(second.issue == .review(.draftsChanged))
         #expect(second.summary == "newer text")
+        #expect(second.drafts == [draft])
+        #expect(second.inlineFeedback.files[path]?.rows[line.id]?.drafts == [draft])
         let project = try #require(second.project)
         let account = try #require(second.connection)
         let scope = HostedDraftScope(project: project, accountID: account.identity.id, number: 1)
