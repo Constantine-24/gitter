@@ -135,21 +135,24 @@ import Testing
     }
 
     @Test func publishesModernCommentWithoutChangingReviewerState() async throws {
+        let markdown = "**Summary** with *context* and `check(cafe\u{0301})`."
         let fixture = GitLabFixture(Self.preflight(serverDrafts: Self.draftJSON.array) + [
             Self.discussion([
-                Self.publishedNote(id: 55, body: "Summary"),
+                Self.publishedNote(id: 55, body: markdown),
                 Self.publishedNote(id: 56, body: Self.draft.body, inline: true)
             ]),
             response(.publish, status: 204), response(.drafts, "[]")
         ])
 
-        let summary = "Summary\r\n "
+        let summary = markdown + "\r\n "
         let result = try await Self.submit(fixture, drafts: [Self.draft], summary: summary)
         #expect(result.feedbackPublished)
         #expect(result.verdictApplied)
         #expect(!result.requiresReconciliation)
+        #expect(await fixture.mutations().map(\.endpoint) == [.publish])
         let body = try await Self.lastMutation(fixture).decodedBody
-        #expect(body["note"] as? String == summary)
+        let postedSummary = try #require(body["note"] as? String)
+        #expect(postedSummary.utf8.elementsEqual(summary.utf8))
         #expect(body["reviewer_state"] == nil)
         #expect(await fixture.lastReadBeforePublication() == .drafts)
     }
@@ -399,30 +402,52 @@ import Testing
     }
 
     @Test func createsUpdatesAndDeletesExplicitServerDrafts() async throws {
+        let markdown = """
+            Check `parse(cafe\u{0301})`.
+
+            ````swift
+                let fence = "```"
+
+                return fence
+            ````
+            """
+        let bodyJSON = String(decoding: try JSONEncoder().encode(markdown), as: UTF8.self)
+        let draftJSON = """
+            {"id":8,"note":\(bodyJSON),"resolve_discussion":false,"position":\(Self.positionJSON)}
+            """
         let fixture = GitLabFixture([
             response(.request, Self.requestJSON), response(.diffs, Self.diffJSON.array),
-            response(.request, Self.requestJSON), response(.drafts, Self.draftJSON, status: 201),
-            response(.request, Self.requestJSON), response(.draft, Self.draftJSON),
+            response(.request, Self.requestJSON), response(.drafts, draftJSON, status: 201),
+            response(.request, Self.requestJSON), response(.draft, draftJSON),
             response(.diffs, Self.diffJSON.array), response(.request, Self.requestJSON),
-            response(.draft, Self.draftJSON), response(.draft, Self.draftJSON), response(.draft, status: 204)
+            response(.draft, draftJSON), response(.draft, draftJSON), response(.draft, status: 204)
         ])
-        let unsaved = HostedDraft(id: "", body: "Inline feedback\r\n ", anchor: Self.anchor, revision: Self.revision)
+        let unsaved = HostedDraft(id: "", body: markdown + "\r\n ", anchor: Self.anchor, revision: Self.revision)
         let client = fixture.client
         let created = try await client.saveDraft(in: Self.project, number: 4, draft: unsaved, replacing: nil)
-        #expect(created == Self.draft)
+        #expect(created == HostedDraft(id: "8", body: markdown, anchor: Self.anchor, revision: Self.revision))
+        #expect(created.body.utf8.elementsEqual(markdown.utf8))
         let updated = try await client.saveDraft(in: Self.project, number: 4, draft: created, replacing: created)
         #expect(updated == created)
+        #expect(updated.body.utf8.elementsEqual(markdown.utf8))
         try await client.deleteDraft(in: Self.project, number: 4, draft: updated)
 
         let mutations = await fixture.mutations()
         #expect(mutations.map(\.method) == ["POST", "PUT", "DELETE"])
-        #expect(try mutations.first?.decodedBody["note"] as? String == unsaved.body)
-        let position = try mutations.first?.decodedBody["position"] as? [String: Any]
-        #expect(position?["base_sha"] as? String == Self.base)
-        #expect(position?["start_sha"] as? String == Self.start)
-        #expect(position?["head_sha"] as? String == Self.head)
-        #expect(position?["new_line"] as? Int == 1)
-        #expect(position?["old_line"] == nil)
+        let bodies = try mutations.prefix(2).map { try $0.decodedBody }
+        let postedNotes = try bodies.map { try #require($0["note"] as? String) }
+        #expect(postedNotes.map { Data($0.utf8) } == [Data(unsaved.body.utf8), Data(markdown.utf8)])
+        for body in bodies {
+            let position = try #require(body["position"] as? [String: Any])
+            #expect(position["position_type"] as? String == "text")
+            #expect(position["base_sha"] as? String == Self.base)
+            #expect(position["start_sha"] as? String == Self.start)
+            #expect(position["head_sha"] as? String == Self.head)
+            #expect(position["old_path"] as? String == "old.txt")
+            #expect(position["new_path"] as? String == "new.txt")
+            #expect(position["new_line"] as? Int == 1)
+            #expect(position["old_line"] == nil)
+        }
     }
 
     private static let base = String(repeating: "a", count: 40)

@@ -7,6 +7,80 @@ import Testing
 @MainActor
 struct HostedReviewSessionTests {
     private let scratch = SessionScratchDirectory()
+
+    @Test func unsettledSummaryKeepsItsRequestUntilResolved() async throws {
+        let client = SessionReviewClient()
+        let session = try makeSession(client: client)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        let project = try #require(session.project)
+        let account = try #require(session.connection)
+        let scope = HostedDraftScope(project: project, accountID: account.identity.id, number: 1)
+        session.summary = "Saved summary"
+        try #require(session.canPrepareSubmission)
+
+        session.setSummaryUnsettled(true, for: scope)
+        session.selectRequest(2)
+        session.beginRequestLink()
+        session.refresh()
+        session.prepareSubmission()
+        let path = Data("e\u{301}.swift".utf8)
+        session.selectPath(path)
+
+        #expect(session.number == 1)
+        #expect(session.summary == "Saved summary")
+        #expect(session.readTask == nil)
+        #expect(session.requestLink == nil)
+        #expect(session.confirmation == nil)
+        #expect(session.selectedPath == path)
+        #expect(session.canEdit)
+
+        session.summary = "Resolved summary"
+        session.setSummaryUnsettled(false, for: scope)
+        session.prepareSubmission()
+        #expect(session.confirmation?.summary == "Resolved summary")
+        session.cancelSubmission()
+        session.selectRequest(2)
+        await session.readTask?.value
+        session.setSummaryUnsettled(true, for: scope)
+        #expect(session.number == 2)
+        #expect(session.summary.isEmpty)
+        #expect(!session.hasUnsettledSummary)
+        #expect(session.canChangeTarget)
+    }
+
+    @Test func accountRemovalKeepsUnsettledSummaryAvailableUntilDiscard() async throws {
+        let client = SessionReviewClient()
+        let account = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase, identity: SessionReviewClient.account)
+        var connected = [account]
+        let services = HostedReviewServices(connections: { connected }, makeClient: { _ in client },
+                                            drafts: HostedDraftStore(directory: scratch.url))
+        let session = try makeSession(client: client, services: services)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        let project = try #require(session.project)
+        let scope = HostedDraftScope(project: project, accountID: account.identity.id, number: 1)
+        session.summary = "Saved summary"
+        session.setSummaryUnsettled(true, for: scope)
+
+        connected = []
+        session.connectionsChanged()
+        session.summary = "Attempted save"
+
+        #expect(session.number == 1)
+        #expect(session.connection == account)
+        #expect(session.summary == "Saved summary")
+        #expect(session.summaryContextExpired)
+        #expect(!session.canEdit)
+        session.setSummaryUnsettled(false, for: scope)
+        #expect(session.connection == nil)
+        #expect(session.snapshot == nil)
+        #expect(!session.summaryContextExpired)
+        #expect(session.canChangeTarget)
+    }
+
     @Test func cancelAndSwitchDiscardsLateSnapshot() async throws {
         let client = SessionReviewClient()
         let block = SessionReadBlock()
@@ -708,6 +782,19 @@ struct HostedReviewSessionTests {
             await session.readTask?.value
             session.selectRequest(1)
             await session.readTask?.value
+            let project = try #require(session.project)
+            let account = try #require(session.connection)
+            let scope = HostedDraftScope(project: project, accountID: account.identity.id, number: 1)
+            session.setSummaryUnsettled(true, for: scope)
+            store.leaveHostedReview()
+            store.openInPlace(replacement.url)
+            store.close()
+            #expect(store.root == initialRoot)
+            #expect(store.hostedReview === session)
+            #expect(!store.isClosed)
+            #expect(session.issue == .unsettledSummary)
+            session.setSummaryUnsettled(false, for: scope)
+
             session.verdict = .approve
             session.prepareSubmission()
             let write = try #require(session.confirmSubmission())

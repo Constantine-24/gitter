@@ -279,6 +279,7 @@ final class WindowRegistry {
             shouldHide: { [weak self, weak window] in
                 guard let self, let window, let store = self.store(in: window) else { return false }
                 return !store.isHostedReviewWriting && store.hostedReview?.isDraftEditorOpen != true
+                    && store.hostedReview?.hasUnsettledSummary != true
                     && store.hostedReview?.requestLink == nil
                     && Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide
             },

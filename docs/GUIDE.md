@@ -193,6 +193,13 @@ on a branch, use **Compare Branches…**.
    including drafts added after Gitter's final check. An approval by itself sends only the verdict.
    Use **Open in Browser** to manage drafts that Gitter cannot preview and publish.
 
+In an inline draft or the **Review Summary**, use **Rich Text** to see formatting as you edit.
+The controls are **Inline Code**, **Code Block**, **Bold** and **Italic**. A code block can include
+an optional language for highlighting on the provider. Choose **Markdown** to edit the source.
+Drafts with syntax Gitter cannot edit in Rich Text open in Markdown with their source intact.
+Saved drafts, discussions and the confirmation display supported formatting and show selectable
+Markdown when Gitter cannot render the source.
+
 Use **Refresh Hosted Review** to check for a new revision. When a saved inline draft refers to
 an older revision, choose **Move to Current Diff…**, select a line and save the draft again. Available
 verdicts depend on the request, account and provider. On older GitLab instances, you can publish

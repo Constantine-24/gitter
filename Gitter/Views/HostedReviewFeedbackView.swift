@@ -145,15 +145,14 @@ struct HostedReviewFeedbackView: View {
 
     private var review: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if snapshot.supportsSummary || !session.summary.isEmpty {
+            if let scope = summaryScope, snapshot.supportsSummary || !session.summary.isEmpty || session.hasUnsettledSummary {
                 Text(HostedReviewWording.summary).font(.headline)
-                TextEditor(text: $session.summary)
-                    .font(.body)
-                    .frame(minHeight: 70, maxHeight: 110)
-                    .padding(4)
-                    .overlay { RoundedRectangle(cornerRadius: 5).stroke(.quaternary) }
-                    .accessibilityLabel(HostedReviewWording.summary)
-                    .disabled(!session.canEdit)
+                HostedFeedbackEditor(source: summaryBinding(for: scope), blocksSubmission: summaryPending(for: scope),
+                    title: HostedReviewWording.summary, height: 90, canEdit: session.canEdit)
+                    .id(scope)
+                if session.summaryContextExpired {
+                    Text(HostedReviewWording.summaryContextExpired).font(.callout).foregroundStyle(.red)
+                }
             }
             if !snapshot.supportsSummary {
                 Text(HostedReviewWording.summaryUnsupported).font(.callout).foregroundStyle(.secondary)
@@ -175,6 +174,23 @@ struct HostedReviewFeedbackView: View {
         }
     }
 
+    private var summaryScope: HostedDraftScope? {
+        guard let project = session.project, let account = session.connection, let number = session.number else { return nil }
+        return HostedDraftScope(project: project, accountID: account.identity.id, number: number)
+    }
+
+    private func summaryBinding(for scope: HostedDraftScope) -> Binding<String> {
+        Binding(get: { summaryScope == scope ? session.summary : "" }, set: {
+            guard summaryScope == scope else { return }
+            session.summary = $0
+        })
+    }
+
+    private func summaryPending(for scope: HostedDraftScope) -> Binding<Bool> {
+        Binding(get: { summaryScope == scope && session.hasUnsettledSummary },
+                set: { session.setSummaryUnsettled($0, for: scope) })
+    }
+
     private func discussions(_ title: String, _ items: [HostedDiscussion]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
@@ -185,7 +201,7 @@ struct HostedReviewFeedbackView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: discussion.author).font(.callout.weight(.medium))
                     Text(verbatim: HostedReviewWording.location(discussion.anchor)).font(.caption).foregroundStyle(.secondary)
-                    Text(verbatim: discussion.body).textSelection(.enabled)
+                    HostedFeedbackText(source: discussion.body)
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -207,8 +223,8 @@ struct HostedDraftEditor: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var focused: Bool
-    @State private var text = ""
+    @State private var text: String
+    @State private var feedbackBlocksSave = false
     @State private var isSaving = false
     @State private var refused = false
 
@@ -216,16 +232,20 @@ struct HostedDraftEditor: View {
     let context: Context
     let saved: () -> Void
 
+    init(session: HostedReviewSession, context: Context, saved: @escaping () -> Void) {
+        self.session = session
+        self.context = context
+        self.saved = saved
+        _text = State(initialValue: context.draft?.body ?? "")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(context.draft == nil ? HostedReviewWording.addComment : HostedReviewWording.editDraft).font(.headline)
             Text(verbatim: HostedReviewWording.location(context.anchor)).foregroundStyle(.secondary)
-            TextEditor(text: $text)
-                .padding(4)
-                .overlay { RoundedRectangle(cornerRadius: 5).stroke(.quaternary) }
-                .focused($focused)
-                .accessibilityLabel(HostedReviewWording.draft)
-                .frame(height: 145)
+            HostedFeedbackEditor(source: $text, blocksSubmission: $feedbackBlocksSave,
+                title: HostedReviewWording.draft, height: 145, focusesOnOpen: true)
+                .id(context.id)
                 .disabled(isSaving)
             if refused || !matches {
                 Text(draftIssue)
@@ -240,13 +260,17 @@ struct HostedDraftEditor: View {
                     .disabled(isSaving)
                 Button(HostedReviewWording.saveDraft) { Task { await save() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(isSaving || !matches || !session.canEdit || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSave)
             }
         }
         .padding(16)
         .frame(width: 500)
         .interactiveDismissDisabled(isSaving)
-        .onAppear { text = context.draft?.body ?? ""; focused = true }
+    }
+
+    private var canSave: Bool {
+        !isSaving && matches && session.canEdit && !feedbackBlocksSave
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var draftIssue: String {
@@ -263,7 +287,7 @@ struct HostedDraftEditor: View {
     }
 
     private func save() async {
-        guard matches, !isSaving else { return }
+        guard canSave else { return }
         isSaving = true
         defer { isSaving = false }
         let original = context.draft.flatMap { $0.id.isEmpty ? nil : $0 }
@@ -299,7 +323,7 @@ struct HostedReviewConfirmationView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         if !confirmation.summary.isEmpty {
                             Text(HostedReviewWording.summary).font(.headline)
-                            Text(verbatim: confirmation.summary).textSelection(.enabled)
+                            HostedFeedbackText(source: confirmation.summary)
                         }
                         ForEach(confirmation.drafts) { draft in
                             HostedDraftText(draft: draft)
@@ -329,7 +353,7 @@ private struct HostedDraftText: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: HostedReviewWording.location(draft.anchor)).font(.caption).foregroundStyle(.secondary)
-            Text(verbatim: draft.body).textSelection(.enabled)
+            HostedFeedbackText(source: draft.body)
         }
     }
 }

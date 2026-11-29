@@ -61,6 +61,26 @@ enum HostedReviewWording {
     static let staleDraft = "This comment refers to an older or unavailable revision. Choose a line in the current diff before posting."
     static let reanchorInstruction = "Choose a comment button on the line where this draft should move."
     static let summary = "Review Summary"
+    static let feedbackFormat = "Feedback Format"
+    static let richText = "Rich Text"
+    static let markdown = "Markdown"
+    static let inlineCode = "Inline Code"
+    static let codeBlock = "Code Block"
+    static let bold = "Bold"
+    static let italic = "Italic"
+    static let codeLanguage = "Code language (optional)"
+    static let markdownOnly = "This draft uses formatting that can be edited in Markdown."
+    static let invalidFeedbackFormat = "This formatting cannot be saved as Markdown. Adjust the formatting or undo the last edit."
+    static let finishInMarkdown = "Switch to Markdown to keep this text and continue editing."
+    static let feedbackSaveRefused = "The summary could not be saved. Your changes are still here."
+    static let feedbackSourceChanged = "The saved summary changed. Copy any edits you want to keep before discarding this edit."
+    static let retryFeedbackSave = "Retry Saving Summary"
+    static let discardFeedback = "Discard Unsaved Edit…"
+    static let discardFeedbackPrompt = "Discard the unsaved edit?"
+    static let discardFeedbackConfirm = "Discard Edit"
+    static let unsettledSummary = "Finish or discard the unsaved Review Summary before leaving this review."
+    static let summaryContextExpired = "This review account or project is no longer available. Copy any edits you want to keep, then discard the unsaved edit."
+    static let quitWhileEditingSummary = "Finish or discard the unsaved Review Summary before quitting Gitter."
     static let verdict = "Verdict"
     static let reviewAndPost = "Review and Post…"
     static let confirm = "Confirm Hosted Review"
@@ -192,6 +212,7 @@ enum HostedReviewWording {
         case .busy: reviewBusy
         case .invalidDraft: invalidDraft
         case .draftEditorOpen: draftEditorOpen
+        case .unsettledSummary: unsettledSummary
         case .reconcile: inspectOutcome
         }
     }

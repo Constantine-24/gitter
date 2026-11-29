@@ -121,9 +121,21 @@ import Testing
 
     @Test func submitsOneForkReviewPinnedToHeadWithBothSidesOfARename() async throws {
         let fixture = GitHubReviewFixture(submissionReplies(writeJSON: reviewResponse(state: "CHANGES_REQUESTED")))
+        let inlineComment = """
+            Use `parse(cafe\u{0301})` here.
+
+            ````swift
+                let fence = "```"
+
+                return fence
+            ````
+            """
+        let summary = "**Please revise** the *fallback* in `parse(cafe\u{0301})`.\n"
+        let markdownDraft = HostedDraft(id: rightDraft.id, body: inlineComment,
+                                        anchor: rightDraft.anchor, revision: revision)
 
         let result = try await fixture.client.submit(in: project, number: 7, revision: revision,
-            drafts: [leftDraft, rightDraft], summary: "Please revise", verdict: .requestChanges)
+            drafts: [leftDraft, markdownDraft], summary: summary, verdict: .requestChanges)
 
         #expect(result.feedbackPublished)
         #expect(result.verdictApplied)
@@ -133,12 +145,14 @@ import Testing
         let body = try #require(JSONSerialization.jsonObject(with: rawBody) as? [String: Any])
         #expect(body["commit_id"] as? String == headSHA)
         #expect(body["event"] as? String == "REQUEST_CHANGES")
-        #expect(body["body"] as? String == "Please revise")
+        let postedSummary = try #require(body["body"] as? String)
+        #expect(postedSummary.utf8.elementsEqual(summary.utf8))
         let comments = try #require(body["comments"] as? [[String: Any]])
         #expect(comments.map { $0["path"] as? String } == ["new.swift", "new.swift"])
         #expect(comments.map { $0["side"] as? String } == ["LEFT", "RIGHT"])
         #expect(comments.map { $0["line"] as? Int } == [4, 4])
-        #expect(comments.map { $0["body"] as? String } == ["Removal comment", "Addition comment"])
+        let postedComments = try comments.map { try #require($0["body"] as? String) }
+        #expect(postedComments.map { Data($0.utf8) } == [Data(leftDraft.body.utf8), Data(inlineComment.utf8)])
     }
 
     @Test func acceptsAnApprovalWithoutASummaryAndChecksTheReturnedVerdict() async throws {

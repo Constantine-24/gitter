@@ -41,6 +41,10 @@ extension RepositoryStore {
             hostedReview.reportDraftEditorOpen()
             return true
         }
+        if hostedReview.hasUnsettledSummary {
+            hostedReview.reportUnsettledSummary()
+            return true
+        }
         return hostedReview.requestLink != nil
     }
 }

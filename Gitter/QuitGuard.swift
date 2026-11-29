@@ -167,7 +167,7 @@ enum QuitGuard {
     static func shouldTerminate(_ stores: [RepositoryStore]) -> NSApplication.TerminateReply {
         draftsAccepted = false
         if refuseWhileApplyingClipboardPatch(stores) || refuseWhileWritingHostedReview(stores)
-            || refuseWhileEditingHostedDraft(stores) {
+            || refuseWhileEditingHostedDraft(stores) || refuseWhileEditingHostedSummary(stores) {
             return .terminateCancel
         }
         let asked = AskedLanes(stores)
@@ -190,7 +190,8 @@ enum QuitGuard {
         let replyPending = askedAtQuit != nil
         if refuseWhileApplyingClipboardPatch(stores, replyPending: replyPending)
             || refuseWhileWritingHostedReview(stores, replyPending: replyPending)
-            || refuseWhileEditingHostedDraft(stores, replyPending: replyPending) { return .terminateCancel }
+            || refuseWhileEditingHostedDraft(stores, replyPending: replyPending)
+            || refuseWhileEditingHostedSummary(stores, replyPending: replyPending) { return .terminateCancel }
         if let askedAtQuit,
             let calling = callingOff(
                 stores, before: askedAtQuit.countsForWrites, hasWindow: { hasWindow($0, in: AppModel.windows) })
@@ -273,6 +274,19 @@ enum QuitGuard {
         }
         editing.registry?.show(editing)
         tell(HostedReviewWording.quitWhileEditingDraft, window: editing.registry?.window(of: editing))
+        return true
+    }
+
+    static func refuseWhileEditingHostedSummary(_ stores: [RepositoryStore], replyPending: Bool = false) -> Bool {
+        guard let editing = stores.first(where: { $0.hostedReview?.hasUnsettledSummary == true }) else { return false }
+        log("quit: called off while a hosted review summary has unsaved changes")
+        if replyPending {
+            callOff()
+        } else {
+            calledOff(reply: { _ in })
+        }
+        editing.registry?.show(editing)
+        tell(HostedReviewWording.quitWhileEditingSummary, window: editing.registry?.window(of: editing))
         return true
     }
 

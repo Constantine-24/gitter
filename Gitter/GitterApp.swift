@@ -285,7 +285,7 @@ struct RepositoryCommands: Commands {
     /// Whether Refresh is off: with no window open, no repository in the front window, or while
     /// that window's sheet is up — like the Repository items (Ruling 17).
     static func refreshIsOff(_ store: RepositoryStore?) -> Bool {
-        store?.root == nil || store?.activeSheet != nil || store?.hostedReview?.canNavigate == false
+        store?.root == nil || store?.activeSheet != nil || store?.hostedReview?.canChangeTarget == false
     }
 }
 

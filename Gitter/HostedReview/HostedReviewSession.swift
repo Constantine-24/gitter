@@ -9,7 +9,7 @@ final class HostedReviewSession {
         case noProject, noConnection, chooseAnotherProject, chooseAnotherAccount
         case review(HostedReviewError)
         case http(Int)
-        case draftStorage, busy, draftEditorOpen, invalidDraft, reconcile
+        case draftStorage, busy, draftEditorOpen, unsettledSummary, invalidDraft, reconcile
 
         init(error: Error) {
             if let review = error as? HostedReviewError { self = .review(review) }
@@ -64,6 +64,8 @@ final class HostedReviewSession {
     private(set) var isReading = false
     private(set) var isWriting = false
     var isDraftEditorOpen = false
+    private(set) var hasUnsettledSummary = false
+    private(set) var summaryContextExpired = false
     private(set) var requestLink: RequestLink?
     private(set) var issue: Issue?
     private(set) var confirmation: Confirmation?
@@ -125,13 +127,14 @@ final class HostedReviewSession {
     }
     var canEdit: Bool {
         allowsWrite() && !isReading && !isWriting && confirmation == nil && requestLink == nil && !needsReconciliation
-            && !requiresRefresh && snapshot?.request.isOpen == true
+            && !requiresRefresh && !summaryContextExpired && snapshot?.request.isOpen == true
     }
     var hasOpenSheet: Bool { isDraftEditorOpen || confirmation != nil || requestLink != nil }
     var canNavigate: Bool { !isWriting && !hasOpenSheet }
-    var canOpenRequestLink: Bool { canNavigate && project != nil && connection != nil && allowsWrite() }
+    var canChangeTarget: Bool { canNavigate && !hasUnsettledSummary }
+    var canOpenRequestLink: Bool { canChangeTarget && project != nil && connection != nil && allowsWrite() }
     var canPrepareSubmission: Bool {
-        guard canEdit, !isDraftEditorOpen, let snapshot, snapshot.verdicts.contains(verdict), !canRetryApproval,
+        guard canEdit, !isDraftEditorOpen, !hasUnsettledSummary, let snapshot, snapshot.verdicts.contains(verdict), !canRetryApproval,
               drafts.allSatisfy({ $0.requiresBrowser != true && draftIsCurrent($0, in: snapshot) })
         else { return false }
         let hasSummary = hasText(summary)
@@ -144,7 +147,7 @@ final class HostedReviewSession {
         }
     }
     var canRetryApproval: Bool {
-        guard canEdit, !isDraftEditorOpen, let snapshot, local.retryApproval == snapshot.revision else { return false }
+        guard canEdit, !isDraftEditorOpen, !hasUnsettledSummary, let snapshot, local.retryApproval == snapshot.revision else { return false }
         return snapshot.verdicts.contains(.approve) && drafts.isEmpty && !hasText(summary)
     }
 
@@ -154,7 +157,7 @@ final class HostedReviewSession {
     }
 
     func selectProject(_ project: HostedProject) {
-        guard canNavigate, projects.contains(project), self.project != project else { return }
+        guard canChangeTarget, projects.contains(project), self.project != project else { return }
         clearTarget()
         self.project = project
         if connections.count == 1, let account = connections.first { selectConnection(account) }
@@ -162,14 +165,14 @@ final class HostedReviewSession {
     }
 
     func selectConnection(_ connection: HostedConnection) {
-        guard canNavigate, self.connection != connection, connections.contains(connection) else { return }
+        guard canChangeTarget, self.connection != connection, connections.contains(connection) else { return }
         clearTarget()
         self.connection = connection
         refresh()
     }
 
     func selectRequest(_ number: Int) {
-        guard canNavigate, connection != nil, number > 0, self.number != number else { return }
+        guard canChangeTarget, connection != nil, number > 0, self.number != number else { return }
         clearRequest()
         self.number = number
         startRead(includeRequests: false)
@@ -181,7 +184,7 @@ final class HostedReviewSession {
     }
 
     func submitRequestLink(_ url: String, presented: RequestLink) -> Bool {
-        guard requestLink?.id == presented.id, allowsWrite(),
+        guard requestLink?.id == presented.id, allowsWrite(), !hasUnsettledSummary,
               let number = HostedRemote.requestNumber(from: url, in: presented.project) else { return false }
         requestLink = nil
         // Settings can change while the sheet is visible. Resolve the current project and account
@@ -201,11 +204,32 @@ final class HostedReviewSession {
 
     func connectionsChanged() {
         pendingConnectionsChange = true
+        checkUnsettledSummaryContext()
         applyPendingConnectionChanges()
     }
 
+    func setSummaryUnsettled(_ unsettled: Bool, for scope: HostedDraftScope) {
+        guard target?.scope == scope, hasUnsettledSummary != unsettled else { return }
+        hasUnsettledSummary = unsettled
+        checkUnsettledSummaryContext()
+        if !unsettled {
+            if issue == .unsettledSummary { issue = nil }
+            applyPendingConnectionChanges()
+        }
+    }
+
+    private func checkUnsettledSummaryContext() {
+        guard hasUnsettledSummary, pendingConnectionsChange, let target else {
+            summaryContextExpired = false
+            return
+        }
+        let connected = services.connections()
+        summaryContextExpired = !connected.contains(target.connection)
+            || !HostedRemote.candidates(remotes: remotes, connections: connected).contains(target.project)
+    }
+
     private func applyPendingConnectionChanges() {
-        guard canNavigate, pendingConnectionsChange else { return }
+        guard canChangeTarget, pendingConnectionsChange else { return }
         pendingConnectionsChange = false
         projects = HostedRemote.candidates(remotes: remotes, connections: services.connections())
         if let project, !projects.contains(project) {
@@ -230,7 +254,7 @@ final class HostedReviewSession {
     func refresh() { startRead(includeRequests: true) }
 
     private func startRead(includeRequests: Bool) {
-        guard canNavigate, let project, let connection else { return }
+        guard canChangeTarget, let project, let connection else { return }
         cancelRead()
         issue = nil
         isReading = true
@@ -279,6 +303,7 @@ final class HostedReviewSession {
 
     func reportBusy() { issue = .busy }
     func reportDraftEditorOpen() { issue = .draftEditorOpen }
+    func reportUnsettledSummary() { issue = .unsettledSummary }
 
     func acknowledgeReconciliation() {
         guard allowsWrite(), !isReading, canNavigate, reconciled, let target else { return }
@@ -373,7 +398,7 @@ final class HostedReviewSession {
 
     @discardableResult
     func confirmSubmission(_ presented: Confirmation? = nil) -> Task<Void, Never>? {
-        guard let plan = confirmation, presented?.id ?? plan.id == plan.id,
+        guard !hasUnsettledSummary, let plan = confirmation, presented?.id ?? plan.id == plan.id,
               let target, snapshot?.revision == plan.revision,
               plan.project == target.project, plan.connection == target.connection, plan.number == target.number
         else { return nil }

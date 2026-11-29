@@ -39,13 +39,13 @@ struct HostedReviewView: View {
                 } label: {
                     Label(HostedReviewWording.refresh, systemImage: "arrow.clockwise")
                 }
-                .disabled(!session.canNavigate)
+                .disabled(!session.canChangeTarget)
                 .help(HostedReviewWording.refresh)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button(HostedReviewWording.done) { store.leaveHostedReview() }
                     .keyboardShortcut(.cancelAction)
-                    .disabled(!session.canNavigate)
+                    .disabled(!session.canChangeTarget)
             }
         }
         .sheet(item: $draftEditor, onDismiss: {
@@ -105,9 +105,10 @@ struct HostedReviewView: View {
                 }
             }
             .controlSize(.small)
+            .disabled(!session.canChangeTarget)
             .padding(12)
             Divider()
-            requestList
+            requestList.disabled(!session.canChangeTarget)
             Divider()
             if let snapshot = session.snapshot {
                 fileList(snapshot)
