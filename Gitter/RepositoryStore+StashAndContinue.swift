@@ -122,6 +122,7 @@ extension RepositoryStore {
     /// The banner's Stash and Continue. Does nothing unless the banner on screen is the refusal
     /// the offer was made for (`offeredStashAndContinue`).
     func stashAndContinue() {
+        guard !isLocalQuitPending else { return }
         guard let offer = offeredStashAndContinue else { return }
         if let reason = stashAndContinueBlockedReason {
             // The button is off already; a stale call still says why rather than nothing.
@@ -131,7 +132,7 @@ extension RepositoryStore {
         // Not `mutate`: its `onSuccess` runs while the slot is still held, and the retry must
         // claim the slot itself. Here the release and the retry happen in one synchronous run
         // on the main actor, so nothing can take the slot between them.
-        guard let root, let id = beginLocalMutation(actionName: StashWording.continueButton) else { return }
+        guard let root, let id = beginLocalCommand(actionName: StashWording.continueButton)?.localID else { return }
         Task { @MainActor [self] in
             var failure: Error?
             var outcome: StashPushOutcome?

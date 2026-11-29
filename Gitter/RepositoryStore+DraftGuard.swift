@@ -103,7 +103,7 @@ extension RepositoryStore {
         guard case .discardDrafts(let shown) = activeSheet, shown == question,
             let pending = pendingDraftDiscard, pending.question == question
         else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         pendingDraftDiscard = nil
         pending.action()
     }

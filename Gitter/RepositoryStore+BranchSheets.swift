@@ -115,7 +115,7 @@ extension RepositoryStore {
         }
         // Closed before anything runs, which is also what a refusal needs: the numbers on it are
         // the ones being disputed, so it must not stay up looking authoritative.
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
 
         mutate({ backend, root in
             try await Self.reporting(.delete, name) {
@@ -174,7 +174,7 @@ extension RepositoryStore {
     /// half-way, leaving the conflict destroyed and the operation still in progress, so a failed
     /// abort must never be reported as "nothing happened".
     func confirmAbort(_ operation: RepositoryOperation) {
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate({ backend, root in
             do {
                 try await backend.abort(operation, at: root)

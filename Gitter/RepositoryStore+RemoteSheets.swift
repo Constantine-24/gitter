@@ -30,7 +30,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.pullAnswerSlotBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         guard let branch = currentBranchRef, branch.upstream == upstream else {
             showStickyError(RemoteWording.pullSheetStale)
             return
@@ -97,7 +97,7 @@ extension RepositoryStore {
     /// checked out). Refused when the branch is gone or has a push remote now.
     func confirmPublish(to remote: String) {
         guard case .publish(let name) = activeSheet else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         let remotes = snapshot?.refs.remotes ?? []
         guard let branch = localBranches.first(where: { $0.name == name }),
             PushTarget.resolve(branch, remotes: remotes) == .unpublished
@@ -214,7 +214,7 @@ extension RepositoryStore {
             case .forcePush(let branch, let localTip, let remote, let remoteRef, let remoteTip, _, _) =
                 activeSheet
         else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         guard currentBranch == branch else {
             showStickyError(RemoteWording.forcePushSheetStale)
             return
@@ -351,7 +351,7 @@ extension RepositoryStore {
         else {
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         runOnLane(.deleteRemoteBranch, remote: remote, holdingMutation: true) {
             [self] backend, root, lane, progress in
             let remoteBranch = remote + "/" + branch

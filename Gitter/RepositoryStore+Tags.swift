@@ -86,7 +86,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate({ backend, root in
             do {
                 try await backend.createTag(name, at: sha, message: message, at: root)
@@ -138,7 +138,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.mutationBusy)
             return
         }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate(result: { backend, root in
             do {
                 return try await backend.deleteTag(tag, at: root)

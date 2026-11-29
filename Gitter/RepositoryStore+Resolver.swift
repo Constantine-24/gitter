@@ -361,7 +361,7 @@ extension RepositoryStore {
     func confirmResolveWithMarkers(_ snapshot: ConflictSnapshot, _ pending: PendingResolution) {
         guard case .resolveWithMarkers(let shown, let asked) = activeSheet, shown == snapshot, asked == pending
         else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         guard resolverDrafts[snapshot.file.path]?.isWritable ?? true else { return }
         runResolution(pending, snapshot, recordIfEdited: false)
     }
@@ -437,7 +437,7 @@ extension RepositoryStore {
     /// of no return, so that a Discard is never followed by a Cancel that took nothing.
     func confirmTakeForFiles(_ plan: TakeForFilesPlan) {
         guard case .takeForFiles(let shown) = activeSheet, shown == plan else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         confirmDiscardingDrafts(for: plan.files.map(\.file.path)) { [self] in takeForFiles(plan) }
     }
 

@@ -1112,18 +1112,26 @@ final class RepositoryStore {
         return lastLocalMutationOutcome
     }
 
-    func beginLocalMutation(actionName: String? = nil, applyingClipboardPatch: Bool = false) -> LocalMutationID? {
-        let continuing = admittingLocalContinuation
+    func beginLocalCommand(
+        actionName: String? = nil, applyingClipboardPatch: Bool = false, preparingOnly: Bool = false
+    ) -> (generation: Int, localID: LocalMutationID?)? {
         guard let generation = beginMutation(applyingClipboardPatch: applyingClipboardPatch) else { return nil }
-        if continuing, let localMutation {
+        if admittingLocalContinuation, let localMutation {
             admittingLocalContinuation = false
-            return localMutation.id
+            return (generation, localMutation.id)
         }
+        if preparingOnly { return (generation, nil) }
         localMutationSequence += 1
         let id = LocalMutationID(generation: generation, sequence: localMutationSequence)
         localMutation = LocalMutation(id: id, actionName: actionName)
         lastLocalMutationOutcome = nil
-        return id
+        return (generation, id)
+    }
+
+    func dismissSheetForMutation() -> Bool {
+        guard !isLocalQuitPending else { return false }
+        activeSheet = nil
+        return true
     }
 
     func finishLocalMutation(

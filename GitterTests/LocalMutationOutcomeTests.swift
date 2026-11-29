@@ -109,6 +109,109 @@ import Testing
         #expect(try String(contentsOf: repo.url.appending(path: "u.txt"), encoding: .utf8) == "changed while discarding\n")
     }
 
+    @Test(.timeLimit(.minutes(10))) func haltedHistoryWithFailedSequenceReadRequiresAttention() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "base\n", "base")
+        try repo.git("switch", "-c", "source")
+        try repo.commit("b.txt", "first pick\n", "first pick")
+        let first = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .newlines)
+        try repo.commit("c.txt", "second pick\n", "second pick")
+        let second = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .newlines)
+        try repo.git("switch", "main")
+        try repo.write("c.txt", "keep this untracked file\n")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        store.requestHistoryAction(.cherryPick, shas: [first, second])
+        await waitUntilIdle(store)
+        guard case .historyAction(let plan) = store.activeSheet else {
+            Issue.record("expected a history confirmation")
+            return
+        }
+        let run = backend.hold(.run)
+        store.confirmHistoryAction(plan)
+        try #require(await waitUntil("the history write is held") { run.waiting })
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
+        backend.hook(.haltedSequence) { throw SequenceUnavailable() }
+        run.release()
+        await waitUntilIdle(store)
+
+        let sequence = try await CLIGitBackend().haltedSequence(at: repo.url)
+        #expect(sequence?.notApplied.map(\.sha) == [second])
+        #expect(store.operationInProgress == nil)
+        let outcome = try #require(store.localMutationOutcome(for: id))
+        #expect(outcome.disposition == .needsAttention)
+        #expect(outcome.resultText?.contains("sequence details unavailable") == true)
+        #expect(outcome.resultText?.contains("Git stopped") == true)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func planningHistorySerializesWithoutOwningALocalWrite() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "base\n", "base")
+        try repo.commit("b.txt", "second\n", "second")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        let planning = backend.hold(.historyPlan)
+        store.requestHistoryAction(.revert, shas: [try #require(store.headSha)])
+        try #require(await waitUntil("the history plan is held") { planning.waiting })
+        #expect(store.isMutating)
+        #expect(store.activeLocalMutationID == nil)
+        planning.release()
+        await waitUntilIdle(store)
+        try #require(store.activeSheet != nil)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func planningRebaseSerializesWithoutOwningALocalWrite() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "base\n", "base")
+        try repo.git("switch", "-c", "target")
+        try repo.commit("b.txt", "target\n", "target")
+        try repo.git("switch", "main")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        let planning = backend.hold(.rebasePlan)
+        store.requestRebaseOnto("refs/heads/target")
+        try #require(await waitUntil("the rebase plan is held") { planning.waiting })
+        #expect(store.isMutating)
+        #expect(store.activeLocalMutationID == nil)
+        planning.release()
+        await waitUntilIdle(store)
+        try #require(store.activeSheet != nil)
+    }
+
+    @Test(.timeLimit(.minutes(10))) func pendingQuitPreservesStashConfirmation() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "base\n", "base")
+        try repo.write("a.txt", "edited\n")
+        let (store, cleanup) = await openedTestStore(repo)
+        defer { cleanup() }
+
+        store.requestStash()
+        let sheet = try #require(store.activeSheet)
+        store.setLocalQuitPending(true)
+        store.confirmStash(message: "Save the edit", includeUntracked: false, onlySelected: false)
+        #expect(store.activeSheet == sheet)
+        #expect(try repo.git("stash", "list").isEmpty)
+
+        store.setLocalQuitPending(false)
+        store.confirmStash(message: "Save the edit", includeUntracked: false, onlySelected: false)
+        await waitUntilIdle(store)
+        #expect(try repo.git("stash", "list").contains("Save the edit"))
+    }
+
     @Test(.timeLimit(.minutes(10))) func remotePushOwnsNoLocalMutation() async throws {
         let repo = try ScratchRepo()
         defer { repo.remove() }
@@ -186,5 +289,9 @@ import Testing
 
     private struct SnapshotUnavailable: LocalizedError {
         var errorDescription: String? { "snapshot unavailable" }
+    }
+
+    private struct SequenceUnavailable: LocalizedError {
+        var errorDescription: String? { "sequence details unavailable" }
     }
 }

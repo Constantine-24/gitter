@@ -141,7 +141,7 @@ extension RepositoryStore {
             } catch {
                 throw ClipboardPatchWording.failure(error, applying: false)
             }
-        }, onSuccess: { [self] result in
+        }, preparingOnly: true, onSuccess: { [self] result in
             let (plan, destination) = result
             guard activeSheet == nil else {
                 showStickyError(ClipboardPatchWording.previewInterrupted)
@@ -160,7 +160,7 @@ extension RepositoryStore {
         guard case .clipboardPatch(let shown) = activeSheet,
             shown.id == id, shown.destination == root, clipboardPatchApplyBlockedReason == nil
         else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         mutate({ backend, root in
             do {
                 try await backend.applyClipboardPatch(shown.plan, at: root)

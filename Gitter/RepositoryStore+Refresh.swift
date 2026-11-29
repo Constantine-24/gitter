@@ -153,10 +153,14 @@ extension RepositoryStore {
             // The stop of the operation it shows, if any, read before either is written: the bar
             // and the file list must describe the same moment.
             let stop = await Self.readOperationStop(newSnapshot.status, backend: backend, root: root)
-            // With no operation, a range git halted part-way (`sequencer/` left behind). A failed
-            // read shows nothing rather than failing the snapshot.
-            let halted =
-                newSnapshot.status.operationInProgress == nil ? (try? await backend.haltedSequence(at: root)) ?? nil : nil
+            var halted: HaltedSequence?
+            if newSnapshot.status.operationInProgress == nil {
+                do {
+                    halted = try await backend.haltedSequence(at: root)
+                } catch {
+                    failure = Self.describe(error)
+                }
+            }
             // Recent's input, a side read like the halted sequence and never part of the
             // snapshot: a failed read sets `.none`, Recent falls back to name order and the
             // refresh carries on (N1). Awaited after the snapshot, not beside it, so the calls

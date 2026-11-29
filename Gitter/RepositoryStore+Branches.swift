@@ -57,7 +57,7 @@ extension RepositoryStore {
     /// inside the mutation that the state still matches and refusing if it does not.
     func confirmLeaveDetached() {
         guard case .leaveDetached(let count, let sha, let action) = activeSheet else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         perform(action, confirming: UnreferencedCommits(headSha: sha, count: count))
     }
 
@@ -101,7 +101,7 @@ extension RepositoryStore {
     /// changed while the sheet was open: plans it again and puts its sheet back up (`retry`). The
     /// offer goes with the banner, so a second press finds nothing.
     func askAgain() {
-        guard let action = offeredAskAgain else { return }
+        guard !isLocalQuitPending, let action = offeredAskAgain else { return }
         dismissError()
         retry(action)
     }

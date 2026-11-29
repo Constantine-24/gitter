@@ -298,6 +298,46 @@ import Testing
         #expect(store.stickyNotice == outcome.recoveryNotice)
     }
 
+    @Test(.timeLimit(.minutes(10))) func stashReplanKeepsItsIdentityAndConfirmation() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "base\n", "base")
+        try repo.commit("b.txt", "second\n", "second")
+        try repo.write("a.txt", "edited\n")
+        let (store, backend, _, cleanup) = await Self.countingStore(repo)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        let head = try #require(store.headSha)
+        store.requestHistoryAction(.revert, shas: [head])
+        await waitUntilIdle(store)
+        try #require(store.offeredStashAndContinue?.action == .history(.revert, [head]))
+
+        let replan = backend.hold(.historyPlan)
+        store.stashAndContinue()
+        let id = try #require(store.activeLocalMutationID)
+        store.setLocalQuitPending(true)
+        try #require(await waitUntil("the stash replan is held") { replan.waiting })
+        #expect(store.activeLocalMutationID == id)
+        #expect(store.localMutationOutcome(for: id) == nil)
+        replan.release()
+        await waitUntilIdle(store)
+
+        let outcome = try #require(store.localMutationOutcome(for: id))
+        #expect(outcome.disposition == .needsAttention)
+        guard case .historyAction(let plan) = outcome.confirmation else {
+            Issue.record("expected a history confirmation after replan")
+            return
+        }
+        store.confirmHistoryAction(plan)
+        #expect(store.activeSheet == outcome.confirmation)
+        #expect(store.headSha == head)
+        store.setLocalQuitPending(false)
+        store.confirmHistoryAction(plan)
+        await waitUntilIdle(store)
+        #expect(store.headSha != head)
+    }
+
     /// Ruling 9: the answer was about `main`. A terminal switching to another branch that tracks
     /// the same upstream, and is diverged from it too, gets the question, not `main`'s answer.
     @Test(.timeLimit(.minutes(10))) func aRetriedPullAsksAgainOnAnotherBranch() async throws {

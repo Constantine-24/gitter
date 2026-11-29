@@ -133,9 +133,11 @@ extension RepositoryStore {
         _ work: @escaping @MainActor (Backend, URL) async throws -> Void,
         applyingClipboardPatch: Bool = false,
         actionName: String? = nil,
+        preparingOnly: Bool = false,
         onSuccess: (@MainActor () -> Void)? = nil
     ) {
-        mutate(result: work, applyingClipboardPatch: applyingClipboardPatch, actionName: actionName) {
+        mutate(result: work, applyingClipboardPatch: applyingClipboardPatch, actionName: actionName,
+            preparingOnly: preparingOnly) {
             (_: Void) in onSuccess?()
         }
     }
@@ -152,10 +154,12 @@ extension RepositoryStore {
         result work: @escaping @MainActor (Backend, URL) async throws -> Result,
         applyingClipboardPatch: Bool = false,
         actionName: String? = nil,
+        preparingOnly: Bool = false,
         commitID: (@MainActor (Result) -> String)? = nil,
         onSuccess: @escaping @MainActor (Result) -> Void
     ) {
-        guard let root, let id = beginLocalMutation(actionName: actionName, applyingClipboardPatch: applyingClipboardPatch)
+        guard let root, let claim = beginLocalCommand(
+            actionName: actionName, applyingClipboardPatch: applyingClipboardPatch, preparingOnly: preparingOnly)
         else { return }
 
         Task { @MainActor in
@@ -167,12 +171,18 @@ extension RepositoryStore {
                 failure = error
             }
 
-            guard generation == id.generation else { return }
+            guard generation == claim.generation else { return }
             let refreshFailure = await refreshWithFailure()
-            finishLocalMutation(id, failure: failure, refreshFailure: refreshFailure,
-                commitID: result.flatMap { commitID?($0) }, onSuccess: {
-                    if let result { onSuccess(result) }
-                })
+            guard generation == claim.generation else { return }
+            if let id = claim.localID {
+                finishLocalMutation(id, failure: failure, refreshFailure: refreshFailure,
+                    commitID: result.flatMap { commitID?($0) }, onSuccess: {
+                        if let result { onSuccess(result) }
+                    })
+            } else {
+                if let result, !isClosed { onSuccess(result) }
+                finishMutation(generation: claim.generation, failure: failure)
+            }
         }
     }
 }

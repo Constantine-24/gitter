@@ -27,9 +27,9 @@ extension RepositoryStore {
         // Refused here with the operation's own sentence, before even the plan's read; GitCore
         // refuses the same (and a halted range, which only it can see).
         if let operation = operationInProgress {
-            mutate { _, _ in
+            mutate({ _, _ in
                 throw HistoryWording.error(HistoryRefusal.operationInProgress(operation), for: pending)
-            }
+            }, preparingOnly: true)
             return
         }
         mutate(result: { backend, root in
@@ -38,7 +38,7 @@ extension RepositoryStore {
             } catch {
                 throw HistoryWording.error(error, for: pending)
             }
-        }, onSuccess: { [self] plan in
+        }, preparingOnly: true, onSuccess: { [self] plan in
             activeSheet = .historyAction(plan)
         })
     }
@@ -46,7 +46,7 @@ extension RepositoryStore {
     /// Runs the plan the sheet shows — only as the answer to that sheet.
     func confirmHistoryAction(_ plan: HistoryPlan) {
         guard case .historyAction(let shown) = activeSheet, shown == plan else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         // What Stash and Continue would plan again: everything the user selected.
         let pending = PendingBranchAction.history(
             plan.action, plan.commits.map(\.sha) + plan.leftOut.map(\.sha))
@@ -78,8 +78,9 @@ extension RepositoryStore {
                     Notice(
                         text: HistoryWording.revertLeftStaged(gitsWords: words, messageInComposer: filled),
                         tone: .warning))
-            case .stopped, .failed:
-                // A stop is the operation bar's to say; a failure was thrown above.
+            case .stopped:
+                if operationPlace == nil { showStickyError(HistoryWording.stoppedWithoutDetails(plan.action)) }
+            case .failed:
                 break
             }
         })
@@ -105,9 +106,9 @@ extension RepositoryStore {
         guard requestMayProceed() else { return }
         let pending = PendingBranchAction.rebaseOnto(target)
         if let operation = operationInProgress {
-            mutate { _, _ in
+            mutate({ _, _ in
                 throw HistoryWording.error(HistoryRefusal.operationInProgress(operation), for: pending)
-            }
+            }, preparingOnly: true)
             return
         }
         mutate(result: { backend, root in
@@ -116,7 +117,7 @@ extension RepositoryStore {
             } catch {
                 throw HistoryWording.error(error, for: pending)
             }
-        }, onSuccess: { [self] plan in
+        }, preparingOnly: true, onSuccess: { [self] plan in
             activeSheet = .rebaseOnto(plan)
         })
     }
@@ -124,7 +125,7 @@ extension RepositoryStore {
     /// Rebases as the sheet shows — only as the answer to that sheet.
     func confirmRebaseOnto(_ plan: RebasePlan) {
         guard case .rebaseOnto(let shown) = activeSheet, shown == plan else { return }
-        activeSheet = nil
+        guard dismissSheetForMutation() else { return }
         let pending = PendingBranchAction.rebaseOnto(plan.targetName)
         mutate(result: { backend, root in
             do {
