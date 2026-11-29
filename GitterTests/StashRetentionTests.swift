@@ -25,16 +25,29 @@ import Testing
 
             """.write(to: wrapper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
-        let backend = TestBackend(real: CLIGitBackend(gitPath: wrapper.path))
+        let failingDiscard = CLIGitBackend(gitPath: wrapper.path)
+        let backend = TestBackend()
         let (store, cleanup) = await openedTestStore(repo, backend: backend)
         defer { cleanup() }
         let expected = try await backend.discardExpectation(tracked: ["f"], includingStaged: false, at: repo.url)
         let request = DiscardRequest.unstaged(paths: ["f"], expected: expected)
+        // Only the discard uses the failing executable. Concurrent snapshot reads use normal Git.
+        let trasher = store.trasher
+        backend.hook(.discard) {
+            let error = try await #require(throws: GitError.self) {
+                try await failingDiscard.discard(request, trasher: trasher, at: repo.url)
+            }
+            throw error
+        }
         let model = DiscardSheetModel(requests: [request], rows: [], destination: "", isAll: false)
         store.activeSheet = .discard(model)
         store.confirmDiscard(model)
         await waitUntilIdle(store)
+        // A later snapshot must be able to read the filed record, including after a watcher event.
+        await store.refresh()
+        await waitUntilIdle(store)
         let sha = try repo.git("rev-parse", "refs/stash").trimmingCharacters(in: .newlines)
+        #expect(store.stashes.map(\.sha) == [sha])
         #expect(try repo.git("show", ":f") == "base\n")
         #expect(try Data(contentsOf: repo.url.appending(path: "f")) == Data("local\n".utf8))
         let text = try #require(store.lastError)
