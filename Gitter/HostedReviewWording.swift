@@ -83,6 +83,8 @@ enum HostedReviewWording {
     static let reviewUnconfirmed = "The provider could not confirm the review result."
     static let noProject = "No GitHub or connected GitLab project matches this repository’s remotes. For a self-managed GitLab instance, add its HTTPS address in Settings."
     static let noConnection = "Connect an account for this project in Settings."
+    static let chooseAnotherProject = "The selected project is no longer available. Choose another project in the sidebar."
+    static let chooseAnotherAccount = "The selected account is no longer available. Choose another account in the sidebar."
     static let invalidRequestURL = "Paste a pull or merge request URL for the selected project."
     static let draftStorage = "Gitter could not access the saved drafts for this request."
     static let reviewBusy = "A review write is in progress. Wait for it to finish."
@@ -182,6 +184,8 @@ enum HostedReviewWording {
         switch issue {
         case .noProject: noProject
         case .noConnection: noConnection
+        case .chooseAnotherProject: chooseAnotherProject
+        case .chooseAnotherAccount: chooseAnotherAccount
         case let .review(problem): problem == .unsupported && provider == .gitLab ? gitLabUnsupported : error(problem)
         case let .http(status): error(HostedHTTPError(status: status))
         case .draftStorage: draftStorage

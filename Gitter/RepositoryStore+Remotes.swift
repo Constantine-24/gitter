@@ -561,7 +561,7 @@ extension RepositoryStore {
             // a banner saying what was found and how to ask again.
             var failure = ending.failure
             var sheet = ending.sheet
-            if let asked = sheet, let open = activeSheet, !open.asksTheSameQuestion(as: asked) {
+            if let asked = sheet, hostedReview?.hasOpenSheet == true || activeSheet?.asksTheSameQuestion(as: asked) == false {
                 sheet = nil
                 failure = [failure, RemoteWording.sheetNotShown(asked)].compactMap { $0 }
                     .joined(separator: " ")

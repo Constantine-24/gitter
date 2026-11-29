@@ -120,6 +120,36 @@ struct HostedReviewSessionTests {
         #expect(session.issue == .noConnection)
     }
 
+    @Test func requestLinkPromptsForAReplacementAccountWithoutReadingUnderIt() async throws {
+        let client = SessionReviewClient()
+        let account = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase, identity: SessionReviewClient.account)
+        let alternate = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase,
+                                          identity: HostedIdentity(id: "alternate", username: "another-reviewer"))
+        var connected = [account, alternate]
+        let services = HostedReviewServices(connections: { connected }, makeClient: { _ in client },
+                                            drafts: HostedDraftStore(directory: scratch.url))
+        let session = try makeSession(client: client, services: services)
+        session.selectConnection(account)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        try #require(session.snapshot?.request.number == 1)
+
+        session.beginRequestLink()
+        let sheet = try #require(session.requestLink)
+        connected = [alternate]
+        session.connectionsChanged()
+        #expect(!session.submitRequestLink("https://github.com/org/repo/pull/2", presented: sheet))
+        #expect(session.requestLink == nil)
+        #expect(session.connection == nil)
+        #expect(session.snapshot == nil)
+        #expect(session.readTask == nil)
+        #expect(session.connections == [alternate])
+        #expect(session.issue == .chooseAnotherAccount)
+        session.connectionsChanged()
+        #expect(session.issue == .chooseAnotherAccount)
+    }
+
     @Test func selectsByteDistinctPathsAndReanchorsStaleDraftExplicitly() async throws {
         let client = SessionReviewClient()
         let session = try makeSession(client: client)
@@ -528,6 +558,88 @@ struct HostedReviewSessionTests {
     }
 
     #if !SWIFT_PACKAGE
+        @Test(.leavesTheRealDefaultsAlone, .timeLimit(.minutes(10)))
+        func pendingPullKeepsItsDecisionAndFetchStillAllowsHostedReview() async throws {
+            let repo = try ScratchRepo()
+            defer { repo.remove() }
+            try repo.commit("base.txt", "base\n", "base")
+            let bare = try repo.makeBareRemote()
+            try repo.git("remote", "add", "origin", bare.path)
+            try repo.git("push", "-u", "origin", "main")
+            try repo.commit("remote.txt", "remote\n", "remote change")
+            try repo.git("push", "origin", "main")
+            try repo.git("reset", "--hard", "HEAD~1")
+            try repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+            try repo.commit("local.txt", "local\n", "local change")
+            try repo.git("remote", "add", "review", "https://github.com/org/repo.git")
+
+            let backend = TestBackend()
+            let (store, cleanup) = await openedTestStore(repo, backend: backend)
+            defer { cleanup() }
+            defer { await releaseAndSettle([backend], [store]) }
+            let services = makeServices(client: SessionReviewClient())
+            try #require(store.canEnterHostedReview)
+
+            let pull = backend.hold(.fetch)
+            store.pull()
+            try #require(await waitUntil("the pull fetch is parked") { pull.waiting })
+            #expect(store.remoteActivity?.kind == .pull)
+            #expect(!store.canEnterHostedReview)
+            store.enterHostedReview(services: services)
+            #expect(store.hostedReview == nil)
+            pull.release()
+            await waitUntilIdle(store)
+            #expect(store.activeSheet == .pullDiverged(ahead: 1, behind: 1, upstream: "origin/main"))
+
+            store.activeSheet = nil
+            let fetch = backend.hold(.fetch)
+            store.fetch(remote: "origin")
+            try #require(await waitUntil("the fetch is parked") { fetch.waiting })
+            #expect(store.remoteActivity?.kind == .fetch)
+            try #require(store.canEnterHostedReview)
+            store.enterHostedReview(services: services)
+            let session = try #require(store.hostedReview)
+            #expect(session.projects.map(\.path) == ["org/repo"])
+            fetch.release()
+            await waitUntilIdle(store)
+        }
+
+        @Test(.leavesTheRealDefaultsAlone) func hostedAndLocalSheetsDoNotOverlap() async throws {
+            let repo = try ScratchRepo()
+            defer { repo.remove() }
+            try repo.git("remote", "add", "review", "https://github.com/org/repo.git")
+            let (store, cleanup) = await openedTestStore(repo)
+            defer { cleanup() }
+            store.enterHostedReview(services: makeServices(client: SessionReviewClient()))
+            let session = try #require(store.hostedReview)
+            session.selectProject(try #require(session.projects.first))
+            await session.readTask?.value
+            session.selectRequest(1)
+            await session.readTask?.value
+            session.summary = "Review text"
+            try #require(session.canPrepareSubmission)
+
+            store.activeSheet = .rename("main")
+            try #require(store.activeSheet == .rename("main"))
+            session.beginRequestLink()
+            session.prepareSubmission()
+            session.summary = "Overwritten"
+            #expect(session.requestLink == nil)
+            #expect(session.confirmation == nil)
+            #expect(!session.canEdit)
+            #expect(session.summary == "Review text")
+
+            store.activeSheet = nil
+            session.beginRequestLink()
+            try #require(session.requestLink != nil)
+            let attempted = BranchSheet.merge("topic")
+            store.activeSheet = attempted
+            #expect(store.activeSheet == nil)
+            #expect(session.requestLink != nil)
+            #expect(store.lastError == RemoteWording.sheetNotShown(attempted))
+            session.cancelRequestLink()
+        }
+
         @Test(.leavesTheRealDefaultsAlone) func realRepositoryEnterAndDonePreserveLocalWork() async throws {
             let repo = try ScratchRepo()
             defer { repo.remove() }

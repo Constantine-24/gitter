@@ -166,6 +166,9 @@ struct ReviewTreeRows<FileRow: View>: View {
                     ReviewTreeRows(nodes: node.children ?? [], disclosure: $disclosure, fileRow: fileRow)
                 } label: {
                     Label(WorktreeWording.displayPath(node.name), systemImage: "folder")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(WorktreeWording.displayPath(String(decoding: id, as: UTF8.self)))
                         .selectionDisabled()
                 }
             case let .file(id):

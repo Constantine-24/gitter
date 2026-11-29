@@ -4,14 +4,15 @@ extension RepositoryStore {
     var canEnterHostedReview: Bool {
         root != nil && snapshot != nil && activeSheet == nil && resolverFocus == nil
             && workingCopyReview == nil && hostedReview == nil
-            && !isClosed && !isHidden && !isTerminating && !isMutating
+            && !isClosed && !isHidden && !isTerminating && !isMutating && remoteActivity?.kind != .pull
     }
 
     func enterHostedReview(services: HostedReviewServices) {
         guard canEnterHostedReview, let snapshot else { return }
         hostedReview = HostedReviewSession(remotes: snapshot.refs.remotes, services: services) { [weak self] in
             guard let self else { return false }
-            return !isClosed && !isHidden && !isTerminating && !QuitFlow.isUnderWay
+            return activeSheet == nil && !isClosed && !isHidden && !isTerminating
+                && !(registry === AppModel.windows && QuitFlow.isUnderWay)
         }
     }
 

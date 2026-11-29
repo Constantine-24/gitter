@@ -241,7 +241,7 @@ struct MainWindow: View {
                 Button(HostedConnectionSetupWording.openRepository) { RepositoryOpener.run(front: store) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut("o")
-                SettingsLink { Text(HostedReviewWording.connections) }
+                SettingsLink { Text(HostedConnectionSetupWording.openConnections) }
                     .buttonStyle(.bordered)
             }
             .controlSize(.large)

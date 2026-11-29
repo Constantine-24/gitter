@@ -6,7 +6,7 @@ import Observation
 @Observable
 final class HostedReviewSession {
     enum Issue: Equatable {
-        case noProject, noConnection
+        case noProject, noConnection, chooseAnotherProject, chooseAnotherAccount
         case review(HostedReviewError)
         case http(Int)
         case draftStorage, busy, draftEditorOpen, invalidDraft, reconcile
@@ -127,7 +127,8 @@ final class HostedReviewSession {
         allowsWrite() && !isReading && !isWriting && confirmation == nil && requestLink == nil && !needsReconciliation
             && !requiresRefresh && snapshot?.request.isOpen == true
     }
-    var canNavigate: Bool { !isWriting && !isDraftEditorOpen && confirmation == nil && requestLink == nil }
+    var hasOpenSheet: Bool { isDraftEditorOpen || confirmation != nil || requestLink != nil }
+    var canNavigate: Bool { !isWriting && !hasOpenSheet }
     var canOpenRequestLink: Bool { canNavigate && project != nil && connection != nil && allowsWrite() }
     var canPrepareSubmission: Bool {
         guard canEdit, !isDraftEditorOpen, let snapshot, snapshot.verdicts.contains(verdict), !canRetryApproval,
@@ -210,8 +211,10 @@ final class HostedReviewSession {
         if let project, !projects.contains(project) {
             clearTarget()
             self.project = nil
+            issue = .chooseAnotherProject
         } else if let connection, !connections.contains(connection) {
             clearTarget()
+            issue = .chooseAnotherAccount
         }
         if projects.isEmpty { issue = .noProject }
         else if project != nil, connections.isEmpty { issue = .noConnection }
@@ -278,7 +281,7 @@ final class HostedReviewSession {
     func reportDraftEditorOpen() { issue = .draftEditorOpen }
 
     func acknowledgeReconciliation() {
-        guard !isReading, canNavigate, reconciled, let target else { return }
+        guard allowsWrite(), !isReading, canNavigate, reconciled, let target else { return }
         guard !services.writeGate.contains(target.scope) else { reportBusy(); return }
         do {
             var current = try loadLocal(for: target)
@@ -295,7 +298,7 @@ final class HostedReviewSession {
     }
 
     func clearRecoveryDrafts() {
-        guard !isReading, canNavigate, !recoveryDrafts.isEmpty, let target else { return }
+        guard allowsWrite(), !isReading, canNavigate, !recoveryDrafts.isEmpty, let target else { return }
         let displayed = recoveryDrafts
         updateLocal(for: target) { record in
             guard sameDrafts(displayed, record.recoveryDrafts ?? []) else { throw HostedReviewError.draftsChanged }

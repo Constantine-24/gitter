@@ -10,11 +10,13 @@ extension AppModel {
 enum HostedConnectionSetupWording {
     static let welcomeTitle = "Open a Git repository"
     static let openRepository = "Open Repository…"
+    static let openConnections = "Review Connections…"
     static let introduction = "Connect your account before opening a repository, or come back anytime."
     static let addConnection = "Add Connection…"
     static let addTitle = "Add a connection"
     static let back = "Back"
     static let tokenStorage = "Gitter stores the token in Keychain."
+    static let saveFailed = "Gitter could not save the token in Keychain. Try connecting again."
 
     static func accountTitle(_ connection: HostedConnection) -> String {
         "\(HostedReviewWording.providerName(connection.provider)) · \(connection.identity.username)"
@@ -90,23 +92,29 @@ final class HostedConnectionSetup {
         problem = nil
         defer { if attempt == submittedAttempt { attempt = nil } }
 
+        let identity: HostedIdentity
         do {
-            let identity = try await verify(submittedProvider, endpoint, submittedToken)
-            guard attempt == submittedAttempt, token == submittedToken, !Task.isCancelled else { return false }
-            guard !isProviderWriting() else {
-                problem = HostedReviewWording.connectionBusy
-                return false
-            }
-            let connection = HostedConnection(provider: submittedProvider, baseURL: endpoint, identity: identity)
-            try connections.save(connection, token: submittedToken)
-            cancelAdding()
-            return true
+            identity = try await verify(submittedProvider, endpoint, submittedToken)
         } catch {
             if attempt == submittedAttempt, !Task.isCancelled {
                 problem = HostedConnectionSetupWording.error(error)
             }
             return false
         }
+        guard attempt == submittedAttempt, token == submittedToken, !Task.isCancelled else { return false }
+        guard !isProviderWriting() else {
+            problem = HostedReviewWording.connectionBusy
+            return false
+        }
+        let connection = HostedConnection(provider: submittedProvider, baseURL: endpoint, identity: identity)
+        do {
+            try connections.save(connection, token: submittedToken)
+        } catch {
+            problem = HostedConnectionSetupWording.saveFailed
+            return false
+        }
+        cancelAdding()
+        return true
     }
 }
 

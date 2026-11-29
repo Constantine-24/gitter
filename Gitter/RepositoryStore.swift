@@ -183,9 +183,12 @@ final class RepositoryStore {
     /// refuses every quit over it (M1.4).
     var activeSheet: BranchSheet? {
         didSet {
-            guard activeSheet != nil else { return }
+            guard let sheet = activeSheet else { return }
             if isClosed {
                 activeSheet = nil
+            } else if hostedReview?.hasOpenSheet == true {
+                activeSheet = oldValue
+                showStickyError(RemoteWording.sheetNotShown(sheet))
             } else if workingCopyReview != nil {
                 // A question requested in the browser can finish preparing after review opens.
                 endWorkingCopyReview()

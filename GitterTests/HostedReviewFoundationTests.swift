@@ -273,7 +273,9 @@ struct HostedReviewFoundationTests {
 
         setup.startAdding()
         setup.token = "fixture-token"
+        var verified = false
         let saved = await setup.connect(to: store, isProviderWriting: { false }) { _, _, _ in
+            verified = true
             setup.cancelAdding()
             #expect(setup.token.isEmpty)
             setup.startAdding()
@@ -281,18 +283,56 @@ struct HostedReviewFoundationTests {
             return HostedIdentity(id: "1", username: "reviewer")
         }
 
+        #expect(verified)
         #expect(!saved)
         #expect(store.connections.isEmpty)
         #expect(setup.isAdding)
         #expect(setup.token == "fixture-token")
+    }
+
+    @MainActor @Test func connectionSetupRetainsTheVerifiedTokenWhenSavingFails() async throws {
+        let suite = "HostedReviewConnectionSetup.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = TestHostedCredentials()
+        credentials.allowsSaving = false
+        let store = HostedConnectionStore(defaults: defaults, credentials: credentials)
+        let setup = HostedConnectionSetup()
+        let identity = HostedIdentity(id: "1", username: "reviewer")
+        let account = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase, identity: identity)
+
+        setup.startAdding()
+        setup.token = "fixture-token"
+        let saved = await setup.connect(to: store, isProviderWriting: { false }) { _, _, _ in identity }
+
+        #expect(!saved)
+        #expect(setup.isAdding)
+        #expect(setup.token == "fixture-token")
+        #expect(setup.problem == "Gitter could not save the token in Keychain. Try connecting again.")
+        #expect(store.connections.isEmpty)
+        #expect(try store.token(for: account) == nil)
+
+        credentials.allowsSaving = true
+        let retried = await setup.connect(to: store, isProviderWriting: { false }) { _, _, _ in identity }
+
+        #expect(retried)
+        #expect(!setup.isAdding)
+        #expect(setup.token.isEmpty)
+        #expect(setup.problem == nil)
+        #expect(store.connections == [account])
+        #expect(try store.token(for: account) == "fixture-token")
     }
 }
 
 @MainActor
 private final class TestHostedCredentials: HostedCredentialStore {
     private var tokens: [String: String] = [:]
+    var allowsSaving = true
 
     func token(account: String) throws -> String? { tokens[account] }
-    func save(token: String, account: String) throws { tokens[account] = token }
+    func save(token: String, account: String) throws {
+        guard allowsSaving else { throw HostedReviewError.credentials }
+        tokens[account] = token
+    }
     func remove(account: String) throws { tokens.removeValue(forKey: account) }
 }

@@ -172,8 +172,10 @@ on a branch, use **Compare Branches…**.
      the `api` scope. Use the account that can review the project. In Gitter, enter the site's
      HTTPS address, including any path prefix, such as `https://gitlab.example.com/gitlab`.
    Paste the token and choose **Connect**. Gitter verifies the account before saving the token in
-   macOS Keychain. Use **Remove Connection** to remove that token from Gitter. If you started
-   from the welcome window, use **Open Repository…** in Review Connections to choose a local repository.
+   macOS Keychain. Use **Remove Connection** to remove that token from Gitter. Once an account
+   is connected, Review Connections offers **Open Repository…** when no repository is open.
+   If another repository is already open, choose **File → New Window** and use **Open Repository…**
+   in the welcome window.
 2. Open the local repository and choose **Repository → Hosted Review** or the toolbar button.
    Choose a project matched from its remotes and the account you want to use in the left sidebar.
    Select a request from **Open Requests**, or choose **Open Link…**, paste a link for the selected

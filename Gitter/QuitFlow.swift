@@ -100,7 +100,7 @@ enum QuitFlow {
         if QuitGuard.refuseWhileWritingHostedReview(stores) { return .writingHostedReview }
         if QuitGuard.refuseWhileEditingHostedDraft(stores) { return .editingHostedDraft }
         isUnderWay = true
-        let open = stores.filter { $0.activeSheet != nil }.count
+        let open = stores.count { $0.activeSheet != nil || $0.hostedReview?.hasOpenSheet == true }
         QuitGuard.log("quit: asked (\(reason.rawValue)); closing \(open) sheet(s)")
         for store in stores {
             store.activeSheet = nil
