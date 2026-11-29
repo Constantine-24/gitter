@@ -67,6 +67,7 @@ extension RepositoryStore {
     /// `open` would refuse (a closed window, git missing, a write in progress, not a repository),
     /// which then says why in the banner with nothing asked and nothing dropped.
     func openInPlace(_ url: URL) {
+        guard !refuseHostedReviewInterruption() else { return }
         let refuses = isClosed || gitMissing || isApplyingClipboardPatch || remoteActivity?.isWrite == true
             || Self.notARepository(url) != nil
         guard !refuses else {

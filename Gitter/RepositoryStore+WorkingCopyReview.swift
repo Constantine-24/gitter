@@ -37,7 +37,7 @@ final class WorkingCopyReviewState {
 extension RepositoryStore {
     var canBeginWorkingCopyReview: Bool {
         root != nil && selection == .workingCopy && activeSheet == nil && resolverFocus == nil
-            && workingCopyReview == nil && !isClosed && !isHidden && !isTerminating && !isMutating
+            && workingCopyReview == nil && hostedReview == nil && !isClosed && !isHidden && !isTerminating && !isMutating
     }
 
     func beginWorkingCopyReview() {

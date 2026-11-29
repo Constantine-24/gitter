@@ -3,7 +3,7 @@ import SwiftUI
 /// The browser: the refs in the sidebar, and beside them the commits and the detail, split under
 /// one toolbar strip — with the banners and a loading indicator on top, and whatever sheet the
 /// store has asked for. The conflict resolver and working copy review each replace the browser
-/// under the same banners and sheets.
+/// under the same banners and sheets, as does hosted review.
 ///
 /// Two columns, not three (window polish Task 2): on macOS 26 and later each column of a
 /// `NavigationSplitView` gets its own part of the toolbar and its divider runs up through the
@@ -42,6 +42,8 @@ struct MainWindow: View {
                         ResolverFocusView(bannerHeight: bannerHeight)
                     } else if store.workingCopyReview != nil {
                         WorkingCopyReviewView(bannerHeight: bannerHeight)
+                    } else if let session = store.hostedReview {
+                        HostedReviewView(session: session, bannerHeight: bannerHeight)
                     } else {
                         browser
                     }
@@ -55,10 +57,12 @@ struct MainWindow: View {
                     BranchSheetHost(sheet: sheet)
                 }
                 .focusedSceneValue(
-                    \.focusSidebarFilter, store.workingCopyReview == nil ? SidebarFilterFocus { filterFocused = true } : nil
+                    \.focusSidebarFilter, store.workingCopyReview == nil && store.hostedReview == nil
+                        ? SidebarFilterFocus { filterFocused = true } : nil
                 )
                 .focusedSceneValue(
-                    \.findCommits, store.workingCopyReview == nil ? FindCommitsFocus { findCommitsFocusRequest += 1 } : nil
+                    \.findCommits, store.workingCopyReview == nil && store.hostedReview == nil
+                        ? FindCommitsFocus { findCommitsFocusRequest += 1 } : nil
                 )
                 .environment(\.findCommitsFocusRequest, findCommitsFocusRequest)
             }
@@ -67,18 +71,18 @@ struct MainWindow: View {
             // Stacked, not exclusive: a notice about what just worked and a banner about what
             // just failed can both be true (a rename succeeded, the switch after it did not).
             VStack(spacing: 0) {
-                if let error = store.lastError {
+                if store.hostedReview == nil, let error = store.lastError {
                     ErrorBanner(message: error, actions: bannerActions) { store.dismissError() }
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                if let notice = store.notice {
+                if store.hostedReview == nil, let notice = store.notice {
                     NoticeBanner(notice: notice, perform: { store.perform($0) }) {
                         store.dismissNotice()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 // Under the transient one: it stays while other notices come and go.
-                if let sticky = store.stickyNotice {
+                if store.hostedReview == nil, let sticky = store.stickyNotice {
                     NoticeBanner(notice: sticky, perform: { store.perform($0) }) {
                         store.dismissStickyNotice()
                     }
@@ -154,6 +158,15 @@ struct MainWindow: View {
             }
             // Trailing, apart from the branch items: these talk to the remotes, the
             // ones on the left only to this repository.
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    store.enterHostedReview(services: AppModel.hostedReviewServices)
+                } label: {
+                    Label(HostedReviewWording.title, systemImage: "bubble.left.and.text.bubble.right")
+                }
+                .help(HostedReviewWording.title)
+                .disabled(!store.canEnterHostedReview)
+            }
             ToolbarItem(placement: .primaryAction) {
                 RemoteToolbarItem(action: .fetch)
             }

@@ -3,6 +3,11 @@ import GitCore
 import GitterSyntax
 import SwiftUI
 
+struct DiffLineCommentAction {
+    let title: String
+    let perform: () -> Void
+}
+
 /// One hunk: the `@@` header with its stage/unstage buttons, then the hunk's lines.
 ///
 /// Deliberately *not* wrapped in a stack of its own — the header and the `ForEach` over the
@@ -19,6 +24,7 @@ struct DiffHunkView: View {
     /// The file's syntax colours by line (`RepositoryStore.diffSyntax`), nil until they are read.
     let tokens: [DiffLine.ID: [SyntaxToken]]?
     @Binding var selection: DiffLineSelection
+    var lineComments: ((DiffLine) -> [DiffLineCommentAction])? = nil
 
     @Environment(RepositoryStore.self) private var store
 
@@ -41,7 +47,8 @@ struct DiffHunkView: View {
                 line: line,
                 tokens: tokens?[line.id],
                 isSelected: ids.contains(line.id),
-                isSelectable: canStage && (line.kind == .added || line.kind == .removed)
+                isSelectable: canStage && (line.kind == .added || line.kind == .removed),
+                comments: lineComments?(line) ?? []
             ) { extending in
                 if extending {
                     selection.extend(to: line, in: hunk)
@@ -151,6 +158,7 @@ private struct DiffLineRow: View {
     let tokens: [SyntaxToken]?
     let isSelected: Bool
     let isSelectable: Bool
+    let comments: [DiffLineCommentAction]
     /// Called with `true` for a shift-click, which extends the range instead of toggling.
     let onTap: (Bool) -> Void
 
@@ -175,6 +183,17 @@ private struct DiffLineRow: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 6)
                 .padding(.trailing, 12)
+            ForEach(comments, id: \.title) { comment in
+                Button(action: comment.perform) {
+                    Label(comment.title, systemImage: "plus.bubble")
+                        .labelStyle(.iconOnly)
+                        .font(.caption)
+                        .frame(width: 22)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help(comment.title)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(background)

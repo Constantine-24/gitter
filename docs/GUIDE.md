@@ -8,6 +8,7 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   commits load as you scroll
 - View diffs of a commit, or of the working copy, with wrapping long lines, and in syntax colours
   for 18 languages (see "Syntax colours" below)
+- Browse and review GitHub pull requests and GitLab merge requests from the repository window
 - Copy a hunk, a file diff, or all changed files, then preview and apply a Git patch from the clipboard
 - Stage and unstage whole files, individual hunks, or a hand-picked set of lines
 - Commit, amend the last commit, or commit every tracked change in one step
@@ -160,6 +161,43 @@ both staged and unstaged edits, both appear in labeled sections in the same pane
 Review Changes is read-only. Choose **Done** to return to Working Copy and
 continue staging or editing your commit draft. For changes already committed
 on a branch, use **Compare Branches…**.
+
+### Review a pull or merge request
+
+1. Open **Gitter → Settings** and choose a provider under **Review Connections**.
+   - **GitHub.** On GitHub.com, create a fine-grained personal access token. Give it access to
+     the target repository and set its **Pull requests** repository permission to **Read and write**.
+   - **GitLab.** On GitLab.com or your self-managed instance, create a personal access token with
+     the `api` scope. Use the account that can review the project. In Gitter, enter the site's
+     HTTPS address, including any path prefix, such as `https://gitlab.example.com/gitlab`.
+   Paste the token and choose **Connect**. Gitter verifies the account before saving the token in
+   macOS Keychain. Use **Remove Connection** to remove that token from Gitter.
+2. Open the local repository and choose **Repository → Hosted Review** or the toolbar button.
+   Choose a project matched from its remotes and the account you want to use. Select an open
+   request, or paste a request link and choose **Open Link**. For a request from a fork, select
+   the target project. **Done** returns to the local selection and its commit draft.
+3. Select a changed file to read its provider diff. Use a line's comment button to write and save a
+   draft. Published discussions and outdated discussions appear in the review pane. Use **Open in
+   Browser** in the request header when a diff is missing or you need the provider's full review controls.
+4. Add a summary if needed, choose a verdict and select **Review and Post…**. GitHub requires
+   a summary for **Comment** and **Request changes**. The confirmation
+   shows the account, request, revision, verdict, summary and saved drafts. GitHub keeps Gitter's
+   unsent drafts on this Mac. GitLab saves drafts on the server. GitLab publishes all of your
+   pending drafts on the merge request when it processes the review, including drafts saved in
+   the browser. Gitter rechecks the confirmed list before sending, and changes made in another
+   tab can still reach GitLab after that check. Use **Open in Browser** to manage drafts that
+   Gitter cannot preview and publish.
+
+Use **Refresh Hosted Review** to check for a new revision. When a saved inline draft refers to
+an older revision, choose **Move to Current Diff…**, select a line and save the draft again. Available
+verdicts depend on the request, account and provider. On older GitLab instances, you can publish
+supported saved drafts with the **Review Summary** empty. Use **Open in Browser** to add a review
+summary or request changes when GitLab does not offer those actions in Gitter.
+
+If GitLab reports that feedback posted and approval still needs attention, **Retry Approval…**
+asks for approval again on the reviewed revision. If a write's outcome is uncertain, refresh and
+check the drafts and discussions, then use **Open in Browser** to confirm what landed. Choose **I
+Checked the Outcome** before deciding whether to post again.
 
 ### Copy and paste diffs
 
@@ -351,7 +389,7 @@ refusal also compares every ref of the bare "server" repository.
 
 ### What Gitter sends
 
-Gitter's only connection of its own is the daily update check. It is an HTTPS GET to
+The daily update check is an HTTPS GET to
 `api.github.com`, once a day, that asks for the latest release of Gitter. Gitter itself sets exactly
 four headers on it:
 
@@ -363,12 +401,17 @@ four headers on it:
 macOS adds its standard connection headers (`Host`, `Accept-Encoding`, `Connection`). No cookies,
 credentials, cache or keychain are used. GitHub sees your IP address, as any server does, and the version you
 run in the `User-Agent`; your repositories, paths and settings are not sent. Untick **Gitter ›
-Check for Updates Automatically** to stop it. Every other network call is your own `git`, below.
+Check for Updates Automatically** to stop it.
 
-### Credentials: whatever git already has
+Hosted Review sends requests over HTTPS to the selected provider. Connecting sends the token to
+verify the account. Browsing sends the project and request identifiers to retrieve files and
+discussions. Saving GitLab drafts and posting reviews send the comment text, revision and line
+positions needed for the selected action. Git network commands use your own `git` and its credentials.
 
-Gitter never sees, asks for or stores a secret. Every fetch, pull and push is your own
-`git`, so your credential helper (the macOS Keychain helper included), your ssh-agent, your
+### Credentials for Git commands
+
+Every fetch, pull and push is your own `git`, so your credential helper (the macOS Keychain
+helper included), your ssh-agent, your
 `~/.ssh/config` and macOS ssh's Keychain passphrases (`UseKeychain`) all apply as they do in
 a terminal. git is run with `GIT_TERMINAL_PROMPT=0`, so when it would have had to ask for
 something it fails at once, and Gitter says what to do **once, in a terminal**:

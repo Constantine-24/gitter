@@ -151,6 +151,43 @@ extension QuitFlowTests {
             #expect(QuitFlow.heldQuitEvents.isEmpty)
         }
 
+        @Test func openHostedDraftEditorRefusesQuitBeforeClosingAnySheets() async {
+            defer { QuitFlow.quitEnded() }
+            let (fake, restore) = installRecording()
+            defer { restore() }
+            let (store, _, cleanup) = makeTestStore()
+            defer { cleanup() }
+            let (other, _, cleanupOther) = makeTestStore()
+            defer { cleanupOther() }
+            other.activeSheet = .rename("main")
+            let drafts = HostedDraftStore(directory: URL.temporaryDirectory.appending(path: UUID().uuidString))
+            let services = HostedReviewServices(connections: { [] }, makeClient: { _ in throw HostedReviewError.credentials }, drafts: drafts)
+            let session = HostedReviewSession(remotes: [], services: services)
+            store.hostedReview = session
+            session.isDraftEditorOpen = true
+
+            let previous = QuitGuard.environment
+            var messages: [String] = []
+            QuitGuard.environment = .init(present: { alert, _, _ in messages.append(alert.informativeText) }, reply: { _ in })
+            defer { QuitGuard.environment = previous }
+            let recorder = Recorder()
+            recorder.stores = [store, other]
+            recorder.attached = true
+            for reason in [QuitFlow.Reason.menu, .appleEvent] {
+                if reason == .appleEvent { QuitFlow.holdCurrentQuitEvent() }
+                let outcome = await QuitFlow.run(reason, environment: recorder.environment(poll: .milliseconds(5), bound: .zero))
+                #expect(outcome == .editingHostedDraft)
+                #expect(other.activeSheet == .rename("main"))
+                #expect(session.isDraftEditorOpen)
+                #expect(!QuitFlow.isUnderWay)
+            }
+            #expect(QuitGuard.shouldTerminate([store]) == .terminateCancel)
+            #expect(recorder.polls == 0)
+            #expect(recorder.terminates == 0)
+            #expect(messages == Array(repeating: "Save or cancel the hosted review draft before quitting Gitter.", count: 3))
+            #expect(fake.answers == [.init(1, -128)])
+        }
+
         @Test(.timeLimit(.minutes(10))) func aTerminateAppKitNeverAsksAboutAnswersTheHeldEventCalledOff() async {
             defer { QuitFlow.quitEnded() }
             let (fake, restore) = installRecording()

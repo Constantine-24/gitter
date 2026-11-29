@@ -72,6 +72,7 @@ final class RepositoryStore {
     private(set) var detailCommit: Commit?
     /// Owns the reads and selection of the read-only review shown in this window.
     var workingCopyReview: WorkingCopyReviewState?
+    var hostedReview: HostedReviewSession?
     var selectedPath: String?
     private(set) var detailFiles: [FileStatus] = []
     /// The selected stash entry's files and diffs, both parts; nil unless a stash is selected
@@ -603,7 +604,7 @@ final class RepositoryStore {
 
     func open(_ url: URL) {
         // A closed window's store opens nothing again (RF3): its window is gone.
-        guard !isClosed else { return }
+        guard !isClosed, !refuseHostedReviewInterruption() else { return }
         guard !isApplyingClipboardPatch else {
             showStickyError(ClipboardPatchWording.openWhileApplying)
             return
@@ -640,6 +641,7 @@ final class RepositoryStore {
         }
 
         cancelWorkingCopyReview()
+        cancelHostedReview()
         watcher?.stop()
         watcher = nil
 
@@ -794,9 +796,10 @@ final class RepositoryStore {
     /// lane's release), or the store would never leave the registry and `QuitGuard` would wait on it
     /// for good. With the lane free, the bump makes anything else in flight drop its result.
     func close() {
-        guard !isClosed else { return }
+        guard !isClosed, !refuseHostedReviewInterruption() else { return }
         isClosed = true
         cancelWorkingCopyReview()
+        cancelHostedReview()
         watcher?.stop()
         watcher = nil
         refreshTask?.cancel()
@@ -1176,6 +1179,7 @@ final class RepositoryStore {
     /// the lane from here, and the automatic fetch's schedule stops. (The alert's "Don't Quit"
     /// never gets here.)
     func beginTerminating() {
+        hostedReview?.cancelRead()
         isTerminating = true
         cancelCopyAllChanges()
         autoFetchScheduler.stop()

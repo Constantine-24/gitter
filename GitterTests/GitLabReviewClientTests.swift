@@ -1,0 +1,487 @@
+import Foundation
+import Testing
+@testable import Gitter
+
+@Suite struct GitLabReviewClientTests {
+    @Test func rejectsANumericProjectIDBeforeSending() async {
+        let fixture = GitLabFixture([])
+        let project = HostedProject(provider: .gitLab, baseURL: Self.project.baseURL, path: "14")
+        await #expect(throws: HostedReviewError.invalidEndpoint) {
+            try await fixture.client.openRequests(in: project)
+        }
+    }
+
+    @Test func missingPublishedDraftPreventsApprovalEvenWhenServerRemovedTheDraft() async throws {
+        let fixture = GitLabFixture(Self.preflight(serverDrafts: Self.draftJSON.array) + [
+            response(.publish, status: 204), response(.drafts, "[]"),
+            response(.discussions, "[]"), response(.request, Self.requestJSON),
+            response(.approve, #"{"user_has_approved":true}"#)
+        ])
+        let result = try await Self.submit(fixture, drafts: [Self.draft], verdict: .approve)
+        #expect(!result.feedbackPublished)
+        #expect(!result.verdictApplied)
+        #expect(result.requiresReconciliation)
+        #expect(await fixture.mutations().map(\.endpoint) == [.publish])
+    }
+
+    @Test func doesNotCountOldNotesOrNotesFromAnotherAccountTowardMissingDuplicates() async throws {
+        let secondDraft = HostedDraft(id: "9", body: Self.draft.body, anchor: Self.anchor, revision: Self.revision)
+        let serverDrafts = "[\(Self.draftJSON),\(Self.draftJSON.replacingOccurrences(of: "\"id\":8", with: "\"id\":9"))]"
+        let previous = Self.publishedNote(id: 99, body: Self.draft.body, inline: true)
+        let expected = Self.publishedNote(id: 100, body: Self.draft.body, inline: true)
+        let bystander = Self.publishedNote(id: 101, body: Self.draft.body, inline: true, authorID: 13)
+        let summary = Self.publishedNote(id: 102, body: "Summary")
+        let fixture = GitLabFixture(Self.preflight(serverDrafts: serverDrafts, previousNotes: [previous]) + [
+            response(.publish, status: 204), response(.drafts, "[]"),
+            Self.discussion([previous, expected, bystander, summary]), response(.request, Self.requestJSON),
+            response(.approve, #"{"user_has_approved":true}"#)
+        ])
+        let result = try await Self.submit(fixture, drafts: [Self.draft, secondDraft], summary: "Summary", verdict: .approve)
+        #expect(result.feedbackPublished)
+        #expect(!result.verdictApplied)
+        #expect(result.requiresReconciliation)
+        #expect(await fixture.mutations().map(\.endpoint) == [.publish])
+    }
+
+    @Test func listsAndLoadsPaginatedFilesAndDiscussions() async throws {
+        let fixture = GitLabFixture([
+            response(.requests, Self.requestJSON.array, next: "2"),
+            response(.requests, Self.requestJSON.array),
+            response(.request, Self.requestJSON),
+            response(.diffs, Self.diffJSON.array, next: "2"),
+            response(.diffs, """
+                [{"old_path":"large","new_path":"large","diff":"","too_large":true}]
+                """),
+            response(.discussions, """
+                [{"notes":[{"id":45,"author":{"username":"peer"},"body":"Look here","position":\(Self.positionJSON)}]}]
+                """, next: "2"),
+            response(.discussions, """
+                [{"notes":[{"id":46,"author":{"username":"author"},"body":"General feedback"}]}]
+                """),
+            response(.metadata, Self.currentVersion),
+            response(.approvals, Self.canApprove),
+            response(.request, Self.requestJSON)
+        ])
+        let client = fixture.client
+        let requests = try await client.openRequests(in: Self.project)
+        #expect(requests.map(\.number) == [4])
+        let snapshot = try await client.snapshot(in: Self.project, number: 4)
+        #expect(snapshot.revision == Self.revision)
+        #expect(snapshot.verdicts == [.comment, .approve, .requestChanges])
+        #expect(snapshot.files.map(\.displayPath) == ["new.txt", "large"])
+        #expect(snapshot.files[0].parsedDiff != nil)
+        #expect(snapshot.files[1].parsedDiff == nil)
+        #expect(snapshot.filesIncomplete)
+        #expect(snapshot.discussions.first?.anchor == Self.anchor)
+        #expect(snapshot.discussions.first?.isOutdated == false)
+        #expect(snapshot.discussions.last?.body == "General feedback")
+        let firstSecondPage = await fixture.requests(.requests).last
+        #expect(firstSecondPage?.query.contains(URLQueryItem(name: "page", value: "2")) == true)
+        #expect(firstSecondPage?.query.contains(URLQueryItem(name: "state", value: "opened")) == true)
+    }
+
+    @Test func rejectsSnapshotWhenTargetRevisionChangesWithSameHead() async throws {
+        let moved = Self.requestJSON.replacingOccurrences(of: Self.start, with: String(repeating: "d", count: 40))
+        let fixture = GitLabFixture([
+            response(.request, Self.requestJSON), response(.diffs, "[]"), response(.discussions, "[]"),
+            response(.metadata, Self.oldVersion), response(.approvals, "{}"), response(.request, moved)
+        ])
+
+        await #expect(throws: HostedReviewError.revisionChanged) {
+            try await fixture.client.snapshot(in: Self.project, number: 4)
+        }
+    }
+
+    @Test func publishesModernCommentWithoutChangingReviewerState() async throws {
+        let fixture = GitLabFixture(Self.preflight(serverDrafts: Self.draftJSON.array) + [
+            Self.discussion([
+                Self.publishedNote(id: 55, body: "Summary"),
+                Self.publishedNote(id: 56, body: Self.draft.body, inline: true)
+            ]),
+            response(.publish, status: 204), response(.drafts, "[]")
+        ])
+
+        let summary = "Summary\r\n "
+        let result = try await Self.submit(fixture, drafts: [Self.draft], summary: summary)
+        #expect(result.feedbackPublished)
+        #expect(result.verdictApplied)
+        #expect(!result.requiresReconciliation)
+        let body = try await Self.lastMutation(fixture).decodedBody
+        #expect(body["note"] as? String == summary)
+        #expect(body["reviewer_state"] == nil)
+        #expect(await fixture.lastReadBeforePublication() == .drafts)
+    }
+
+    @Test func refusesChangedDraftTextEvenWhenIDAndAnchorMatch() async throws {
+        let changedDraft = Self.draftJSON.replacingOccurrences(of: "Inline feedback", with: "Edited in a browser")
+        let fixture = GitLabFixture(Self.preflight(serverDrafts: changedDraft.array))
+
+        await #expect(throws: HostedReviewError.draftsChanged) {
+            try await Self.submit(fixture, drafts: [Self.draft])
+        }
+        #expect(await fixture.mutations().isEmpty)
+    }
+
+    @Test func refusesQuickActionsInSummaryAndPreviouslySavedDrafts() async throws {
+        for summary in ["Review\n/MeRgE", "Review\n/\rmerge"] {
+            let summaryFixture = GitLabFixture(Self.preflight())
+            await #expect(throws: HostedReviewError.unsupported) {
+                try await Self.submit(summaryFixture, summary: summary)
+            }
+            #expect(await summaryFixture.mutations().isEmpty)
+        }
+
+        let command = "Review\r\n  /label ~urgent"
+        let bodyJSON = String(decoding: try JSONEncoder().encode(command), as: UTF8.self)
+        let serverDraft = """
+            {"id":8,"note":\(bodyJSON),"position":\(Self.positionJSON)}
+            """
+        let draft = HostedDraft(id: "8", body: command, anchor: Self.anchor, revision: Self.revision)
+        let draftFixture = GitLabFixture(Self.preflight(serverDrafts: serverDraft.array))
+        await #expect(throws: HostedReviewError.unsupported) {
+            try await Self.submit(draftFixture, drafts: [draft])
+        }
+        #expect(await draftFixture.mutations().isEmpty)
+    }
+
+    @Test func refusesDraftThatCanResolveABrowserDiscussion() async throws {
+        let fixture = GitLabFixture(Self.preflight(serverDrafts: """
+            [{"id":8,"note":"Inline feedback","resolve_discussion":true,"discussion_id":"thread","position":\(Self.positionJSON)}]
+            """))
+
+        await #expect(throws: HostedReviewError.unsupported) {
+            try await Self.submit(fixture, drafts: [Self.draft])
+        }
+        #expect(await fixture.mutations().isEmpty)
+    }
+
+    @Test(arguments: ["image", "range", "reply", "resolve", "quick action"])
+    func requiresBrowserForRemoteDraftFormatsAndActions(_ format: String) async throws {
+        let json: String
+        switch format {
+        case "image":
+            json = Self.draftJSON.replacingOccurrences(of: "\"text\"", with: "\"image\"")
+        case "range":
+            json = Self.draftJSON.replacingOccurrences(of: "\"new_line\":1", with: "\"new_line\":1,\"line_range\":{}")
+        case "reply":
+            json = Self.draftJSON.replacingOccurrences(of: "\"resolve_discussion\":false",
+                                                       with: "\"discussion_id\":\"a-thread\"")
+        case "resolve":
+            json = Self.draftJSON.replacingOccurrences(of: "\"resolve_discussion\":false",
+                                                       with: "\"resolve_discussion\":true")
+        default:
+            json = Self.draftJSON.replacingOccurrences(of: "Inline feedback", with: "Feedback\\n/close")
+        }
+        let fixture = GitLabFixture([
+            response(.drafts, json.array),
+            response(.request, Self.requestJSON), response(.request, Self.requestJSON),
+            response(.diffs, Self.diffJSON.array), response(.draft, json), response(.draft, json)
+        ])
+        let client = fixture.client
+        let drafts = try await client.pendingDrafts(in: Self.project, number: 4)
+        let browserDraft = try #require(drafts.first)
+        #expect(browserDraft.requiresBrowser == true)
+        await #expect(throws: HostedReviewError.unsupported) {
+            // A stale caller can present an ordinary draft. The remote item's metadata decides.
+            try await client.saveDraft(in: Self.project, number: 4, draft: Self.draft)
+        }
+        await #expect(throws: HostedReviewError.unsupported) {
+            try await client.deleteDraft(in: Self.project, number: 4, id: Self.draft.id)
+        }
+        #expect(await fixture.mutations().isEmpty)
+    }
+
+    @Test func decodesExistingDraftsWithoutBrowserOnlyMetadata() throws {
+        let old = Data(#"{"id":"previous","body":"feedback"}"#.utf8)
+        let draft = try JSONDecoder().decode(HostedDraft.self, from: old)
+        #expect(draft == HostedDraft(id: "previous", body: "feedback", anchor: nil, revision: nil))
+        #expect(draft.requiresBrowser == nil)
+    }
+
+    @Test func refusesADraftOutsideTheReviewedHunk() async throws {
+        let anchor = HostedLineAnchor(oldPath: "old.txt", newPath: "new.txt", oldLine: nil, newLine: 50)
+        let draft = HostedDraft(id: "8", body: "Inline feedback", anchor: anchor, revision: Self.revision)
+        let moved = Self.draftJSON.replacingOccurrences(of: "\"new_line\":1", with: "\"new_line\":50")
+        let fixture = GitLabFixture(Self.preflight(serverDrafts: moved.array))
+
+        await #expect(throws: HostedReviewError.revisionChanged) {
+            try await Self.submit(fixture, drafts: [draft])
+        }
+        #expect(await fixture.mutations().isEmpty)
+    }
+
+    @Test func usesBrowserFallbackForLegacyRequestChangesAndSummary() async throws {
+        for verdict: HostedVerdict in [.comment, .requestChanges] {
+            let fixture = GitLabFixture(Self.preflight(version: Self.oldVersion))
+            await #expect(throws: HostedReviewError.unsupported) {
+                try await Self.submit(fixture, summary: "Summary", verdict: verdict)
+            }
+            #expect(await fixture.mutations().isEmpty)
+        }
+    }
+
+    @Test func detectsRequestChangesDowngradeAfterFeedbackPublication() async throws {
+        let fixture = GitLabFixture(Self.preflight() + [
+            response(.publish, status: 204),
+            Self.discussion([Self.publishedNote(id: 55, body: "Please fix")]),
+            response(.reviewers, """
+                [{"user":{"id":12,"username":"reviewer"},"state":"reviewed"},
+                 {"user":{"id":13,"username":"other"},"state":"requested_changes"}]
+                """),
+            response(.request, Self.requestJSON)
+        ])
+
+        let result = try await Self.submit(fixture, summary: "Please fix", verdict: .requestChanges)
+        #expect(result.feedbackPublished)
+        #expect(!result.verdictApplied)
+        #expect(result.message != nil)
+        let body = try await Self.lastMutation(fixture).decodedBody
+        #expect(body["reviewer_state"] as? String == "requested_changes")
+    }
+
+    @Test func detectsDraftsLeftAfterSuccessfulBulkResponseAndSkipsApproval() async throws {
+        let fixture = GitLabFixture(Self.preflight(serverDrafts: Self.draftJSON.array) + [
+            response(.publish, status: 204), response(.drafts, Self.draftJSON.array), Self.discussion([])
+        ])
+
+        let result = try await Self.submit(fixture, drafts: [Self.draft], verdict: .approve)
+        #expect(!result.verdictApplied)
+        #expect(!result.canRetryApproval)
+        #expect(result.requiresReconciliation)
+        #expect(result.message != nil)
+        #expect(await fixture.mutations().map(\.endpoint) == [.publish])
+    }
+
+    @Test func verifiesRequestChangesEvenWhenSomeDraftsRemain() async throws {
+        let fixture = GitLabFixture(Self.preflight(serverDrafts: Self.draftJSON.array) + [
+            response(.publish, status: 204), response(.drafts, Self.draftJSON.array), Self.discussion([]),
+            response(.reviewers, """
+                [{"user":{"id":12,"username":"reviewer"},"state":"requested_changes"}]
+                """),
+            response(.request, Self.requestJSON)
+        ])
+        let result = try await Self.submit(fixture, drafts: [Self.draft], verdict: .requestChanges)
+        #expect(!result.feedbackPublished)
+        #expect(result.verdictApplied)
+        #expect(result.message != nil)
+        #expect(await fixture.mutations().map(\.endpoint) == [.publish])
+    }
+
+    @Test func allowsApprovalOnlyRetryForDefiniteTransientRefusal() async throws {
+        let fixture = GitLabFixture(Self.preflight() + [
+            response(.publish, status: 204), response(.request, Self.requestJSON),
+            Self.discussion([Self.publishedNote(id: 55, body: "Looks good")]),
+            response(.approve, status: 429), response(.request, Self.requestJSON),
+            response(.approvals, Self.canApprove)
+        ])
+
+        let result = try await Self.submit(fixture, summary: "Looks good", verdict: .approve)
+        #expect(result.feedbackPublished)
+        #expect(!result.verdictApplied)
+        #expect(result.canRetryApproval)
+        #expect(!result.requiresReconciliation)
+
+        let retry = GitLabFixture(Self.preflight() + [response(.approve, #"{"user_has_approved":true}"#)])
+        let retryResult = try await Self.submit(retry, verdict: .approve)
+        #expect(!retryResult.feedbackPublished)
+        #expect(retryResult.verdictApplied)
+        #expect(await retry.mutations().map(\.endpoint) == [.approve])
+        let retryBody = try await Self.lastMutation(retry).decodedBody
+        #expect(retryBody["sha"] as? String == Self.head)
+        #expect(retryBody["publish_review"] == nil)
+    }
+
+    @Test func blocksApprovalRetryOnStaleOrUncertainOutcome() async throws {
+        for status in [409, 503] {
+            let fixture = GitLabFixture(Self.preflight() + [
+                response(.publish, status: 204), response(.request, Self.requestJSON), response(.approve, status: status),
+                Self.discussion([Self.publishedNote(id: 55, body: "Looks good")])
+            ])
+            let result = try await Self.submit(fixture, summary: "Looks good", verdict: .approve)
+            #expect(result.feedbackPublished)
+            #expect(!result.verdictApplied)
+            #expect(!result.canRetryApproval)
+            #expect(result.requiresReconciliation == (status == 503))
+            #expect(result.message != nil)
+            #expect(await fixture.mutations().map(\.endpoint) == [.publish, .approve])
+        }
+    }
+
+    @Test func reportsAmbiguousPublicationWithoutRepeatingMutations() async throws {
+        for status in [422, 503] {
+            let fixture = GitLabFixture(Self.preflight() + [response(.publish, status: status)])
+            await #expect(throws: HostedReviewError.ambiguous) {
+                try await Self.submit(fixture, summary: "Looks good", verdict: .approve)
+            }
+            #expect(await fixture.mutations().map(\.endpoint) == [.publish])
+        }
+    }
+
+    @Test func createsUpdatesAndDeletesExplicitServerDrafts() async throws {
+        let fixture = GitLabFixture([
+            response(.request, Self.requestJSON), response(.diffs, Self.diffJSON.array),
+            response(.request, Self.requestJSON), response(.drafts, Self.draftJSON, status: 201),
+            response(.request, Self.requestJSON), response(.draft, Self.draftJSON),
+            response(.diffs, Self.diffJSON.array), response(.request, Self.requestJSON),
+            response(.draft, Self.draftJSON), response(.draft, Self.draftJSON), response(.draft, status: 204)
+        ])
+        let unsaved = HostedDraft(id: "", body: "Inline feedback\r\n ", anchor: Self.anchor, revision: Self.revision)
+        let client = fixture.client
+        let created = try await client.saveDraft(in: Self.project, number: 4, draft: unsaved)
+        #expect(created == Self.draft)
+        let updated = try await client.saveDraft(in: Self.project, number: 4, draft: created)
+        #expect(updated == created)
+        try await client.deleteDraft(in: Self.project, number: 4, id: updated.id)
+
+        let mutations = await fixture.mutations()
+        #expect(mutations.map(\.method) == ["POST", "PUT", "DELETE"])
+        #expect(try mutations.first?.decodedBody["note"] as? String == unsaved.body)
+        let position = try mutations.first?.decodedBody["position"] as? [String: Any]
+        #expect(position?["base_sha"] as? String == Self.base)
+        #expect(position?["start_sha"] as? String == Self.start)
+        #expect(position?["head_sha"] as? String == Self.head)
+        #expect(position?["new_line"] as? Int == 1)
+        #expect(position?["old_line"] == nil)
+    }
+
+    private static let base = String(repeating: "a", count: 40)
+    private static let start = String(repeating: "b", count: 40)
+    private static let head = String(repeating: "c", count: 40)
+    private static let project = HostedProject(
+        provider: .gitLab, baseURL: URL(string: "https://git.example.test")!, path: "org/subgroup/repo")
+    private static let revision = HostedRevision(base: base, head: head, start: start)
+    private static let anchor = HostedLineAnchor(oldPath: "old.txt", newPath: "new.txt", oldLine: nil, newLine: 1)
+    private static let draft = HostedDraft(id: "8", body: "Inline feedback", anchor: anchor, revision: revision)
+    private static let currentVersion = #"{"version":"19.2.0-ee","enterprise":true}"#
+    private static let oldVersion = #"{"version":"19.1.8-ee","enterprise":true}"#
+    private static let canApprove = #"{"user_can_approve":true,"user_has_approved":false}"#
+    private static let requestJSON = """
+        {"iid":4,"title":"Example","author":{"id":11,"username":"author"},"source_branch":"example",
+        "target_branch":"main","state":"opened","draft":false,"sha":"\(head)","changes_count":"2",
+        "web_url":"https://git.example.test/org/subgroup/repo/-/merge_requests/4",
+        "diff_refs":{"base_sha":"\(base)","start_sha":"\(start)","head_sha":"\(head)"}}
+        """
+    private static let diffJSON = """
+        {"old_path":"old.txt","new_path":"new.txt","renamed_file":true,"diff":"@@ -1 +1 @@\\n-before\\n+after\\n"}
+        """
+    private static let positionJSON = """
+        {"base_sha":"\(base)","start_sha":"\(start)","head_sha":"\(head)","position_type":"text",
+         "old_path":"old.txt","new_path":"new.txt","new_line":1}
+        """
+    private static let draftJSON = """
+        {"id":8,"note":"Inline feedback","resolve_discussion":false,"position":\(positionJSON)}
+        """
+
+    private static func preflight(
+        version: String = currentVersion, serverDrafts: String = "[]", previousNotes: [String] = []
+    ) -> [GitLabFixture.Response] {
+        [
+            response(.request, requestJSON), response(.diffs, diffJSON.array), response(.metadata, version),
+            response(.approvals, canApprove), response(.user, #"{"id":12,"username":"reviewer"}"#),
+            response(.drafts, serverDrafts), response(.request, requestJSON), discussion(previousNotes)
+        ]
+    }
+
+    private static func publishedNote(id: Int, body: String, inline: Bool = false, authorID: Int = 12) -> String {
+        let position = inline ? positionJSON : "null"
+        return """
+            {"id":\(id),"body":"\(body)","author":{"id":\(authorID),"username":"reviewer"},"system":false,"position":\(position)}
+            """
+    }
+
+    private static func discussion(_ notes: [String]) -> GitLabFixture.Response {
+        response(.discussions, "[{\"notes\":[\(notes.joined(separator: ","))]}]")
+    }
+
+    private static func submit(
+        _ fixture: GitLabFixture, drafts: [HostedDraft] = [], summary: String = "", verdict: HostedVerdict = .comment
+    ) async throws -> HostedSubmission {
+        try await fixture.client.submit(
+            in: project, number: 4, revision: revision, drafts: drafts, summary: summary, verdict: verdict)
+    }
+
+    private static func lastMutation(_ fixture: GitLabFixture) async throws -> GitLabFixture.Request {
+        try #require(await fixture.mutations().last)
+    }
+}
+
+private actor GitLabFixture {
+    enum Endpoint: String, Hashable {
+        case user, metadata, requests, request, diffs, discussions, approvals, reviewers, drafts, draft, publish, approve
+
+        static func identify(_ path: [String]) -> Self? {
+            switch path {
+            case ["user"]: .user
+            case ["metadata"]: .metadata
+            case ["projects", "org/subgroup/repo", "merge_requests"]: .requests
+            case ["projects", "org/subgroup/repo", "merge_requests", "4"]: .request
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "diffs"]: .diffs
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "discussions"]: .discussions
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "approvals"]: .approvals
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "reviewers"]: .reviewers
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "draft_notes"]: .drafts
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "draft_notes", "8"]: .draft
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "draft_notes", "bulk_publish"]: .publish
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "approve"]: .approve
+            default: nil
+            }
+        }
+    }
+
+    struct Response {
+        let endpoint: Endpoint
+        let json: String
+        let status: Int
+        let next: String?
+    }
+
+    struct Request {
+        let endpoint: Endpoint
+        let method: String
+        let query: [URLQueryItem]
+        let body: Data?
+
+        var decodedBody: [String: Any] {
+            get throws {
+                let data = try #require(body)
+                return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            }
+        }
+    }
+
+    private var responses: [Endpoint: [Response]]
+    private var calls: [Request] = []
+
+    init(_ responses: [Response]) { self.responses = Dictionary(grouping: responses, by: \.endpoint) }
+
+    nonisolated var client: GitLabReviewClient {
+        GitLabReviewClient(http: HostedHTTPClient { method, path, query, body in
+            try await self.handle(method, path: path, query: query, body: body)
+        })
+    }
+
+    func requests(_ endpoint: Endpoint) -> [Request] { calls.filter { $0.endpoint == endpoint } }
+    func mutations() -> [Request] { calls.filter { $0.method != "GET" } }
+    func lastReadBeforePublication() -> Endpoint? {
+        calls.prefix(while: { $0.endpoint != .publish }).last?.endpoint
+    }
+
+    private func handle(_ method: String, path: [String], query: [URLQueryItem], body: Data?) throws -> HostedHTTPResponse {
+        let endpoint = try #require(Endpoint.identify(path), "Unexpected endpoint \(path)")
+        calls.append(Request(endpoint: endpoint, method: method, query: query, body: body))
+        let fixture = try #require(responses[endpoint]?.first, "No fixture response for \(endpoint)")
+        responses[endpoint]?.removeFirst()
+        let headers = fixture.next.map { ["x-NEXT-page": $0] } ?? [:]
+        return HostedHTTPResponse(data: Data(fixture.json.utf8), headers: headers, status: fixture.status)
+    }
+}
+
+private func response(
+    _ endpoint: GitLabFixture.Endpoint, _ json: String = "", status: Int = 200, next: String? = nil
+) -> GitLabFixture.Response {
+    .init(endpoint: endpoint, json: json, status: status, next: next)
+}
+
+private extension String {
+    var array: String { "[\(self)]" }
+}

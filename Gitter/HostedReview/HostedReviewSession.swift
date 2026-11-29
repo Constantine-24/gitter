@@ -1,0 +1,636 @@
+import Foundation
+import GitCore
+import Observation
+
+@MainActor
+@Observable
+final class HostedReviewSession {
+    enum Issue: Equatable {
+        case noProject, noConnection, invalidRequestURL
+        case review(HostedReviewError)
+        case http(Int)
+        case draftStorage, busy, draftEditorOpen, invalidDraft, reconcile
+
+        init(error: Error) {
+            if let review = error as? HostedReviewError { self = .review(review) }
+            else if let http = error as? HostedHTTPError { self = .http(http.status) }
+            else { self = .review(.invalidResponse) }
+        }
+    }
+
+    enum Side { case old, new }
+
+    struct Confirmation: Identifiable {
+        let id = UUID()
+        let project: HostedProject
+        let connection: HostedConnection
+        let number: Int
+        let revision: HostedRevision
+        let drafts: [HostedDraft]
+        let summary: String
+        let verdict: HostedVerdict
+        let approvalOnly: Bool
+        let writeGeneration: UUID?
+    }
+
+    private struct Target {
+        let project: HostedProject
+        let connection: HostedConnection
+        let number: Int
+
+        var scope: HostedDraftScope {
+            HostedDraftScope(project: project, accountID: connection.identity.id, number: number)
+        }
+    }
+
+    private struct LoadedReview {
+        let snapshot: HostedReviewSnapshot
+        let remoteDrafts: [HostedDraft]
+    }
+
+    private let remotes: [Remote]
+    private let services: HostedReviewServices
+    private let allowsWrite: () -> Bool
+    private(set) var projects: [HostedProject]
+    private(set) var project: HostedProject?
+    private(set) var connection: HostedConnection?
+    private(set) var requests: [HostedRequest] = []
+    private(set) var number: Int?
+    private(set) var selectedPath: Data?
+    private(set) var isReading = false
+    private(set) var isWriting = false
+    var isDraftEditorOpen = false
+    private(set) var issue: Issue?
+    private(set) var confirmation: Confirmation?
+    private(set) var submission: HostedSubmission?
+    private var selectedVerdict: HostedVerdict = .comment
+    private var loaded: LoadedReview?
+    private var hasLoadedRequests = false
+    private var local = HostedDraftRecord()
+    private var reconciledUncertainty: UUID?
+    private var postWriteRefreshFailed = false
+    private var latestRead = UUID()
+    @ObservationIgnored private(set) var readTask: Task<Void, Never>?
+
+    init(remotes: [Remote], services: HostedReviewServices, allowsWrite: @escaping () -> Bool = { true }) {
+        self.remotes = remotes
+        self.services = services
+        self.allowsWrite = allowsWrite
+        projects = HostedRemote.candidates(remotes: remotes, connections: services.connections())
+        if projects.isEmpty { issue = .noProject }
+    }
+
+    var connections: [HostedConnection] {
+        guard let project else { return [] }
+        return services.connections().filter { $0.provider == project.provider && $0.baseURL == project.baseURL }
+    }
+
+    var snapshot: HostedReviewSnapshot? { loaded?.snapshot }
+    var drafts: [HostedDraft] { project?.provider == .gitHub ? local.drafts : loaded?.remoteDrafts ?? [] }
+    var recoveryDrafts: [HostedDraft] { local.recoveryDrafts ?? [] }
+    var selectedFile: HostedFile? {
+        snapshot?.files.first { Data($0.displayPath.utf8) == selectedPath }
+    }
+    var summary: String {
+        get { local.summary }
+        set {
+            guard canEdit, let target, !sameText(local.summary, newValue) else { return }
+            let displayedSummary = local.summary
+            updateLocal(for: target) { record in
+                guard sameText(displayedSummary, record.summary) else {
+                    local = record
+                    throw HostedReviewError.draftsChanged
+                }
+                record.summary = newValue
+            }
+        }
+    }
+    var verdict: HostedVerdict {
+        get { selectedVerdict }
+        set {
+            guard canEdit, snapshot?.verdicts.contains(newValue) == true else { return }
+            selectedVerdict = newValue
+        }
+    }
+    var needsReconciliation: Bool { local.uncertainty != nil }
+    var reconciled: Bool {
+        guard let uncertainty = local.uncertainty else { return false }
+        return uncertainty == reconciledUncertainty
+    }
+    var canEdit: Bool {
+        allowsWrite() && !isReading && !isWriting && confirmation == nil && !needsReconciliation
+            && !postWriteRefreshFailed && snapshot?.request.isOpen == true
+    }
+    var canPrepareSubmission: Bool {
+        guard canEdit, !isDraftEditorOpen, let snapshot, snapshot.verdicts.contains(verdict), !canRetryApproval,
+              drafts.allSatisfy({ $0.requiresBrowser != true && draftIsCurrent($0, in: snapshot) })
+        else { return false }
+        let hasSummary = hasText(summary)
+        switch (project?.provider, verdict) {
+        case (_, .approve): return true
+        case (.gitHub, _): return hasSummary
+        case (_, .requestChanges): return true
+        case (_, .comment): return hasSummary || !drafts.isEmpty
+        }
+    }
+    var canRetryApproval: Bool {
+        guard canEdit, !isDraftEditorOpen, let snapshot, local.retryApproval == snapshot.revision else { return false }
+        return snapshot.verdicts.contains(.approve) && drafts.isEmpty && !hasText(summary)
+    }
+
+    func canKeepDraftAnchor(_ draft: HostedDraft) -> Bool {
+        guard draft.requiresBrowser != true, let snapshot else { return false }
+        return draftIsCurrent(draft, in: snapshot)
+    }
+
+    func selectProject(_ project: HostedProject) {
+        guard canNavigate, projects.contains(project), self.project != project else { return }
+        clearTarget()
+        self.project = project
+        if connections.count == 1, let account = connections.first { selectConnection(account) }
+        else if connections.isEmpty { issue = .noConnection }
+    }
+
+    func selectConnection(_ connection: HostedConnection) {
+        guard canNavigate, self.connection != connection, connections.contains(connection) else { return }
+        clearTarget()
+        self.connection = connection
+        refresh()
+    }
+
+    func selectRequest(_ number: Int) {
+        guard canNavigate, connection != nil, number > 0, self.number != number else { return }
+        clearRequest()
+        self.number = number
+        refresh()
+    }
+
+    func openRequest(url: String) {
+        guard canNavigate, let project else { return }
+        guard let number = HostedRemote.requestNumber(from: url, in: project) else {
+            issue = .invalidRequestURL
+            return
+        }
+        if self.number == number { refresh() }
+        else { selectRequest(number) }
+    }
+
+    func connectionsChanged() {
+        guard canNavigate else { return }
+        projects = HostedRemote.candidates(remotes: remotes, connections: services.connections())
+        if let project, !projects.contains(project) {
+            clearTarget()
+            self.project = nil
+        } else if let connection, !connections.contains(connection) {
+            clearTarget()
+        }
+        if projects.isEmpty { issue = .noProject }
+        else if project != nil, connections.isEmpty { issue = .noConnection }
+        else if issue == .noConnection || issue == .noProject || issue == .draftEditorOpen { issue = nil }
+    }
+
+    func selectPath(_ path: Data?) {
+        guard canNavigate, path == nil || snapshot?.files.contains(where: { Data($0.displayPath.utf8) == path }) == true
+        else { return }
+        selectedPath = path
+    }
+
+    func refresh() {
+        guard canNavigate, let project, let connection else { return }
+        cancelRead()
+        issue = nil
+        isReading = true
+        let readID = latestRead
+        let target = self.target
+        reconciledUncertainty = nil
+        readTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if readID == latestRead {
+                    isReading = false
+                    readTask = nil
+                }
+            }
+            do {
+                let client = try await verifiedClient(for: connection)
+                let needsRoster = target == nil || !hasLoadedRequests
+                async let requests: [HostedRequest]? = needsRoster ? client.openRequests(in: project) : nil
+                if let target {
+                    do { try await reloadReview(target, with: client, readID: readID) }
+                    catch {
+                        guard readID == latestRead, !Task.isCancelled else { return }
+                        setIssue(error)
+                    }
+                }
+                if let requests = try await requests {
+                    try Task.checkCancellation()
+                    guard readID == latestRead else { return }
+                    self.requests = requests
+                    hasLoadedRequests = true
+                }
+            } catch {
+                guard readID == latestRead, !Task.isCancelled, issue == nil else { return }
+                setIssue(error)
+            }
+        }
+    }
+
+    func cancelRead() {
+        latestRead = UUID()
+        readTask?.cancel()
+        readTask = nil
+        isReading = false
+    }
+
+    func reportBusy() { issue = .busy }
+    func reportDraftEditorOpen() { issue = .draftEditorOpen }
+
+    func anchor(for line: DiffLine, side: Side? = nil) -> HostedLineAnchor? {
+        guard let file = selectedFile, line.kind != .noNewline,
+              file.parsedDiff?.hunks.contains(where: { $0.lines.contains(line) }) == true,
+              line.oldNumber != nil || line.newNumber != nil else { return nil }
+        if side == .new, line.newNumber == nil { return nil }
+        if side == .old, line.oldNumber == nil || line.newNumber != nil { return nil }
+        return HostedLineAnchor(oldPath: file.oldPath, newPath: file.newPath,
+                                oldLine: line.oldNumber, newLine: line.newNumber)
+    }
+
+    func acknowledgeReconciliation() {
+        guard !isReading, !isWriting, confirmation == nil, reconciled, let target else { return }
+        guard !services.writeGate.contains(target.scope) else { reportBusy(); return }
+        do {
+            var current = try loadLocal(for: target)
+            guard current.uncertainty == reconciledUncertainty else {
+                local = current
+                issue = .reconcile
+                return
+            }
+            current.uncertainty = nil
+            try saveLocal(current, for: target)
+            reconciledUncertainty = nil
+            issue = nil
+        } catch { setIssue(error) }
+    }
+
+    func clearRecoveryDrafts() {
+        guard !isReading, !isWriting, confirmation == nil, !recoveryDrafts.isEmpty, let target else { return }
+        let displayed = recoveryDrafts
+        updateLocal(for: target) { record in
+            guard sameDrafts(displayed, record.recoveryDrafts ?? []) else { throw HostedReviewError.draftsChanged }
+            record.recoveryDrafts = nil
+        }
+    }
+
+    func saveDraft(body: String, anchor: HostedLineAnchor?, editing: HostedDraft? = nil) async -> Bool {
+        guard canEdit, let target, let snapshot else { return false }
+        guard editing?.requiresBrowser != true else {
+            issue = .review(.unsupported)
+            return false
+        }
+        let isGitHub = target.project.provider == .gitHub
+        guard hasText(body), !(isGitHub && anchor == nil), !(editing?.anchor != nil && anchor == nil),
+              anchor.map({ contains($0, in: snapshot) }) ?? true else {
+            issue = .invalidDraft
+            return false
+        }
+        let draft = HostedDraft(id: editing?.id ?? (isGitHub ? UUID().uuidString : ""), body: body,
+                                anchor: anchor, revision: snapshot.revision)
+        if isGitHub {
+            return updateLocal(for: target) { record in
+                if let editing {
+                    guard let index = record.drafts.firstIndex(where: { sameDraft($0, editing) }) else {
+                        throw HostedReviewError.draftsChanged
+                    }
+                    record.drafts[index] = draft
+                } else {
+                    record.drafts.append(draft)
+                }
+            }
+        }
+
+        return await editRemoteDraft(target, snapshot: snapshot, editing: editing) { client in
+            _ = try await client.saveDraft(in: target.project, number: target.number, draft: draft)
+        }
+    }
+
+    func deleteDraft(_ draft: HostedDraft) async -> Bool {
+        guard canEdit, let target, let snapshot else { return false }
+        guard draft.requiresBrowser != true else {
+            issue = .review(.unsupported)
+            return false
+        }
+        if target.project.provider == .gitHub {
+            return updateLocal(for: target) { record in
+                guard let index = record.drafts.firstIndex(where: { sameDraft($0, draft) }) else {
+                    throw HostedReviewError.draftsChanged
+                }
+                record.drafts.remove(at: index)
+            }
+        }
+
+        return await editRemoteDraft(target, snapshot: snapshot, editing: draft) { client in
+            try await client.deleteDraft(in: target.project, number: target.number, id: draft.id)
+        }
+    }
+
+    func prepareSubmission(approvalOnly: Bool = false) {
+        guard approvalOnly ? canRetryApproval : canPrepareSubmission, let target, let snapshot else { return }
+        confirmation = Confirmation(
+            project: target.project, connection: target.connection, number: target.number, revision: snapshot.revision,
+            drafts: approvalOnly ? [] : drafts, summary: approvalOnly ? "" : summary,
+            verdict: approvalOnly ? .approve : verdict, approvalOnly: approvalOnly, writeGeneration: local.writeGeneration)
+    }
+
+    func cancelSubmission() { confirmation = nil }
+
+    @discardableResult
+    func confirmSubmission(_ presented: Confirmation? = nil) -> Task<Void, Never>? {
+        guard let plan = confirmation, presented?.id ?? plan.id == plan.id,
+              let target, snapshot?.revision == plan.revision,
+              plan.project == target.project, plan.connection == target.connection, plan.number == target.number
+        else { return nil }
+        confirmation = nil
+        guard beginWrite(for: target) else { return nil }
+        return Task {
+            defer { endWrite(for: target) }
+            await submit(plan, to: target)
+        }
+    }
+
+    private var canNavigate: Bool { !isWriting && !isDraftEditorOpen && confirmation == nil }
+
+    private var target: Target? {
+        guard let project, let connection, let number else { return nil }
+        return Target(project: project, connection: connection, number: number)
+    }
+
+    private func clearTarget() {
+        clearRequest()
+        connection = nil
+        requests = []
+        hasLoadedRequests = false
+    }
+
+    private func clearRequest() {
+        cancelRead()
+        number = nil
+        selectedPath = nil
+        loaded = nil
+        postWriteRefreshFailed = false
+        local = HostedDraftRecord()
+        reconciledUncertainty = nil
+        issue = nil
+        submission = nil
+        selectedVerdict = .comment
+    }
+
+    private func verifiedClient(for connection: HostedConnection) async throws -> any HostedReviewClient {
+        let client = try services.makeClient(connection)
+        guard try await client.identity().id == connection.identity.id else { throw HostedReviewError.credentials }
+        try Task.checkCancellation()
+        return client
+    }
+
+    private func reloadReview(_ target: Target, with client: any HostedReviewClient, readID: UUID) async throws {
+        let before = try loadLocal(for: target).uncertainty
+        let review = try await readReview(target, with: client)
+        try Task.checkCancellation()
+        guard readID == latestRead else { return }
+        let record = try loadLocal(for: target)
+        apply(review, local: record)
+        if before == record.uncertainty, !services.writeGate.contains(target.scope) {
+            reconciledUncertainty = before
+        }
+    }
+
+    private func readReview(_ target: Target, with client: any HostedReviewClient) async throws -> LoadedReview {
+        async let snapshot = client.snapshot(in: target.project, number: target.number)
+        async let drafts = client.pendingDrafts(in: target.project, number: target.number)
+        let (review, pending) = try await (snapshot, drafts)
+        guard review.request.number == target.number else { throw HostedReviewError.invalidResponse }
+        return LoadedReview(snapshot: review, remoteDrafts: pending)
+    }
+
+    private func apply(_ review: LoadedReview, local: HostedDraftRecord) {
+        let wasLoaded = loaded != nil
+        loaded = review
+        postWriteRefreshFailed = false
+        self.local = local
+        if let selectedPath, !review.snapshot.files.contains(where: { Data($0.displayPath.utf8) == selectedPath }) {
+            self.selectedPath = nil
+        }
+        if !wasLoaded, selectedPath == nil, let file = review.snapshot.files.first { selectedPath = Data(file.displayPath.utf8) }
+        if !review.snapshot.verdicts.contains(verdict) { selectedVerdict = .comment }
+        if needsReconciliation { issue = .reconcile }
+    }
+
+    private func draftIsCurrent(_ draft: HostedDraft, in snapshot: HostedReviewSnapshot) -> Bool {
+        guard let anchor = draft.anchor else { return true }
+        return draft.revision == snapshot.revision && contains(anchor, in: snapshot)
+    }
+
+    private func contains(_ anchor: HostedLineAnchor, in snapshot: HostedReviewSnapshot) -> Bool {
+        let gitLab = project?.provider == .gitLab
+        func pathBytes(_ path: String?, fallback: String?) -> Data? {
+            (path ?? (gitLab ? fallback : nil)).map { Data($0.utf8) }
+        }
+        let old = pathBytes(anchor.oldPath, fallback: anchor.newPath)
+        let new = pathBytes(anchor.newPath, fallback: anchor.oldPath)
+        return snapshot.files.contains { file in
+            guard pathBytes(file.oldPath, fallback: file.newPath) == old,
+                  pathBytes(file.newPath, fallback: file.oldPath) == new else { return false }
+            return file.parsedDiff?.hunks.contains { hunk in
+                hunk.lines.contains { $0.kind != .noNewline && $0.oldNumber == anchor.oldLine && $0.newNumber == anchor.newLine }
+            } == true
+        }
+    }
+
+    private struct DraftStorageError: Error {}
+
+    private func loadLocal(for target: Target) throws -> HostedDraftRecord {
+        do { return try services.drafts.load(target.scope) }
+        catch { throw DraftStorageError() }
+    }
+
+    private func saveLocal(_ record: HostedDraftRecord, for target: Target) throws {
+        do { try services.drafts.save(record, for: target.scope) }
+        catch { throw DraftStorageError() }
+        local = record
+    }
+
+    private func setIssue(_ error: Error) {
+        issue = error is DraftStorageError ? .draftStorage : Issue(error: error)
+    }
+
+    @discardableResult
+    private func updateLocal(for target: Target, _ update: (inout HostedDraftRecord) throws -> Void) -> Bool {
+        guard !services.writeGate.contains(target.scope) else { reportBusy(); return false }
+        do {
+            var current = try loadLocal(for: target)
+            guard current.uncertainty == nil else {
+                local = current
+                issue = .reconcile
+                return false
+            }
+            try update(&current)
+            try saveLocal(current, for: target)
+            issue = nil
+            return true
+        } catch {
+            setIssue(error)
+            return false
+        }
+    }
+
+    private func beginWrite(for target: Target) -> Bool {
+        guard allowsWrite(), !isReading, !isWriting, services.writeGate.claim(target.scope) else {
+            reportBusy()
+            return false
+        }
+        isWriting = true
+        issue = nil
+        submission = nil
+        return true
+    }
+
+    private func endWrite(for target: Target) {
+        services.writeGate.release(target.scope)
+        isWriting = false
+    }
+
+    /// Persist the checkpoint before sending a mutation so even a process exit leaves the
+    /// account/request blocked until the user checks the provider and refreshes.
+    private func markBeforeWrite(
+        _ record: HostedDraftRecord, for target: Target, recovering drafts: [HostedDraft] = []
+    ) throws {
+        var marked = record
+        let attempt = UUID()
+        marked.uncertainty = attempt
+        marked.writeGeneration = attempt
+        if !drafts.isEmpty { marked.recoveryDrafts = drafts }
+        try saveLocal(marked, for: target)
+        reconciledUncertainty = nil
+    }
+
+    private func finishWrite(_ record: HostedDraftRecord, for target: Target, uncertain: Bool = false) throws {
+        var updated = record
+        updated.writeGeneration = local.writeGeneration
+        if uncertain {
+            updated.uncertainty = local.uncertainty
+            updated.recoveryDrafts = local.recoveryDrafts
+        }
+        try saveLocal(updated, for: target)
+    }
+
+    private func restoredAfterRefusal(_ record: HostedDraftRecord, for target: Target, error: Error) {
+        do {
+            if (error as? HostedReviewError) != .ambiguous { try finishWrite(record, for: target) }
+            setIssue(error)
+        } catch { setIssue(error) }
+    }
+
+    private func editRemoteDraft(
+        _ target: Target, snapshot: HostedReviewSnapshot, editing: HostedDraft?,
+        operation: (any HostedReviewClient) async throws -> Void
+    ) async -> Bool {
+        guard beginWrite(for: target) else { return false }
+        defer { endWrite(for: target) }
+        do {
+            let record = try loadLocal(for: target)
+            guard record.uncertainty == nil else {
+                local = record
+                issue = .reconcile
+                return false
+            }
+            let client = try await verifiedClient(for: target.connection)
+            let fresh = try await readReview(target, with: client)
+            guard fresh.snapshot.revision == snapshot.revision, fresh.snapshot.request.isOpen else {
+                throw HostedReviewError.revisionChanged
+            }
+            if let editing, !fresh.remoteDrafts.contains(where: { sameDraft($0, editing) }) {
+                throw HostedReviewError.draftsChanged
+            }
+            try markBeforeWrite(record, for: target)
+            do { try await operation(client) }
+            catch {
+                restoredAfterRefusal(record, for: target, error: error)
+                return false
+            }
+            try finishWrite(record, for: target)
+            await readAfterWrite(target, with: client)
+            return true
+        } catch {
+            setIssue(error)
+            return false
+        }
+    }
+
+    private func submit(_ plan: Confirmation, to target: Target) async {
+        do {
+            let record = try loadLocal(for: target)
+            guard record.uncertainty == nil else {
+                local = record
+                issue = .reconcile
+                return
+            }
+            let confirmedLocal = target.project.provider == .gitHub ? plan.drafts : []
+            let actualSummary = plan.approvalOnly && !hasText(record.summary) ? "" : record.summary
+            guard plan.writeGeneration == record.writeGeneration, sameText(plan.summary, actualSummary),
+                  sameDrafts(confirmedLocal, record.drafts),
+                  !plan.approvalOnly || record.retryApproval == plan.revision else {
+                local = record
+                throw HostedReviewError.draftsChanged
+            }
+            let client = try await verifiedClient(for: target.connection)
+            let recoveryCopies = target.project.provider == .gitLab ? plan.drafts : []
+            try markBeforeWrite(record, for: target, recovering: recoveryCopies)
+            let result: HostedSubmission
+            do {
+                result = try await client.submit(in: target.project, number: target.number, revision: plan.revision,
+                                                drafts: plan.drafts, summary: plan.summary, verdict: plan.verdict)
+            } catch {
+                restoredAfterRefusal(record, for: target, error: error)
+                return
+            }
+            submission = result
+            var retained = record
+            if !result.requiresReconciliation, result.feedbackPublished || result.verdictApplied {
+                retained.drafts.removeAll { draft in confirmedLocal.contains(where: { sameDraft($0, draft) }) }
+                if !plan.approvalOnly { retained.summary = "" }
+            }
+            retained.retryApproval = result.canRetryApproval && !result.requiresReconciliation ? plan.revision : nil
+            try finishWrite(retained, for: target, uncertain: result.requiresReconciliation)
+            await readAfterWrite(target, with: client)
+        } catch { setIssue(error) }
+    }
+
+    private func readAfterWrite(_ target: Target, with client: any HostedReviewClient) async {
+        do {
+            let review = try await readReview(target, with: client)
+            issue = nil
+            apply(review, local: local)
+        } catch {
+            // The completed write is still known. Disable edits until the provider state is refreshed.
+            postWriteRefreshFailed = true
+            setIssue(error)
+        }
+    }
+}
+
+private func hasText(_ string: String) -> Bool {
+    !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
+private func sameText(_ lhs: String, _ rhs: String) -> Bool { lhs.utf8.elementsEqual(rhs.utf8) }
+
+private func sameDrafts(_ lhs: [HostedDraft], _ rhs: [HostedDraft]) -> Bool {
+    lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { sameDraft($0, $1) }
+}
+
+private func sameDraft(_ lhs: HostedDraft, _ rhs: HostedDraft) -> Bool {
+    guard lhs.id == rhs.id, sameText(lhs.body, rhs.body), lhs.revision == rhs.revision,
+          (lhs.requiresBrowser == true) == (rhs.requiresBrowser == true),
+          lhs.anchor == rhs.anchor else { return false }
+    return lhs.anchor?.oldPath.map { Data($0.utf8) } == rhs.anchor?.oldPath.map { Data($0.utf8) }
+        && lhs.anchor?.newPath.map { Data($0.utf8) } == rhs.anchor?.newPath.map { Data($0.utf8) }
+}

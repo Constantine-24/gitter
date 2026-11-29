@@ -1,0 +1,296 @@
+import Foundation
+import Testing
+
+@testable import Gitter
+
+@Suite struct GitHubReviewClientTests {
+    @Test func listsOpenRequestsAcrossPagesWithoutUsingLinkDestinations() async throws {
+        let fixture = GitHubReviewFixture([
+            .init(path: "pulls", page: 1, json: "[\(pull())]", headers: [
+                "lInK": "<https://unrelated.invalid/path?page=2>; rel=\"next\"",
+            ]),
+            .init(path: "pulls", page: 2, json: "[\(pull(number: 8))]"),
+        ])
+
+        let requests = try await fixture.client.openRequests(in: project)
+
+        #expect(requests.map(\.number) == [7, 8])
+        #expect(requests.map(\.webURL.absoluteString) == [
+            "https://github.com/upstream/project/pull/7", "https://github.com/upstream/project/pull/8",
+        ])
+        #expect(requests.first?.sourceBranch == "from-fork")
+        #expect(requests.first?.targetBranch == "main")
+        #expect(await fixture.requests.allSatisfy { $0.query.contains(URLQueryItem(name: "state", value: "open")) })
+    }
+
+    @Test func loadsDiffAndCurrentDiscussionWhilePreservingUnavailableFilesAndOutdatedDiscussion() async throws {
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: reviewer),
+            .init(path: "pulls/7", json: pull()),
+            .init(path: "pulls/7/files", page: 1, json: "[\(file)]", headers: ["Link": nextPage]),
+            .init(path: "pulls/7/files", page: 2, json: "[\(binary),\(truncated)]"),
+            .init(path: "pulls/7/comments", page: 1, json: "[\(comment)]", headers: ["Link": nextPage]),
+            .init(path: "pulls/7/comments", page: 2, json: "[\(outdatedComment)]"),
+            .init(path: "pulls/7", json: pull()),
+        ])
+
+        let snapshot = try await fixture.client.snapshot(in: project, number: 7)
+
+        #expect(snapshot.revision == revision)
+        #expect(snapshot.files.count == 3)
+        let rename = try #require(snapshot.files.first)
+        #expect(rename.kind == .renamed)
+        #expect(rename.oldPath == "old.swift")
+        #expect(rename.newPath == "new.swift")
+        #expect(rename.parsedDiff?.hunks.first?.lines.map(\.text) == ["previous", "replacement", "same"])
+        #expect(snapshot.files.dropFirst().allSatisfy { $0.parsedDiff == nil && $0.omission != nil })
+        #expect(snapshot.filesIncomplete == false)
+        #expect(snapshot.discussions.map(\.id) == ["20", "21"])
+        #expect(snapshot.discussions.first?.anchor == HostedLineAnchor(
+            oldPath: "old.swift", newPath: "new.swift", oldLine: 5, newLine: 5))
+        #expect(snapshot.discussions.first?.revision == revision)
+        #expect(snapshot.discussions.last?.isOutdated == true)
+        #expect(snapshot.discussions.last?.anchor == nil)
+        #expect(snapshot.verdicts == [.comment, .approve, .requestChanges])
+    }
+
+    @Test func flagsGitHubsFileLimitEvenWhenThereIsNoNextLink() async throws {
+        var replies: [GitHubReviewFixture.Reply] = [
+            .init(path: "user", json: reviewer), .init(path: "pulls/7", json: pull(changedFiles: 3001)),
+        ]
+        for page in 1...30 {
+            let first = (page - 1) * 100
+            let files = (first..<(first + 100)).map { index in
+                #"{"filename":"file-\#(index)","status":"modified","additions":1,"deletions":1}"#
+            }
+            replies.append(.init(path: "pulls/7/files", page: page, json: "[\(files.joined(separator: ","))]", headers:
+                page < 30 ? ["Link": "<https://api.github.com/ignored?page=\(page + 1)>; rel=\"next\""] : [:]))
+        }
+        replies.append(.init(path: "pulls/7/comments", page: 1, json: "[]"))
+        replies.append(.init(path: "pulls/7", json: pull(changedFiles: 3001)))
+
+        let snapshot = try await GitHubReviewFixture(replies).client.snapshot(in: project, number: 7)
+
+        #expect(snapshot.files.count == 3000)
+        #expect(snapshot.filesIncomplete)
+    }
+
+    @Test func refusesASnapshotWhenTheTargetMovesDuringCollection() async throws {
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: reviewer),
+            .init(path: "pulls/7", json: pull()),
+            .init(path: "pulls/7/files", page: 1, json: "[\(file)]"),
+            .init(path: "pulls/7/comments", page: 1, json: "[]"),
+            .init(path: "pulls/7", json: pull(base: String(repeating: "2", count: 40))),
+        ])
+
+        await #expect(throws: HostedReviewError.revisionChanged) {
+            try await fixture.client.snapshot(in: project, number: 7)
+        }
+    }
+
+    @Test func submitsOneForkReviewPinnedToHeadWithBothSidesOfARename() async throws {
+        let fixture = GitHubReviewFixture(submissionReplies(writeJSON: reviewResponse(state: "CHANGES_REQUESTED")))
+
+        let result = try await fixture.client.submit(in: project, number: 7, revision: revision,
+            drafts: [leftDraft, rightDraft], summary: "Please revise", verdict: .requestChanges)
+
+        #expect(result.feedbackPublished)
+        #expect(result.verdictApplied)
+        let writes = await fixture.requests.filter { $0.method == "POST" }
+        #expect(writes.map(\.path) == ["repos/upstream/project/pulls/7/reviews"])
+        let rawBody = try #require(writes.first?.body)
+        let body = try #require(JSONSerialization.jsonObject(with: rawBody) as? [String: Any])
+        #expect(body["commit_id"] as? String == headSHA)
+        #expect(body["event"] as? String == "REQUEST_CHANGES")
+        #expect(body["body"] as? String == "Please revise")
+        let comments = try #require(body["comments"] as? [[String: Any]])
+        #expect(comments.map { $0["path"] as? String } == ["new.swift", "new.swift"])
+        #expect(comments.map { $0["side"] as? String } == ["LEFT", "RIGHT"])
+        #expect(comments.map { $0["line"] as? Int } == [4, 4])
+        #expect(comments.map { $0["body"] as? String } == ["Removal comment", "Addition comment"])
+    }
+
+    @Test func acceptsAnApprovalWithoutASummaryAndChecksTheReturnedVerdict() async throws {
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: reviewer), .init(path: "pulls/7", json: pull()),
+            .init(method: "POST", path: "pulls/7/reviews", json: reviewResponse(state: "APPROVED")),
+        ])
+
+        let result = try await fixture.client.submit(in: project, number: 7, revision: revision,
+            drafts: [], summary: "", verdict: .approve)
+
+        #expect(result.verdictApplied)
+        let body = try #require(await fixture.requests.last?.body)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["event"] as? String == "APPROVE")
+        #expect(json["body"] == nil)
+    }
+
+    @Test(arguments: [HostedVerdict.comment, .requestChanges])
+    func requiresASummaryForCommentAndRequestChanges(verdict: HostedVerdict) async {
+        let fixture = GitHubReviewFixture([])
+
+        await #expect(throws: HostedReviewError.unavailable) {
+            try await fixture.client.submit(in: project, number: 7, revision: revision,
+                drafts: [rightDraft], summary: "  \n", verdict: verdict)
+        }
+        #expect(await fixture.requests.isEmpty)
+    }
+
+    @Test func refusesSubmissionWhenTheHeadMovesAfterCheckingAnchors() async {
+        let fixture = GitHubReviewFixture(Array(submissionReplies().dropLast(2)) + [
+            .init(path: "pulls/7", json: pull(head: String(repeating: "3", count: 40))),
+        ])
+
+        await #expect(throws: HostedReviewError.revisionChanged) {
+            try await fixture.client.submit(in: project, number: 7, revision: revision,
+                drafts: [rightDraft], summary: "", verdict: .approve)
+        }
+        #expect(await !fixture.requests.contains { $0.method == "POST" })
+    }
+
+    @Test func refusesAnAnchorOutsideTheCurrentPatch() async {
+        let fixture = GitHubReviewFixture(Array(submissionReplies().dropLast()))
+        let draft = HostedDraft(id: "misplaced", body: "Check here", anchor: HostedLineAnchor(
+            oldPath: "old.swift", newPath: "new.swift", oldLine: nil, newLine: 8), revision: revision)
+
+        await #expect(throws: HostedReviewError.draftsChanged) {
+            try await fixture.client.submit(in: project, number: 7, revision: revision,
+                drafts: [draft], summary: "", verdict: .approve)
+        }
+        #expect(await !fixture.requests.contains { $0.method == "POST" })
+    }
+
+    @Test func refusesSelfApprovalBeforeTheWrite() async {
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: #"{"id":17,"login":"PullAuthor"}"#), .init(path: "pulls/7", json: pull()),
+        ])
+
+        await #expect(throws: HostedReviewError.permissionDenied) {
+            try await fixture.client.submit(in: project, number: 7, revision: revision,
+                drafts: [], summary: "", verdict: .approve)
+        }
+        #expect(await !fixture.requests.contains { $0.method == "POST" })
+    }
+
+    @Test func preservesTheSafeValidationStatusForBrowserPendingReviewRecovery() async {
+        let fixture = GitHubReviewFixture(submissionReplies(writeJSON: #"{"message":"User can only have one pending review per pull request"}"#, status: 422))
+
+        await #expect(throws: HostedHTTPError.self) {
+            do {
+                _ = try await fixture.client.submit(in: project, number: 7, revision: revision,
+                    drafts: [rightDraft], summary: "See comment", verdict: .comment)
+            } catch let error as HostedHTTPError {
+                #expect(error.status == 422)
+                #expect(!String(describing: error).contains("one pending review"))
+                throw error
+            }
+        }
+        #expect(await fixture.requests.filter { $0.method == "POST" }.count == 1)
+    }
+
+    @Test(arguments: [200, 503])
+    func leavesAnUnconfirmedReviewAmbiguousWithoutRetrying(status: Int) async {
+        let fixture = GitHubReviewFixture(submissionReplies(writeJSON: reviewResponse(state: "PENDING"), status: status))
+
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.submit(in: project, number: 7, revision: revision,
+                drafts: [rightDraft], summary: "See comment", verdict: .comment)
+        }
+        #expect(await fixture.requests.filter { $0.method == "POST" }.count == 1)
+    }
+
+    private var project: HostedProject {
+        HostedProject(provider: .gitHub, baseURL: URL(string: "https://github.com")!, path: "upstream/project")
+    }
+
+    private var revision: HostedRevision { HostedRevision(base: baseSHA, head: headSHA, start: nil) }
+    private var baseSHA: String { String(repeating: "a", count: 40) }
+    private var headSHA: String { String(repeating: "b", count: 40) }
+    private let reviewer = #"{"id":42,"login":"reviewer"}"#
+    private let nextPage = #"<https://api.github.com/repositories/12/pulls/7/files?page=2>; rel="next""#
+    private let file = #"{"filename":"new.swift","previous_filename":"old.swift","status":"renamed","additions":1,"deletions":1,"patch":"@@ -4,2 +4,2 @@\n-previous\n+replacement\n same"}"#
+    private let binary = #"{"filename":"binary.png","status":"added","additions":0,"deletions":0}"#
+    private let truncated = #"{"filename":"large.swift","status":"modified","additions":2,"deletions":0,"patch":"@@ -1 +1,2 @@\n old\n+only first hunk"}"#
+
+    private var comment: String {
+        #"{"id":20,"user":{"id":11,"login":"someone"},"body":"Check this context","path":"new.swift","line":5,"side":"RIGHT","commit_id":"\#(headSHA)","subject_type":"line"}"#
+    }
+
+    private var outdatedComment: String {
+        #"{"id":21,"user":null,"body":"From an earlier revision","path":"new.swift","line":null,"original_line":5,"side":"RIGHT","commit_id":"\#(baseSHA)","subject_type":"line"}"#
+    }
+
+    private var leftDraft: HostedDraft {
+        HostedDraft(id: "left", body: "Removal comment", anchor: HostedLineAnchor(
+            oldPath: "old.swift", newPath: "new.swift", oldLine: 4, newLine: nil), revision: revision)
+    }
+
+    private var rightDraft: HostedDraft {
+        HostedDraft(id: "right", body: "Addition comment", anchor: HostedLineAnchor(
+            oldPath: "old.swift", newPath: "new.swift", oldLine: nil, newLine: 4), revision: revision)
+    }
+
+    private func pull(number: Int = 7, base: String? = nil, head: String? = nil, changedFiles: Int = 3) -> String {
+        #"{"number":\#(number),"title":"Review this fork","user":{"id":17,"login":"PullAuthor"},"state":"open","draft":false,"changed_files":\#(changedFiles),"base":{"sha":"\#(base ?? baseSHA)","ref":"main","repo":{"full_name":"upstream/project"}},"head":{"sha":"\#(head ?? headSHA)","ref":"from-fork","repo":{"full_name":"PullAuthor/project"}}}"#
+    }
+
+    private func reviewResponse(state: String) -> String {
+        #"{"id":100,"state":"\#(state)","commit_id":"\#(headSHA)","submitted_at":"2026-11-29T06:00:00Z"}"#
+    }
+
+    private func submissionReplies(writeJSON: String = "{}", status: Int = 200) -> [GitHubReviewFixture.Reply] {
+        [
+            .init(path: "user", json: reviewer),
+            .init(path: "pulls/7", json: pull()),
+            .init(path: "pulls/7/files", page: 1, json: "[\(file)]"),
+            .init(path: "pulls/7", json: pull()),
+            .init(method: "POST", path: "pulls/7/reviews", json: writeJSON, status: status),
+        ]
+    }
+}
+
+private actor GitHubReviewFixture {
+    struct Reply: Sendable {
+        var method = "GET"
+        let path: String
+        var page: Int? = nil
+        let json: String
+        var headers: [String: String] = [:]
+        var status = 200
+    }
+
+    struct Request: Sendable {
+        let method: String
+        let path: String
+        let query: [URLQueryItem]
+        let body: Data?
+    }
+
+    private enum Error: Swift.Error { case unexpectedRequest }
+    private let replies: [Reply]
+    private(set) var requests: [Request] = []
+
+    init(_ replies: [Reply]) {
+        self.replies = replies
+    }
+
+    nonisolated var client: GitHubReviewClient {
+        GitHubReviewClient(http: HostedHTTPClient { method, path, query, body in
+            try await self.send(method: method, path: path.joined(separator: "/"), query: query, body: body)
+        })
+    }
+
+    private func send(method: String, path: String, query: [URLQueryItem], body: Data?) throws -> HostedHTTPResponse {
+        defer { requests.append(Request(method: method, path: path, query: query, body: body)) }
+        guard let reply = replies.dropFirst(requests.count).first else { throw Error.unexpectedRequest }
+        let expectedPath = reply.path == "user" ? "user" : "repos/upstream/project/\(reply.path)"
+        guard reply.method == method, expectedPath == path,
+              reply.page.map(String.init) == query.first(where: { $0.name == "page" })?.value else {
+            Issue.record("Unexpected GitHub fixture request \(method) \(path)")
+            throw Error.unexpectedRequest
+        }
+        return HostedHTTPResponse(data: Data(reply.json.utf8), headers: reply.headers, status: reply.status)
+    }
+}

@@ -12,8 +12,8 @@ import AppKit
 /// **What it does** (`run`): it closes every store's sheet (`activeSheet = nil`), waits until no
 /// visible window has an `attachedSheet` — AppKit takes 0.27–0.29 s to detach a dismissed sheet
 /// (M1.5), and every variant that terminated without waiting was a race — and then terminates
-/// from the run loop, where `QuitGuard` answers `applicationShouldTerminate` as before. A sheet's
-/// typed text is lost (the user's decision, 2026-10-10).
+/// from the run loop, where `QuitGuard` answers `applicationShouldTerminate` as before. An open
+/// hosted draft editor calls off the quit before any sheet closes, keeping its text.
 ///
 /// **Under way.** From the request until `QuitGuard` ends the quit, a quit is under way, and a
 /// second request is ignored and logged: a second ⌘Q never stacks a second flow, and never closes
@@ -44,6 +44,8 @@ enum QuitFlow {
         case sheetsStillAttached
         /// A confirmed clipboard patch still needs to deliver its outcome.
         case applyingClipboardPatch
+        case writingHostedReview
+        case editingHostedDraft
     }
 
     /// From a request (or `applicationShouldTerminate`) until the quit ends: the app goes, or
@@ -95,10 +97,15 @@ enum QuitFlow {
         }
         let stores = environment.stores()
         if QuitGuard.refuseWhileApplyingClipboardPatch(stores) { return .applyingClipboardPatch }
+        if QuitGuard.refuseWhileWritingHostedReview(stores) { return .writingHostedReview }
+        if QuitGuard.refuseWhileEditingHostedDraft(stores) { return .editingHostedDraft }
         isUnderWay = true
         let open = stores.filter { $0.activeSheet != nil }.count
         QuitGuard.log("quit: asked (\(reason.rawValue)); closing \(open) sheet(s)")
-        for store in stores { store.activeSheet = nil }
+        for store in stores {
+            store.activeSheet = nil
+            store.hostedReview?.cancelSubmission()
+        }
 
         let clock = ContinuousClock()
         let closing = clock.now
