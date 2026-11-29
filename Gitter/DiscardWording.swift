@@ -214,7 +214,7 @@ enum DiscardWording {
     /// operation has ended. The record stays listed meanwhile.
     static func wholeFileUndoWaits(_ operation: RepositoryOperation) -> String {
         "Undo Discard can't put whole files back while \(StashWording.inProgress(operation)); it works "
-            + "once \(the(operation)) ends, and until then the copy stays in the Stashes list."
+            + "once \(the(operation)) ends."
     }
 
     static let undoButton = "Undo Discard"
@@ -328,8 +328,7 @@ enum DiscardWording {
         "The untracked files were not moved to the Trash: \(reason(refusal))."
     }
 
-    /// Any other error of a discard: thrown before anything was written, or after a change
-    /// that provably changed nothing (GitCore drops its record again then).
+    /// An error before the discard wrote any changes or filed a record.
     static func discardError(_ words: String) -> String {
         "Couldn't discard: \(clause(words)). Nothing was discarded."
     }
@@ -355,26 +354,12 @@ enum DiscardWording {
             return "Moving \(names(paths)) to the Trash did not finish: \(words). \(already)"
         }
         let paths = receipt.request.paths
-        if case .lines(let path, _, _, _) = receipt.request,
-            failure.gitsWords.contains(Self.linesRefusedButRecordKept), let record = receipt.record
-        {
-            // GitCore refused before changing anything (the file is not in its checkout form)
-            // and could not drop the record it had just made: nothing may be "partly restored".
-            return "Couldn't discard \(what(receipt)): \(quotingPaths(words, [path])). The file was "
-                + "not changed; the record is in the Stashes list as \"\(record.message)\". "
-                + "\(discardChanges) on the file discards all of its unstaged changes."
+        let record = receipt.record.map { " Gitter retained the discard record \"\($0.message)\"." } ?? ""
+        if failure.filesUnchanged {
+            return "Couldn't discard \(what(receipt)): \(quotingPaths(words, paths)). The files stayed as they were." + record
         }
-        let copy =
-            receipt.record.map {
-                "a copy of the changes as they were is in the Stashes list as \"\($0.message)\"."
-            } ?? "no copy of the changes was kept."
-        return "Discarding \(what(receipt)) did not finish: \(words). \(names(paths)) may be partly "
-            + "restored; \(copy)"
+        return "Discarding \(what(receipt)) did not finish: \(words). \(names(paths)) may be partly restored." + record
     }
-
-    /// The words GitCore's line discard throws when it refused a file not in its checkout form
-    /// but could not drop the record it had made (`CLIGitBackend.discard`, step 3b).
-    private static let linesRefusedButRecordKept = "nothing was discarded"
 
     /// GitCore's own sentences start with a bare path (`a.txt, or HEAD, moved since the
     /// discard.`); every sentence here quotes a name, so a leading path is quoted.
@@ -451,18 +436,18 @@ enum DiscardWording {
         if case .operationInProgress(let operation) = refusal {
             return "Couldn't undo yet: \(wholeFileUndoWaits(operation))"
         }
-        return "Couldn't undo: \(reason(refusal)); the copy is still in the Stashes list."
+        return "Couldn't undo: \(reason(refusal))."
     }
 
     /// A staged-side undo whose content came back but whose staged part could not be restored.
     static func undoFailed(_ failure: DiscardFailure) -> String {
         "Restored \(restored(failure.receipt)), but not its staged part: \(clause(failure.gitsWords)). "
-            + "The copy, which holds it, is still in the Stashes list."
+            + "Gitter left the discard record intact."
     }
 
     /// Any other error an undo threw, in its own words.
     static func undoError(_ words: String) -> String {
-        "Couldn't undo: \(clause(words)); the copy is still in the Stashes list."
+        "Couldn't undo: \(clause(words))."
     }
 
     // MARK: - Why an entry point is off

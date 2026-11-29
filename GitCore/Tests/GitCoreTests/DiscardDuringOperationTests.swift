@@ -376,7 +376,6 @@ import Testing
             _ = try await backend.stashPaths(["x.txt"], message: "m", trasher: trasher, at: repo.root)
         }
         await #expect(throws: refused) { _ = try await backend.apply(record, at: repo.root) }
-        await #expect(throws: refused) { _ = try await backend.pop(record, at: repo.root) }
 
         try await assertRepoUnchanged(repo, since: state, worktree: worktree)
         try await assertOperationUnchanged(repo, since: operation)

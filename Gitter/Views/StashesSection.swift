@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The sidebar's "Stashes" section, under the branches: one row per entry, newest first, with
 /// its message, the branch it was made on and when. Clicking a row shows the entry read-only
-/// in the detail pane (`StashDetailView`); right-clicking offers Apply, Pop and Drop Stash….
+/// in the detail pane (`StashDetailView`); right-clicking offers Apply and Keep Stash.
 ///
 /// N1: it lists the newest five (`SidebarLayout.stashLimit`), then "Show All 8 Stashes" — "Show
 /// Fewer Stashes" once Show All is on (`showsAllStashes`, per window, never saved). The selected
@@ -22,7 +22,7 @@ struct StashesSection: View {
         if rows.showsStashes {
             let list = store.stashList(rows)
             Section(isExpanded: SidebarSectionHeader.expansion(.stashes, store: store)) {
-                ForEach(list.rows) { stash in
+                ForEach(list.rows, id: \.index) { stash in
                     row(stash)
                         .contextMenu { StashMenu(stash: stash) }
                 }
@@ -78,8 +78,7 @@ struct StashesSection: View {
     }
 }
 
-/// A stash entry's menu: Apply, Pop, Drop Stash… — each off, with the reason at the top, while
-/// a sheet is up, an operation is in progress or another change is running.
+/// A stash entry’s menu shows a separate reason for keeping Drop disabled.
 struct StashMenu: View {
     let stash: Stash
 
@@ -90,15 +89,14 @@ struct StashMenu: View {
 
         MenuReasons(reasons: [reason])
 
-        Button("Apply") { store.applyStash(stash) }
-            .disabled(reason != nil)
-        Button("Pop") { store.popStash(stash) }
+        Button(StashWording.applyButton) { store.applyStash(stash) }
             .disabled(reason != nil)
 
         Divider()
 
-        Button("Drop Stash…") { store.requestDropStash(stash) }
-            .disabled(reason != nil)
+        Button(StashWording.dropButton) {}
+            .disabled(true)
+        Text(StashWording.dropDisabled)
 
         Divider()
 

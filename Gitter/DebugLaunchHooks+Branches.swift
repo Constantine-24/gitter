@@ -44,10 +44,9 @@
     ///   The stash (`RepositoryStore+Stash`, `DebugLaunchHooks+Stash`):
     ///
     ///     stash:<msg>[:u]              stashpaths:<p,p>:<msg>
-    ///     apply:<n>                    pop:<n>
-    ///     dropstash:<n>                confirmdropstash
+    ///     apply:<n>
     ///     stashes                      selectstash:<n>[:<path>]     sheet:stash
-    ///     noticepop                    stashcontinue[:merge|:rebase]
+    ///     noticeapply                  stashcontinue[:merge|:rebase]
     ///
     ///   Discard (`RepositoryStore+Discard`, `DebugLaunchHooks+Discard`):
     ///
@@ -488,8 +487,8 @@
                 log("notice sticky: \(describe(store.stickyNotice))")
             case "openlink": openLink(store: store)
             case "update": await updateStep(step)
-            case "stash", "stashpaths", "apply", "pop", "dropstash", "confirmdropstash", "stashes",
-                "selectstash", "noticepop":
+            case "stash", "stashpaths", "apply", "stashes",
+                "selectstash", "noticeapply":
                 await stashStep(command, step: step, store: store)
             case "discard", "discardstaged", "discardall", "discardhunk", "confirmdiscard", "undodiscard",
                 "discardstale":
@@ -874,8 +873,6 @@
                 "deleteRemoteBranch(\(remote) \(branch), tip: \(tip), onlyThere: \(onlyThere))"
             case .stash(let paths): "stash(selectedPaths: \(paths))"
             // The full sha and the position: what the confirm hands to GitCore's verified drop.
-            case .dropStash(let stash):
-                "dropStash(stash@{\(stash.index)} \(stash.sha) \"\(stash.message)\")"
             // What the sheet asks and names: the requests GitCore gets, each row's loss, where
             // the copy goes, and the destructive button's title.
             case .discard(let model):

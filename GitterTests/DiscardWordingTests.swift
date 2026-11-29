@@ -336,16 +336,11 @@ import Testing
     @Test func aLineDiscardThatChangedNothingButLeftItsRecordSaysSo() {
         let failure = DiscardFailure(
             receipt: Self.linesUnverified,
-            gitsWords: "a.txt is not in its checkout form, so its lines cannot be discarded alone; "
-                + "nothing was discarded, and the record made for it could not be removed.")
+            gitsWords: "a.txt is not in its checkout form. Discard the whole file instead.",
+            filesUnchanged: true)
         let text = DiscardWording.failure(failure)
-        #expect(
-            text
-                == "Couldn't discard 3 lines of \"a.txt\": \"a.txt\" is not in its checkout form, so "
-                + "its lines cannot be discarded alone; nothing was discarded, and the record made "
-                + "for it could not be removed. The file was not changed; the record is in the "
-                + "Stashes list as \"Discarded by Gitter: a.txt\". Discard Changes… on the file "
-                + "discards all of its unstaged changes.")
+        #expect(text == "Couldn't discard 3 lines of \"a.txt\": \"a.txt\" is not in its checkout form. Discard the whole file instead. "
+            + "The files stayed as they were. Gitter retained the discard record \"Discarded by Gitter: a.txt\".")
         #expect(!text.contains("partly"))
     }
 
@@ -355,8 +350,7 @@ import Testing
         #expect(
             DiscardWording.failure(failure)
                 == "Discarding the unstaged changes to \"a.txt\" did not finish: error: unable to "
-                + "unlink old 'a.txt'. \"a.txt\" may be partly restored; a copy of the changes as "
-                + "they were is in the Stashes list as \"Discarded by Gitter: a.txt\".")
+                + "unlink old 'a.txt'. \"a.txt\" may be partly restored. Gitter retained the discard record \"Discarded by Gitter: a.txt\".")
         #expect(!DiscardWording.failure(failure).contains("apply"))
     }
 
@@ -445,14 +439,13 @@ import Testing
     @Test func anUndoThatCouldNotRunSaysWhy() {
         #expect(
             DiscardWording.undoRefused(.unmerged(["c.txt"]))
-                == "Couldn't undo: \"c.txt\" has unresolved conflicts; the copy is still in the Stashes list.")
+                == "Couldn't undo: \"c.txt\" has unresolved conflicts.")
         #expect(
             DiscardWording.undoFailed(DiscardFailure(receipt: Self.staged, gitsWords: "fatal: nope\n"))
-                == "Restored \"p\", but not its staged part: fatal: nope. The copy, which holds "
-                + "it, is still in the Stashes list.")
+                == "Restored \"p\", but not its staged part: fatal: nope. Gitter left the discard record intact.")
         #expect(
             DiscardWording.undoError("fatal: bad object")
-                == "Couldn't undo: fatal: bad object; the copy is still in the Stashes list.")
+                == "Couldn't undo: fatal: bad object.")
     }
 
     // MARK: - Why an entry point is off

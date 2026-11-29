@@ -859,6 +859,7 @@ import Testing
         (#"_ = try await run(["stash", "push", "-q", "--message", keep ? "--keep-index" : m], cwd: root)"#, "--keep-index"),
         (#"_ = try await run(["stash", "apply", "-q", s], cwd: root)"#, "stash"),
         (#"_ = try await run(["stash", "apply", "-q", "--no-index", "--index", s], cwd: root)"#, "--index"),
+        (#"_ = try await run(["stash", "drop", "-q", "stash@{\(n)}"], cwd: root)"#, "stash"),
         (#"_ = try await run(["stash", "drop", s], cwd: root)"#, "stash"),
         (#"_ = try await run(["stash", "drop", "-q"], cwd: root)"#, "stash"),
         (#"_ = try await run(["stash", "drop", "-q", a, b], cwd: root)"#, "stash"),
@@ -869,6 +870,22 @@ import Testing
         let findings = ForceFlagScanner.findings(in: source)
         #expect(!findings.isEmpty, "missed: \(source)")
         #expect(findings.contains { $0.contains(word) }, "\(findings) should name \(word)")
+    }
+
+    @Test(arguments: [
+        #"["stash", "drop", "-q", "stash@{\(index)}"]"#,
+        #"["stash", "pop", "stash@{0}"]"#,
+        #"["reflog", "delete", "refs/stash@{0}"]"#,
+        #"["update-ref", "-d", "refs/stash"]"#,
+    ])
+    func detectsStashDeletionInTheProductionApplyVector(_ replacement: String) throws {
+        let file = "CLIGitBackend+Stash.swift"
+        let source = try String(contentsOf: Self.sourcesRoot.appendingPathComponent(file), encoding: .utf8)
+        let original = #"["stash", "apply", "-q", "--no-index", sha]"#
+        #expect(source.contains(original))
+        #expect(ForceFlagScanner.findings(in: source, fileName: file).isEmpty)
+        let changed = source.replacingOccurrences(of: original, with: replacement)
+        #expect(!ForceFlagScanner.findings(in: changed, fileName: file).isEmpty)
     }
 
     /// A stash vector that hides its shape: a leading non-literal makes it a fragment, and an
@@ -1136,7 +1153,6 @@ import Testing
             cwd: root, extra: [:], allowedExitCodes: [1, 128])
         """,
         #"_ = try await runWithEnvironment(["stash", "apply", "-q", "--no-index", sha], cwd: root, extra: Self.rerereOff(env))"#,
-        #"_ = try await run(["stash", "drop", "-q", "stash@{\(n)}"], cwd: root)"#,
         #"_ = try await run(["rev-parse", "-q", "--verify", "stash@{\(n)}"], cwd: root, allowedExitCodes: [1, 128])"#,
         #"_ = try await run(["rev-parse", "-q", "--verify", "refs/stash"], cwd: root, allowedExitCodes: [1])"#,
         #"_ = try await run(["ls-files", "-s", "-z", "--", literalPathspec(p)], cwd: root)"#,

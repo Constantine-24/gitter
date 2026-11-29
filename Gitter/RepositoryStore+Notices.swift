@@ -72,8 +72,7 @@ extension RepositoryStore {
     ///   (`NoticeLinks.canOpen`); anything else is refused without a word, since no notice this
     ///   app builds carries one.
     /// - Copy Link puts the whole address on the pasteboard.
-    /// - Pop Stash pops the entry the notice names, found again by sha (`popOfferedStash`),
-    ///   with `popStash`'s own gates.
+    /// - Apply and Keep Stash restores the offered object after a fresh membership check.
     /// - Undo Discard puts back what the discard took (`undoDiscard`).
     /// - Show Copy selects the entry a conflict write filed (`showOfferedStash`).
     /// - Restore Tag(s) recreates the tags Delete Tag took (`restoreTags`).
@@ -93,8 +92,8 @@ extension RepositoryStore {
             openURL(url)
         case .copyLink(let url):
             Clipboard.copy(url.absoluteString, to: pasteboard)
-        case .popStash(let stash):
-            popOfferedStash(stash)
+        case .applyStash(let stash):
+            applyStash(stash)
         case .undoDiscard(let receipts):
             undoDiscard(receipts)
         case .showStash(let stash):

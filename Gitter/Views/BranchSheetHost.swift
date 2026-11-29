@@ -5,7 +5,7 @@ import SwiftUI
 ///
 /// The switch is exhaustive on purpose: every question the store can ask has a view here, and
 /// twenty of the forty are confirmations for actions that can replace or lose work —
-/// seventeen here (Discard your changes…, Drop Stash…, Discard…, replacing a hand-edited conflict, Take Ours / Theirs for N
+/// sixteen here (Discard your changes…, Discard…, replacing a hand-edited conflict, Take Ours / Theirs for N
 /// Files…, Reopen Conflict…, Skip
 /// This Commit…, Rebase onto…, Delete Tag…, Prune <remote>…, Clean Up Gone Branches…, Remove
 /// Remote…, Remove Worktree… and Remove All Missing… among them; the worktree check's progress
@@ -54,8 +54,6 @@ struct BranchSheetHost: View {
             DeleteRemoteBranchSheet(remote: remote, branch: branch, tip: tip, onlyThere: onlyThere)
         case .stash(let selectedPaths):
             StashSheet(selectedPaths: selectedPaths)
-        case .dropStash(let stash):
-            DropStashSheet(stash: stash)
         case .discard(let model):
             DiscardSheet(model: model)
         case .clipboardPatch(let preview):

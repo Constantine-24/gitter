@@ -654,15 +654,15 @@ extension RepositoryStore {
             select(.workingCopy)
             // Pop only once nothing is in progress: it is refused during an operation.
             let text = ContinueWording.skipped(current, recorded: recorded, then: ContinueWording.finished(operation))
-            announceSkip(text, recorded, canPop: true)
+            announceSkip(text, recorded, canApply: true)
         case .stoppedAgain:
-            announceSkip(ContinueWording.skipped(current, recorded: recorded, then: nil), recorded, canPop: false)
+            announceSkip(ContinueWording.skipped(current, recorded: recorded, then: nil), recorded, canApply: false)
         case .finishedWithConflicts(let paths):
             select(.workingCopy)
             announceSkip(
                 ContinueWording.skipped(
                     current, recorded: recorded, then: ContinueWording.finishedWithConflicts(operation, paths.count)),
-                recorded, canPop: false, sticky: true)
+                recorded, canApply: false, sticky: true)
         case .failed(let words):
             showStickyError(ContinueWording.skipFailed(operation, current, words, recorded: recorded != nil))
         case .sequenceHalted(let words):
@@ -671,16 +671,16 @@ extension RepositoryStore {
             select(.workingCopy)
             announceSkip(
                 ContinueWording.skipHalted(operation, current, recorded: recorded != nil, words), recorded,
-                canPop: false, sticky: true)
+                canApply: false, sticky: true)
         }
     }
 
     /// A transient notice, or — when an entry was filed — a sticky one that offers it. `sticky`
     /// without an entry is a kept notice (`show`), which does not push out a button.
-    private func announceSkip(_ text: String, _ recorded: Stash?, canPop: Bool, sticky: Bool = false) {
+    private func announceSkip(_ text: String, _ recorded: Stash?, canApply: Bool, sticky: Bool = false) {
         if let recorded {
             showStickyNotice(
-                Notice(text: text, actions: canPop ? [.popStash(recorded), .showStash(recorded)] : [.showStash(recorded)]))
+                Notice(text: text, actions: canApply ? [.applyStash(recorded), .showStash(recorded)] : [.showStash(recorded)]))
         } else if sticky {
             show(Notice(text: text, keep: true))
         } else {

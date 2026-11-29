@@ -1,15 +1,12 @@
 import Foundation
 import GitCore
 
-/// What a stash action was, for the sentences that name it: "Can't **pop stash "x"** …".
+/// The operation named in a stash refusal.
 enum StashVerb: Sendable {
-    case stash, apply, pop, drop
+    case stash, apply
 }
 
-/// Every sentence the stash puts on screen: the outcome of a push, an apply or a pop, the
-/// refusals, the drop sheet and its notice, and why the actions are off.
-///
-/// Pure: nothing here reads the store, the disk or git. `StashWordingTests` pins each one.
+/// Stash actions, outcomes and availability.
 enum StashWording {
 
     // MARK: - Names
@@ -85,6 +82,8 @@ enum StashWording {
         switch outcome {
         case .saved(let stash):
             return "Your changes are in stash \(name(stash))."
+        case .emptyEntry: return emptyEntry
+        case .unconfirmed: return unconfirmed
         case .nothingToSave:
             if onlySelected { return "Nothing was stashed: the selected files have no changes." }
             if includeUntracked { return "Nothing was stashed: there are no changes a stash can hold." }
@@ -101,26 +100,21 @@ enum StashWording {
         }
     }
 
-    // MARK: - Apply and pop outcomes
+    static let emptyEntry = "Git listed an empty stash entry. No changes were confirmed saved. Gitter left the entry in place."
+    static let retryStopped = "The action was not retried."
+    static let unconfirmed = "The stash list changed. No changes were confirmed saved."
 
-    /// Whether this outcome is a success notice. Everything else is a banner that stays until it
-    /// is read: a conflict, a partial apply, a refusal, a failure — and an apply whose entry was
-    /// kept, which must not be mistaken for a pop.
-    static func isNotice(_ outcome: StashApplyOutcome) -> Bool {
-        outcome == .applied
-    }
-
-    static func applyOutcome(_ outcome: StashApplyOutcome, of stash: Stash, popping: Bool) -> String {
+    static func applyOutcome(_ outcome: StashApplyOutcome, of stash: Stash, listed: Bool? = nil) -> String {
         let name = name(stash)
-        let kept = popping ? "The stash is kept, not dropped." : "The stash is kept."
+        let kept = "Gitter left the stash entry intact."
         switch outcome {
         case .applied:
-            return popping
-                ? "Popped stash \(name): applied and dropped."
-                : "Applied stash \(name). It stays in the list."
-        case .appliedButKept(let reason):
-            return "Applied stash \(name), but it was not dropped: \(sentence(reason)) It is "
-                + "still in the list."
+            let observation = switch listed {
+            case true?: "It was still in the list after applying."
+            case false?: "It was no longer in the list after applying."
+            case nil: "The stash list could not be checked after applying."
+            }
+            return "Applied stash \(name). \(observation)"
         case .conflicts(let paths):
             return "Stash \(name) applied with conflicts in \(names(paths)). Resolve them, then "
                 + "stage the files. \(kept)"
@@ -135,10 +129,10 @@ enum StashWording {
                 isLinesRecord(stash)
                 ? "Stage or commit \(number(files.count, "its", "their")) other changes first."
                 : "Commit, stash or move \(number(files.count, "it", "them")) first."
-            return "Can't \(popping ? "pop" : "apply") stash \(name): it would overwrite "
+            return "Can't apply stash \(name): it would overwrite "
                 + "\(names(files)). \(advice) Nothing changed."
         case .failed(let gitsWords):
-            return "Couldn't \(popping ? "pop" : "apply") stash \(name): \(sentence(gitsWords)) "
+            return "Couldn't apply stash \(name): \(sentence(gitsWords)) "
                 + kept
         }
     }
@@ -164,8 +158,6 @@ enum StashWording {
         switch verb {
         case .stash: return "stash"
         case .apply: return "apply" + named
-        case .pop: return "pop" + named
-        case .drop: return "drop" + named
         }
     }
 
@@ -209,15 +201,7 @@ enum StashWording {
         case .pathTypeChanged(let paths):
             return typeChanged(paths.map { .changed($0) }, verb: verb, stash: stash)
         case .stashListChanged:
-            let nothing =
-                switch verb {
-                case .drop: "Nothing was dropped."
-                case .pop: "Nothing was applied or dropped."
-                case .apply, .stash: "Nothing was applied."
-                }
-            guard let stash else { return "The stash list changed since it was read. \(nothing)" }
-            return "The stash list changed since it was read: \(name(stash)) is no longer "
-                + "stash@{\(stash.index)}. \(nothing)"
+            return offeredStashGone
         case .nothingSelected:
             return "Select the files to stash first."
         }
@@ -252,53 +236,10 @@ enum StashWording {
             + "Put it back, or commit the change first."
     }
 
-    // MARK: - Drop
-
-    /// The notice after a drop: the only place the sha is still written down once the entry is
-    /// gone, and what brings it back (the commit lives until git's garbage collection).
-    static func dropped(_ stash: Stash) -> String {
-        let short = String(stash.sha.prefix(7))
-        return "Dropped \(name(stash)) (\(short)). \"git stash apply \(short)\" brings it "
-            + "back until git's cleanup removes it."
-    }
-
-    static func dropTitle(_ stash: Stash) -> String {
-        "Drop stash \(name(stash))?"
-    }
-
-    static let dropBody =
-        "It is removed from the Stashes list, and the changes it holds go with it — unless they "
-        + "are in your files too."
-
-    static let dropFilesLabel = "Files"
-    static let dropShaLabel = "Stash commit"
-    static let dropReading = "Reading its files…"
-    static let dropUnreadable = "Its files could not be read."
+    static let applyButton = "Apply and Keep Stash"
     static let dropButton = "Drop Stash"
-
-    /// The tracked files, then `+ untracked` and the untracked ones.
-    static func dropFiles(tracked: [String], untracked: [String]) -> String {
-        switch (tracked.isEmpty, untracked.isEmpty) {
-        case (true, true): "No files."
-        case (false, true): names(tracked)
-        case (true, false): "untracked \(names(untracked))"
-        case (false, false): "\(names(tracked)) + untracked \(names(untracked))"
-        }
-    }
-
-    /// The sheet's live stale line: the entry went away (`movedTo` nil) or moved. Either way the
-    /// confirm hands GitCore the position the sheet was opened with, which refuses.
-    static func dropSheetStale(movedTo index: Int?) -> String {
-        guard let index else { return "This stash is no longer in the list. Drop Stash will be refused." }
-        return "The stash list changed: this stash is now stash@{\(index)}. Drop Stash will be "
-            + "refused; close this and ask again."
-    }
-
-    // MARK: - The notice's Pop Stash
-
-    /// What replaces a "stashed" notice whose Pop Stash is pressed after its entry was popped or
-    /// dropped elsewhere: nothing was attempted, and the button is gone with the notice.
-    static let offeredStashGone = "That stash is no longer in the list."
+    static let dropDisabled = "Drop is unavailable because another Git process can change which stash would be removed."
+    static let offeredStashGone = "That stash is no longer in the list. Nothing was applied."
 
     // MARK: - Stash and Continue
 
@@ -324,7 +265,7 @@ enum StashWording {
         }
     }
 
-    /// The sticky notice, with Pop Stash, put up once the stash is filed and before the retry
+    /// The sticky notice, with Apply and Keep Stash, put up once the stash is filed and before the retry
     /// runs — so it stays whatever the retry ends in: done, a conflict, a new refusal, the
     /// pull's question. Stash Changes…'s own sentence for a filed entry, so the two cannot
     /// drift apart.
@@ -368,7 +309,7 @@ enum StashWording {
     static let selectedUntrackedNote =
         "Selected untracked files go into the stash too, and are then moved to the Trash."
     static let includeUntrackedNote =
-        "An empty folder is not kept: git deletes it and a pop does not bring it back."
+        "An empty folder is not kept: git deletes it and applying the stash does not bring it back."
 
     // MARK: - Blocked reasons
 
@@ -377,20 +318,19 @@ enum StashWording {
     /// The same sentence the other actions use while a change runs.
     static let busy = RemoteWording.mutationBusy
 
-    /// Apply, Pop and Drop Stash… while an operation is in progress.
+    /// Apply and Keep Stash while an operation is in progress.
     static func actionsBlocked(by operation: RepositoryOperation) -> String {
-        "Stashes can't be applied, popped or dropped while \(inProgress(operation)). Commit or "
+        "Stashes can't be applied while \(inProgress(operation)). Commit or "
             + "abort it first."
     }
 
     /// Why the stash actions are off while any path is unmerged — with or without an operation
     /// (a stash apply or an Undo Discard leaves `u` records and no MERGE_HEAD): git refuses to
-    /// stash or apply over them, and GitCore says so after the click; this says it before. Drop
-    /// goes with Apply and Pop, as it does during an operation. Nil when nothing is unmerged.
+    /// stash or apply over them, and GitCore says so after the click; this says it before. Nil when nothing is unmerged.
     static func blockedByConflicts(_ paths: [String], actions: Bool) -> String? {
         guard !paths.isEmpty else { return nil }
         guard actions else { return refusal(.unmergedPaths(paths), verb: .stash, stash: nil) }
-        return "Stashes can't be applied, popped or dropped while \(names(paths)) "
+        return "Stashes can't be applied while \(names(paths)) "
             + "\(number(paths.count, "has", "have")) unresolved conflicts. Resolve them first."
     }
 

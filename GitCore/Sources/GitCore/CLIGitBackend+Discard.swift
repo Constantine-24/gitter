@@ -189,19 +189,14 @@ extension CLIGitBackend {
         // file back through the checkout conversion, so an LF file under `autocrlf=true` would
         // come out all CRLF, a CRLF file under `autocrlf=input` all LF (fix round 3, measured).
         // The record's blob is the file's content as git reads it; its checkout form is what
-        // the bytes must be. Checked before anything changes, so the record is noise if it
-        // fails, and goes again.
+        // the bytes must be. Checked before anything changes, so a refusal can report intact files.
         var recordedForm: RecordedForm?
         if case .lines(let path, _, _, _) = request {
             recordedForm = try await linesForm(of: path, in: record, at: root)
             guard recordedForm != nil else {
-                guard (try? await dropRecord(record, at: root)) == true else {
-                    throw DiscardFailure(
-                        receipt: receipt,
-                        gitsWords: "\(path) is not in its checkout form, so its lines cannot be discarded alone; "
-                            + "nothing was discarded, and the record made for it could not be removed.")
-                }
-                throw DiscardRefusal.needsWholeFile(path)
+                throw DiscardFailure(
+                    receipt: receipt, gitsWords: "\(path) is not in its checkout form. Discard the whole file instead.",
+                    filesUnchanged: true)
             }
         }
 
@@ -225,12 +220,9 @@ extension CLIGitBackend {
                 break
             }
         } catch {
-            // `restore` and the worktree `apply` are all or nothing (M 9, A.5), so a failure
-            // normally changed nothing — and when the same reads prove that, the record is
-            // noise and goes again, by its verified position. Anything else keeps it.
+            // Distinguish a proved unchanged failure from a partial restore.
             let unchanged = (try? await currentExpectation(of: request, at: root)) == request.expected
-            if unchanged, (try? await dropRecord(record, at: root)) == true { throw error }
-            throw DiscardFailure(receipt: receipt, gitsWords: Self.gitsWords(error))
+            throw DiscardFailure(receipt: receipt, gitsWords: Self.gitsWords(error), filesUnchanged: unchanged)
         }
         // The discard is done. What it left is read for the undo's guard; a read that fails
         // now is not a failed discard, so the receipt goes without it, and its undo refuses.
@@ -361,7 +353,7 @@ extension CLIGitBackend {
             } catch {
                 return .refused(Self.gitsWords(error), recordKept: try await listed(record, at: root))
             }
-            // And the record is dropped only when the file is byte for byte its copy there, in
+            // Verify that the file is byte for byte its recorded copy, in
             // the one form the file had before the discard (`receipt.recordedForm`): raw, or as
             // a checkout writes it (`autocrlf`, `eol=crlf`: the blob is LF, the file CRLF). Only
             // that form is read — a smudge filter runs only for a `checkout` file. Both sides
@@ -376,7 +368,6 @@ extension CLIGitBackend {
             guard let bytes, bytes == recorded else {
                 return .restoredUnverified(recordKept: try await listed(record, at: root))
             }
-            _ = try? await dropRecord(record, at: root)
             return .restored
         }
 
@@ -397,16 +388,13 @@ extension CLIGitBackend {
         }
 
         // Step 1: the record, as a user apply would (`-q --no-index`, rerere off).
-        let applied = try await Self.discardRefusal { try await self.apply(record, at: root) }
+        let applied = try await Self.discardRefusal { try await self.applyObject(record, at: root) }
         switch applied {
         case .applied: break
         case .refused(let files): return .refused(files.joined(separator: "\n"), recordKept: try await listed(record, at: root))
         case .conflicts(let paths): return .conflicted(paths, recordKept: try await listed(record, at: root))
-        // Unreachable for a record, which has no untracked part (no third parent) — git reports
-        // this only for an entry's untracked files. Should it happen, the tracked part did land
-        // and something did not: kept, not dropped. `.appliedButKept` is pop's alone; `apply`
-        // never returns it.
-        case .partiallyApplied, .appliedButKept:
+        // Records have no untracked parent. Report an unexpected partial result.
+        case .partiallyApplied:
             return .restoredUnverified(recordKept: try await listed(record, at: root))
         case .failed(let words): return .refused(words, recordKept: try await listed(record, at: root))
         }
@@ -426,9 +414,6 @@ extension CLIGitBackend {
                 outcome = .restoredUnstaged
             }
         }
-        // The content is back whatever the drop does; a list that changed under it keeps the
-        // record, listed where the next read shows it.
-        _ = try? await dropRecord(record, at: root)
         return outcome
     }
 
@@ -475,20 +460,6 @@ extension CLIGitBackend {
             _ = try await run(["apply", "--reverse", "--whitespace=nowarn", tmp.path], cwd: root)
         } else {
             _ = try await run(["apply", "--whitespace=nowarn", tmp.path], cwd: root)
-        }
-    }
-
-    /// Drops the record, found again **by sha** — an entry pushed since moved it down, and the
-    /// position the receipt remembers now names that entry — through the verified drop. True
-    /// when it is no longer listed: dropped, or already gone. False when the list changed
-    /// between the read and the drop (`stashListChanged`): the record stays.
-    private func dropRecord(_ record: Stash, at root: URL) async throws -> Bool {
-        guard let current = try await listed(record, at: root) else { return true }
-        do {
-            try await drop(current, at: root)
-            return true
-        } catch StashRefusal.stashListChanged {
-            return false
         }
     }
 

@@ -28,8 +28,7 @@ public enum StashRefusal: Error, Sendable, Hashable {
     /// record nor a plain push would hold the untracked content, which the restore then
     /// overwrites (measured, fix round 1).
     case pathTypeChanged([String])
-    /// `stash@{index}` no longer names the entry's sha: the list changed since the `Stash`
-    /// value was read (another push, a drop in a terminal, or another linked worktree, M 17).
+    /// The captured stash object is no longer in the shared stash list.
     case stashListChanged
     /// `stashPaths` was given no paths.
     case nothingSelected
@@ -42,9 +41,12 @@ public enum StashRefusal: Error, Sendable, Hashable {
 public enum StashPushOutcome: Sendable, Hashable {
     /// The entry was filed and the changes are out of the files.
     case saved(Stash)
-    /// Nothing was filed: there was nothing git would save (or only an entry holding nothing,
-    /// which Gitter dropped again, M A.7).
+    /// No changes were saved.
     case nothingToSave
+    /// An empty entry was observed. Gitter leaves it in place.
+    case emptyEntry
+    /// The shared list changed, but this working copy had no changes Git could save.
+    case unconfirmed
     /// The entry was filed, but git (or the step after it) then failed: the changes are in the
     /// entry *and* may still be in the files. `gitsWords` is what failed, verbatim. `trashed`
     /// names every untracked item `stashPaths` had already moved to the Trash before the
@@ -53,7 +55,7 @@ public enum StashPushOutcome: Sendable, Hashable {
     case savedWithError(Stash, gitsWords: String, trashed: [String: URL] = [:])
 }
 
-/// What an apply (or the apply half of a pop) did.
+/// What an apply did.
 public enum StashApplyOutcome: Sendable, Hashable {
     /// Applied cleanly.
     case applied
@@ -68,11 +70,7 @@ public enum StashApplyOutcome: Sendable, Hashable {
     case partiallyApplied(untrackedNotRestored: [String])
     /// Anything else, in git's own words.
     case failed(gitsWords: String)
-    /// Pop only: the apply was clean, but the entry was not dropped. Either the list changed
-    /// between the apply and the drop, so `stash@{index}` no longer named the entry, or the
-    /// drop itself failed (`reason` is git's words then). The changes are in the files *and*
-    /// the entry is still listed; nothing may call this "popped".
-    case appliedButKept(reason: String)
+
 }
 
 /// What an entry holds, in its two parts: what the detail view lists under the entry's files
@@ -93,7 +91,7 @@ public struct StashContents: Sendable, Hashable {
     public var all: [FileDiff] { tracked + untracked }
 }
 
-/// The stash: reading the list and showing an entry, pushing, applying, popping and dropping.
+/// The stash: reading the list and showing an entry, pushing and applying.
 public protocol GitStashBackend: Sendable {
     /// Every entry of `refs/stash`'s reflog, newest first (`stash@{0}` first). Empty when there
     /// is no stash, and in a repository with no commits.
@@ -118,8 +116,7 @@ public protocol GitStashBackend: Sendable {
     /// as deleted swapped type with what is on disk (`pathTypeChanged`) — the last with or
     /// without `includeUntracked`, since `-u` never takes an ignored file. A nil or empty message gives
     /// git's own `WIP on <branch>: <sha> <subject>`. An entry git files although it holds
-    /// nothing (an untracked nested repository with `-u`, M A.7) is dropped again by its
-    /// verified position and reported as `.nothingToSave`.
+    /// nothing (an untracked nested repository with `-u`, M A.7) is left in place and reported as `.emptyEntry`.
     func stashAll(message: String?, includeUntracked: Bool, at root: URL) async throws -> StashPushOutcome
 
     /// Stashes exactly `paths`: Gitter's own record of them (`StashRecord`, filed as
@@ -137,20 +134,6 @@ public protocol GitStashBackend: Sendable {
     /// restored (with anything staged, `--index` refuses and unstages it, M A.2), which also
     /// beats a `stash.index=true` in the user's config.
     ///
-    /// Throws `StashRefusal.operationInProgress` or `.unmergedPaths` before running git.
+    /// Requires fresh list membership by full object ID. A missing entry throws `.stashListChanged`.
     func apply(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome
-
-    /// An apply, then — only when it was `.applied` — a verified drop. Any other outcome keeps
-    /// the entry, as git's own pop does. Gitter never runs the `pop` subcommand.
-    ///
-    /// Throws `StashRefusal.stashListChanged` before applying when `stash@{index}` is no longer
-    /// `stash.sha`. If the list changes between the apply and the drop, or the drop fails, the
-    /// entry is kept and the outcome is `.appliedButKept(reason:)`: the changes are in the
-    /// files, and the entry stays listed where the next read shows it.
-    func pop(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome
-
-    /// `git stash drop -q stash@{index}`, only after `rev-parse stash@{index}` gave `stash.sha`.
-    /// Throws `StashRefusal.stashListChanged` otherwise, including when the position no longer
-    /// exists. The window between the check and the drop is one process start (M 17).
-    func drop(_ stash: Stash, at root: URL) async throws
 }

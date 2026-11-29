@@ -239,14 +239,13 @@ import Testing
         }
         try repo.write("b.txt", "one\n")
         try await repo.git(["stash", "-q"])
-        try await backend.drop(try #require(try await backend.stashes(at: repo.root).first), at: repo.root)
+        try await repo.git(["stash", "drop", "-q", "stash@{0}"])
         #expect(try await backend.stashes(at: repo.root).isEmpty)
 
         try await repo.git(["tag", name, root])
         try repo.write("b.txt", "three\n")
         try await repo.git(["stash", "-q"])
-        let entry = try #require(try await backend.stashes(at: repo.root).first)
-        await #expect(throws: (any Error).self) { try await backend.drop(entry, at: repo.root) }
+        await #expect(throws: (any Error).self) { try await repo.git(["stash", "drop", "-q", "stash@{0}"]) }
         #expect(try await backend.stashes(at: repo.root).count == 1)
     }
 

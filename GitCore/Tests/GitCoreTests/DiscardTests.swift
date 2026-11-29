@@ -78,7 +78,7 @@ import Testing
 
     /// Why `discardPatch` builds as `.unstage` does: a `.stage` patch of two lines out of a hunk
     /// keeps the index side of the unselected `-15`/`+15 B`, which the worktree does not have,
-    /// and git refuses it. Nothing changes, and the record made for it is dropped again.
+    /// and git refuses it. The files stay unchanged and the discard record stays listed.
     @Test func aStagePatchOfPartOfAHunkDoesNotFitTheWorktree() async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
@@ -90,15 +90,17 @@ import Testing
         let state = try await RepoState.capture(repo)
         let worktree = worktreeSnapshot(repo)
 
-        await #expect {
+        let failure = await #expect(throws: DiscardFailure.self) {
             _ = try await backend.discard(
                 .lines(path: "f3", patch: stagePatch, lineCount: 2, expected: .diffs([file])),
                 trasher: try FakeTrasher(), at: repo.root)
-        } throws: { error in
-            guard case GitError.commandFailed(_, let stderr) = error else { return false }
-            return stderr.contains("patch does not apply")
         }
-        try await assertRepoUnchanged(repo, since: state, worktree: worktree)
+        let record = try #require(failure?.receipt.record)
+        #expect(failure?.filesUnchanged == true)
+        #expect(failure?.gitsWords.contains("patch does not apply") == true)
+        #expect(try await repo.stashShas() == [record.sha])
+        #expect(try await RepoState.capture(repo).index == state.index)
+        assertWorktreeUnchanged(repo, since: worktree)
     }
 
     /// `restore` is all or nothing for a pathspec or a lock, but not for the file system
@@ -124,6 +126,7 @@ import Testing
         }
 
         let record = try #require(failure?.receipt.record)
+        #expect(failure?.filesUnchanged == false)
         #expect(failure?.gitsWords.contains("Permission denied") == true, "\(failure?.gitsWords ?? "")")
         #expect(try await repo.stashShas() == [record.sha])
         #expect(try repo.bytes("p") == Data(numbered(12).utf8), "p was restored before the failure")

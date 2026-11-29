@@ -1,6 +1,6 @@
 import Foundation
 
-/// The stash: list, show, push, apply, pop and drop. See `GitStashBackend` for what each
+/// The stash: list, show, push and apply. See `GitStashBackend` for what each
 /// method promises; the path-limited push is in `CLIGitBackend+StashRecord.swift`.
 ///
 /// Every vector here is one complete array literal beginning with its subcommand, spelled as
@@ -38,7 +38,7 @@ extension CLIGitBackend: GitStashBackend {
     }
 }
 
-// MARK: - Push, apply, pop, drop
+// MARK: - Push and apply
 
 extension CLIGitBackend {
     public func stashAll(message: String?, includeUntracked: Bool, at root: URL) async throws -> StashPushOutcome {
@@ -67,7 +67,7 @@ extension CLIGitBackend {
         } catch where Self.wasKilledBySignal(error) {
             // Killed part-way (E1 Task 3, fix round 2): read back, as a refusal is. An entry
             // filed is saved with git not having finished — `.savedWithError`, which the app
-            // shows as a banner naming the entry, with no Pop action; nothing filed is the
+            // shows as a banner naming the entry, with no recovery action; nothing filed is the
             // killed git.
             guard let after = try await stashRef(at: root), after != before else { throw error }
             return .savedWithError(try await listedStash(after, at: root), gitsWords: Self.words(of: error))
@@ -93,14 +93,22 @@ extension CLIGitBackend {
         if result.exitCode != 0 {
             return .savedWithError(stash, gitsWords: Self.words(result))
         }
-        if try await holdsNothing(stash, at: root), try await isStill(stash, at: root) {
-            _ = try await run(["stash", "drop", "-q", "stash@{\(stash.index)}"], cwd: root)
-            return .nothingToSave
-        }
+        if try await holdsNothing(stash, at: root) { return .emptyEntry }
+        // Another worktree may have filed this entry. A nested repository alone cannot
+        // contribute any saved changes, even if the shared tip now holds a nonempty entry.
+        guard Self.hasChangesAPushSaves(status, includeUntracked: includeUntracked) else { return .unconfirmed }
         return .saved(stash)
     }
 
     public func apply(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome {
+        guard try await stashes(at: root).contains(where: { $0.sha == stash.sha }) else {
+            throw StashRefusal.stashListChanged
+        }
+        return try await applyObject(stash, at: root)
+    }
+
+    /// Undo has a receipt for the object, including after an external edit to the reflog.
+    func applyObject(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome {
         if let operation = try await operationInProgress(at: root) {
             throw StashRefusal.operationInProgress(operation)
         }
@@ -133,51 +141,6 @@ extension CLIGitBackend {
         case .intentToAdd(let paths)?: throw StashRefusal.intentToAdd(paths)
         default: return .failed(gitsWords: Self.words(result))
         }
-    }
-
-    public func pop(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome {
-        try await pop(stash, at: root, beforeDrop: {})
-    }
-
-    /// `pop`, with `beforeDrop` run between a clean apply and the drop's verification: the one
-    /// window a test cannot otherwise reach, through which it moves the list or locks the ref.
-    func pop(
-        _ stash: Stash, at root: URL, beforeDrop: () async throws -> Void
-    ) async throws -> StashApplyOutcome {
-        guard try await isStill(stash, at: root) else { throw StashRefusal.stashListChanged }
-        let outcome = try await apply(stash, at: root)
-        guard outcome == .applied else { return outcome }
-        // Only a clean apply drops, and only the entry that is still this one. From here the
-        // changes are in the files whatever happens, so nothing below throws: a list that moved
-        // or a drop that failed keeps the entry and says so.
-        do {
-            try await beforeDrop()
-            guard try await isStill(stash, at: root) else {
-                return .appliedButKept(reason: Self.listChangedBeforeTheDrop)
-            }
-            _ = try await run(["stash", "drop", "-q", "stash@{\(stash.index)}"], cwd: root)
-        } catch {
-            return .appliedButKept(reason: Self.gitsWords(error))
-        }
-        return .applied
-    }
-
-    /// `appliedButKept`'s reason when `stash@{index}` stopped naming the entry after the apply.
-    static let listChangedBeforeTheDrop = "The stash list changed before the entry could be dropped."
-
-    public func drop(_ stash: Stash, at root: URL) async throws {
-        guard try await isStill(stash, at: root) else { throw StashRefusal.stashListChanged }
-        _ = try await run(["stash", "drop", "-q", "stash@{\(stash.index)}"], cwd: root)
-    }
-
-    // MARK: - Helpers shared with the record
-
-    /// Whether `stash@{index}` still names `stash.sha`. `-q --verify` exits 1 when there is no
-    /// `refs/stash` at all and 128 past the end of the list (measured); both are "no".
-    func isStill(_ stash: Stash, at root: URL) async throws -> Bool {
-        let data = try await run(
-            ["rev-parse", "-q", "--verify", "stash@{\(stash.index)}"], cwd: root, allowedExitCodes: [1, 128])
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == stash.sha
     }
 
     /// `refs/stash`, or nil when there is none. The before/after pair of these is what decides

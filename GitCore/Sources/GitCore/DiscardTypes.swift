@@ -107,7 +107,7 @@ public struct DiscardReceipt: Sendable, Hashable {
     /// be read afterwards — its undo then refuses.
     public let afterDiscard: DiscardedFileState?
     /// For `.lines`: which form of the record's blob the file's bytes were before the discard —
-    /// the only form the undo accepts as "exactly as before" when it decides to drop the record.
+    /// the only form the undo accepts as "exactly as before" when verifying restoration.
     public let recordedForm: RecordedForm?
 
     public init(
@@ -167,10 +167,7 @@ public enum DiscardRefusal: Error, Sendable, Hashable {
     case submodules([String])
     case nestedRepositories([String])
     /// A `.lines` discard that has to be a whole-file one: the patch has a context-free hunk,
-    /// or the file is binary, renamed, not a plain modification, or not valid UTF-8 — or its
-    /// bytes are not its checkout form (see `RecordedForm`), where applying a patch would
-    /// rewrite every line's ending. That last check needs the record's blob, so it runs after
-    /// the record is filed, and the record is dropped again before this is thrown.
+    /// or the file is binary, renamed, not a plain modification, or not valid UTF-8.
     case needsWholeFile(String)
     /// The file changed after the sheet was shown ("nothing was discarded"): its diff, or the
     /// untracked item's type, size or date, is not what `expected` holds.
@@ -211,9 +208,7 @@ public enum DiscardRefusal: Error, Sendable, Hashable {
 /// A discard, or an undo, that stopped part-way after something was written. Nothing is lost:
 ///
 /// - discard, tracked kinds: the record was filed, then the change failed in a way that may
-///   have changed the files. `receipt.record` holds the pre-discard content and stays listed.
-///   (When the failed change provably changed nothing, the record is dropped again and git's
-///   error is thrown as it is — see `GitWorkingCopyBackend.discard`.)
+///   have changed the files. `filesUnchanged` records a proved unchanged failure.
 /// - discard, untracked: `receipt.trashed` names every item already in the Trash; undoing the
 ///   receipt puts them back.
 /// - undo, `.stagedAndUnstaged`: the content came back (step 1), but restoring the staged
@@ -223,7 +218,10 @@ public struct DiscardFailure: Error, Sendable, Hashable {
     /// What failed, in git's words where git said something.
     public let gitsWords: String
 
-    public init(receipt: DiscardReceipt, gitsWords: String) {
+    public let filesUnchanged: Bool
+
+    public init(receipt: DiscardReceipt, gitsWords: String, filesUnchanged: Bool = false) {
+        self.filesUnchanged = filesUnchanged
         self.receipt = receipt
         self.gitsWords = gitsWords
     }
@@ -231,16 +229,14 @@ public struct DiscardFailure: Error, Sendable, Hashable {
 
 /// What an undo did.
 public enum UndoDiscardOutcome: Sendable, Hashable {
-    /// Back exactly as before the discard, both layers; the record is dropped (or, when the
-    /// stash list changed under it, kept and listed — the content is back either way).
+    /// Restored to the working copy and index. Any record is left untouched.
     case restored
     /// `.stagedAndUnstaged` after HEAD moved, or after a path's staged side changed since the
     /// discard: the content came back, but the staged split was not restored — that would
-    /// stage a reversal of the new commit (M B b), or overwrite the staged edit. The record is
-    /// dropped as for `.restored`.
+    /// stage a reversal of the new commit (M B b), or overwrite the staged edit. The record remains untouched.
     case restoredUnstaged
     /// Something was put back, but the files cannot be shown to be exactly what the record
-    /// holds, so the record is kept and listed rather than dropped. Two ways here:
+    /// holds. Two ways here:
     /// - `.lines`: the forward patch applied, onto a file whose bytes, index entry and HEAD
     ///   were all as the discard left them — but the file is then neither the record's blob
     ///   nor that blob as a checkout writes it. The worktree holds the file with the lines

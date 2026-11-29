@@ -34,10 +34,14 @@ import Testing
 
         #expect(outcome == .restored)
         let after = try await Full.capture(repo)
-        #expect(after.repo == before.repo, "HEAD, the index or a ref (the stash) differs")
+        #expect(after.repo.head == before.repo.head)
+        #expect(after.repo.symbolicHead == before.repo.symbolicHead)
+        #expect(after.repo.index == before.repo.index)
+        #expect(after.repo.refs.split(separator: "\n").filter { !$0.hasSuffix("\trefs/stash") }
+            == before.repo.refs.split(separator: "\n"))
         assertWorktreeState(repo, equals: before.worktree)
         try await bystanders.assertUnchanged(repo, "by the discard and its undo")
-        #expect(try await repo.stashRef() == nil)
+        #expect(try await repo.stashRef() == receipt.record?.sha)
     }
 
     /// M B b: after a commit that touched `p` elsewhere, restoring the staged part from the
@@ -60,7 +64,7 @@ import Testing
         #expect(try await repo.indexContent(of: "p") == (try await repo.blob("HEAD", "p")))
         #expect(try repo.bytes("p") == Data(numbered(12, [2: "2 staged", 6: "6 elsewhere", 11: "11 unstaged"]).utf8))
         try await bystanders.assertUnchanged(repo, "by the undo")
-        #expect(try await repo.stashRef() == nil, "the record was not dropped")
+        #expect(try await repo.stashRef() == receipt.record?.sha)
     }
 
     /// A commit since the discard that changed the line next to a discarded one: the record
@@ -252,7 +256,7 @@ import Testing
     /// after the discard is still exact — the bytes equal the blob as a checkout writes it
     /// (`cat-file --filters`) — so it is `.restored` and the record goes.
     @Test(arguments: ["autocrlf", "attributes"])
-    func aLinesUndoWhereCheckoutWritesCRLFIsRestoredAndDropsTheRecord(_ shape: String) async throws {
+    func aLinesUndoWhereCheckoutWritesCRLFIsRestoredAndKeepsTheRecord(_ shape: String) async throws {
         let repo = try await TestRepo.makeEmpty()
         defer { repo.cleanUp() }
         if shape == "autocrlf" {
@@ -278,7 +282,7 @@ import Testing
 
         #expect(outcome == .restored)
         #expect(try repo.bytes("f") == edited)
-        #expect(try await repo.stashRef() == nil, "the record piled up")
+        #expect(try await repo.stashRef() == receipt.record?.sha)
     }
 
     /// Ruling 1 of fix round 1: a staged edit to `p` since a staged-side discard, HEAD unmoved.
@@ -303,7 +307,7 @@ import Testing
         #expect(try await repo.headSha() == head)
         #expect(try await repo.indexContent(of: "p") == staged, "the staged edit was overwritten")
         #expect(try repo.bytes("p") == Data(numbered(12, [2: "2 staged", 7: "7 staged since", 11: "11 unstaged"]).utf8))
-        #expect(try await repo.stashRef() == nil)
+        #expect(try await repo.stashRef() == receipt.record?.sha)
     }
 
     /// An untracked item whose path exists again is not overwritten; the other comes back.
@@ -330,10 +334,9 @@ import Testing
     }
 
     /// RF2: another entry pushed between the discard and its undo moves the record to
-    /// `stash@{1}`. The undo still restores, and drops the record — found by its sha — never
-    /// the entry now at the position the receipt remembers.
+    /// `stash@{1}`. The undo restores by SHA and leaves both records in order.
     @Test(arguments: [DiscardCase.unstagedModified, .stagedBothLayers, .linesOneHunkOfThree])
-    func anEntryPushedInBetweenIsNeverTheOneDropped(_ kind: DiscardCase) async throws {
+    func anUndoLeavesTheRecordAndItsNewerNeighbour(_ kind: DiscardCase) async throws {
         let repo = try await makeDiscardLab()
         defer { repo.cleanUp() }
         try await kind.prepare(repo)
@@ -350,7 +353,7 @@ import Testing
         let outcome = try await backend.undoDiscard(receipt, trasher: trasher, at: repo.root)
 
         #expect(outcome == .restored)
-        #expect(try await repo.stashShas() == [neighbour], "the wrong entry was dropped")
+        #expect(try await repo.stashShas() == [neighbour, receipt.record?.sha], "both records stay listed")
         assertWorktreeState(repo, equals: before.worktree)
         #expect(try await RepoState.capture(repo).index == before.repo.index)
     }
@@ -495,7 +498,7 @@ import Testing
         if !movedHead {
             #expect(outcome == .restored)
             #expect(try repo.bytes("keep.txt") == Data("keep\ndirty\n".utf8))
-            #expect(!(try await repo.stashShas()).contains(record.sha))
+            #expect((try await repo.stashShas()).contains(record.sha))
         } else {
             guard case .refused(_, let kept) = outcome else {
                 Issue.record("expected a refusal, got \(outcome)")
