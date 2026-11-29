@@ -29,18 +29,24 @@ struct GitHubReviewClient: HostedReviewClient {
         let before = try await pull(in: target, number: number)
         let files = try await files(in: target, number: number)
         let comments: [Comment] = try await pages(path: target.path(number) + ["comments"])
+        let reviews: [ReviewSummary] = try await pages(path: target.path(number) + ["reviews"])
         let after = try await pull(in: target, number: number)
         guard before.matchesReviewState(of: after) else { throw HostedReviewError.revisionChanged }
         let filesIncomplete = after.changedFiles.map { files.count < $0 } ?? (files.count == Self.fileLimit)
 
         let filesByPath = Self.index(files)
-        var seen = Set<Int>()
-        let discussions = comments.compactMap { comment -> HostedDiscussion? in
-            guard seen.insert(comment.id).inserted else { return nil }
+        var seenComments = Set<Int>()
+        let inline = comments.compactMap { comment -> HostedDiscussion? in
+            guard seenComments.insert(comment.id).inserted else { return nil }
             return comment.discussion(file: filesByPath[Data(comment.path.utf8)], revision: after.revision)
         }
+        var seenReviews = Set<Int>()
+        let summaries = reviews.compactMap { review -> HostedDiscussion? in
+            guard seenReviews.insert(review.id).inserted else { return nil }
+            return review.discussion(revision: after.revision)
+        }
         return HostedReviewSnapshot(request: after.request(in: target), revision: after.revision,
-            files: files, discussions: discussions, verdicts: after.verdicts(for: reviewer),
+            files: files, discussions: inline + summaries, verdicts: after.verdicts(for: reviewer),
             filesIncomplete: filesIncomplete)
     }
 
@@ -75,7 +81,7 @@ struct GitHubReviewClient: HostedReviewClient {
                 from: await http.request("POST", path: target.path(number) + ["reviews"], body: body))
             guard result.id > 0, result.commitID == revision.head, result.state == Self.postedState(for: verdict)
             else { throw HostedReviewError.ambiguous }
-            return HostedSubmission(feedbackPublished: true, verdictApplied: true)
+            return HostedSubmission(feedbackPublished: hasSummary || !comments.isEmpty, verdictApplied: true)
         } catch let error as HostedHTTPError {
             switch error.status {
             case 401: throw HostedReviewError.credentials
@@ -353,6 +359,27 @@ struct GitHubReviewClient: HostedReviewClient {
                   }) else { return nil }
             return HostedLineAnchor(oldPath: file.oldPath, newPath: file.newPath,
                 oldLine: match.oldNumber, newLine: match.newNumber)
+        }
+    }
+
+    private struct ReviewSummary: Decodable {
+        let id: Int
+        let state: String
+        let body: String?
+        let user: User?
+        let commitID: String?
+        let submittedAt: String?
+        enum CodingKeys: String, CodingKey {
+            case id, state, body, user
+            case commitID = "commit_id", submittedAt = "submitted_at"
+        }
+
+        func discussion(revision: HostedRevision) -> HostedDiscussion? {
+            guard state != "PENDING", submittedAt != nil, let body,
+                  !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let outdated = commitID != revision.head
+            return HostedDiscussion(id: "review-\(id)", author: user?.login ?? GitHubReviewWording.unknownAuthor,
+                body: body, anchor: nil, revision: outdated ? nil : revision, isOutdated: outdated)
         }
     }
 

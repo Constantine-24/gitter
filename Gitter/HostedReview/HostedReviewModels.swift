@@ -45,7 +45,6 @@ struct HostedFile: Hashable, Identifiable, Sendable {
     let oldPath: String?
     let newPath: String?
     let kind: FileDiffKind
-    let patch: String?
     let omission: String?
     let parsedDiff: FileDiff?
 
@@ -53,7 +52,6 @@ struct HostedFile: Hashable, Identifiable, Sendable {
         self.oldPath = oldPath
         self.newPath = newPath
         self.kind = kind
-        self.patch = patch
         self.omission = omission
         if omission == nil, let patch, let hunks = HostedPatch.hunks(in: patch) {
             parsedDiff = FileDiff(oldPath: oldPath, newPath: newPath, kind: kind, isBinary: false, hunks: hunks)
@@ -109,6 +107,18 @@ struct HostedReviewSnapshot: Sendable {
     let discussions: [HostedDiscussion]
     let verdicts: Set<HostedVerdict>
     let filesIncomplete: Bool
+    let supportsSummary: Bool
+
+    init(request: HostedRequest, revision: HostedRevision, files: [HostedFile], discussions: [HostedDiscussion],
+         verdicts: Set<HostedVerdict>, filesIncomplete: Bool, supportsSummary: Bool = true) {
+        self.request = request
+        self.revision = revision
+        self.files = files
+        self.discussions = discussions
+        self.verdicts = verdicts
+        self.filesIncomplete = filesIncomplete
+        self.supportsSummary = supportsSummary
+    }
 }
 
 enum HostedReviewError: Error, Equatable, Sendable {
@@ -147,8 +157,9 @@ protocol HostedReviewClient: Sendable {
     func openRequests(in project: HostedProject) async throws -> [HostedRequest]
     func snapshot(in project: HostedProject, number: Int) async throws -> HostedReviewSnapshot
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft]
-    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft) async throws -> HostedDraft
-    func deleteDraft(in project: HostedProject, number: Int, id: String) async throws
+    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
+                   replacing original: HostedDraft?) async throws -> HostedDraft
+    func deleteDraft(in project: HostedProject, number: Int, draft: HostedDraft) async throws
     func submit(in project: HostedProject, number: Int, revision: HostedRevision, drafts: [HostedDraft],
                 summary: String, verdict: HostedVerdict) async throws -> HostedSubmission
 }
@@ -156,11 +167,12 @@ protocol HostedReviewClient: Sendable {
 extension HostedReviewClient {
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] { [] }
 
-    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft) async throws -> HostedDraft {
+    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
+                   replacing original: HostedDraft?) async throws -> HostedDraft {
         throw HostedReviewError.unsupported
     }
 
-    func deleteDraft(in project: HostedProject, number: Int, id: String) async throws {
+    func deleteDraft(in project: HostedProject, number: Int, draft: HostedDraft) async throws {
         throw HostedReviewError.unsupported
     }
 }

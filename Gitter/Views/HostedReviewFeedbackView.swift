@@ -77,9 +77,27 @@ struct HostedReviewFeedbackView: View {
             DisclosureGroup(HostedReviewWording.recoveryDrafts) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(HostedReviewWording.recoveryDraftExplanation).font(.callout).foregroundStyle(.secondary)
-                    ForEach(session.recoveryDrafts) { draft in HostedDraftText(draft: draft) }
+                    ForEach(Array(session.recoveryDrafts.enumerated()), id: \.offset) { entry in
+                        recoveryDraft(entry.element)
+                    }
                     Button(HostedReviewWording.discardRecoveryDrafts, role: .destructive) { discardingRecovery = true }
                         .disabled(session.needsReconciliation || session.isReading)
+                }
+            }
+        }
+    }
+
+    private func recoveryDraft(_ draft: HostedDraft) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HostedDraftText(draft: draft)
+            if draft.requiresBrowser != true {
+                let copy = HostedDraft(id: "", body: draft.body, anchor: draft.anchor, revision: draft.revision)
+                if session.canKeepDraftAnchor(draft) {
+                    Button(HostedReviewWording.useRecoveryCopy) { editDraft(copy) }
+                        .disabled(!session.canEdit)
+                } else {
+                    Button(HostedReviewWording.moveRecoveryCopy) { moveDraft(copy) }
+                        .disabled(!session.canEdit)
                 }
             }
         }
@@ -127,14 +145,20 @@ struct HostedReviewFeedbackView: View {
 
     private var review: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(HostedReviewWording.summary).font(.headline)
-            TextEditor(text: $session.summary)
-                .font(.body)
-                .frame(minHeight: 70, maxHeight: 110)
-                .padding(4)
-                .overlay { RoundedRectangle(cornerRadius: 5).stroke(.quaternary) }
-                .accessibilityLabel(HostedReviewWording.summary)
-                .disabled(!session.canEdit)
+            if snapshot.supportsSummary || !session.summary.isEmpty {
+                Text(HostedReviewWording.summary).font(.headline)
+                TextEditor(text: $session.summary)
+                    .font(.body)
+                    .frame(minHeight: 70, maxHeight: 110)
+                    .padding(4)
+                    .overlay { RoundedRectangle(cornerRadius: 5).stroke(.quaternary) }
+                    .accessibilityLabel(HostedReviewWording.summary)
+                    .disabled(!session.canEdit)
+            }
+            if !snapshot.supportsSummary {
+                Text(HostedReviewWording.summaryUnsupported).font(.callout).foregroundStyle(.secondary)
+                if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
+            }
             if !snapshot.verdicts.isEmpty {
                 Picker(HostedReviewWording.verdict, selection: $session.verdict) {
                     ForEach([HostedVerdict.comment, .approve, .requestChanges].filter(snapshot.verdicts.contains), id: \.self) { verdict in
@@ -204,7 +228,7 @@ struct HostedDraftEditor: View {
                 .frame(height: 145)
                 .disabled(isSaving)
             if refused || !matches {
-                Text(!matches ? HostedReviewWording.error(HostedReviewError.revisionChanged) : HostedReviewWording.invalidDraft)
+                Text(draftIssue)
                     .font(.callout)
                     .foregroundStyle(.red)
             }
@@ -225,6 +249,14 @@ struct HostedDraftEditor: View {
         .onAppear { text = context.draft?.body ?? ""; focused = true }
     }
 
+    private var draftIssue: String {
+        if let issue = session.issue, refused {
+            return HostedReviewWording.issue(issue, provider: context.project.provider)
+        }
+        if !matches { return HostedReviewWording.error(HostedReviewError.revisionChanged) }
+        return HostedReviewWording.invalidDraft
+    }
+
     private var matches: Bool {
         session.project == context.project && session.connection == context.connection && session.number == context.number
             && session.snapshot?.revision == context.revision
@@ -234,7 +266,8 @@ struct HostedDraftEditor: View {
         guard matches, !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
-        if await session.saveDraft(body: text, anchor: context.anchor, editing: context.draft) {
+        let original = context.draft.flatMap { $0.id.isEmpty ? nil : $0 }
+        if await session.saveDraft(body: text, anchor: context.anchor, editing: original) {
             saved()
             dismiss()
         } else {
@@ -257,8 +290,10 @@ struct HostedReviewConfirmationView: View {
                 value: HostedReviewWording.requestNumber(confirmation.number, provider: confirmation.project.provider))
             LabeledContent(HostedReviewWording.verdict, value: HostedReviewWording.verdictName(confirmation.verdict))
             HostedReviewRevisionView(revision: confirmation.revision, expanded: true)
+            let postsFeedback = confirmation.verdict != .approve || !confirmation.drafts.isEmpty
+                || !confirmation.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Text(HostedReviewWording.draftScope(provider: confirmation.project.provider,
-                count: confirmation.drafts.count, approvalOnly: confirmation.approvalOnly))
+                count: confirmation.drafts.count, approvalOnly: confirmation.approvalOnly, postsFeedback: postsFeedback))
             if !confirmation.summary.isEmpty || !confirmation.drafts.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {

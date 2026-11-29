@@ -15,7 +15,7 @@ struct HostedReviewView: View {
         VStack(spacing: 0) {
             if let issue = session.issue {
                 HStack {
-                    Label(issueText(issue), systemImage: "exclamationmark.circle")
+                    Label(HostedReviewWording.issue(issue, provider: session.project?.provider), systemImage: "exclamationmark.circle")
                     Spacer(minLength: 8)
                     if HostedReviewWording.offersSettings(for: issue) {
                         SettingsLink { Text(HostedReviewWording.openSettings) }
@@ -130,7 +130,7 @@ struct HostedReviewView: View {
                         .tag(request.number)
                     }
                 }
-                if session.requests.isEmpty, session.connection != nil, !session.isReading {
+                if session.requests.isEmpty, session.hasLoadedRequests, !session.isReading {
                     Text(HostedReviewWording.noOpenRequests).foregroundStyle(.secondary).selectionDisabled()
                 }
             }
@@ -242,7 +242,7 @@ struct HostedReviewView: View {
                 .padding(10)
                 Divider()
                 if let diff = file.parsedDiff, !diff.hunks.isEmpty {
-                    HostedReviewDiffView(diff: diff, lineComments: commentActions)
+                    HostedReviewDiffView(diff: diff, lineComments: { commentActions($0, in: file) })
                         .id(FileRevision(path: Data(file.displayPath.utf8), revision: snapshot.revision))
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
@@ -291,34 +291,13 @@ struct HostedReviewView: View {
         draftEditor = .init(project: project, connection: connection, number: number, revision: revision, draft: draft, anchor: anchor)
     }
 
-    private func commentActions(_ line: DiffLine) -> [DiffLineCommentAction] {
-        guard session.canEdit else { return [] }
-        let old = session.anchor(for: line, side: .old)
-        let new = session.anchor(for: line, side: .new)
-        let sides = [(old == new && new != nil ? nil : old, line.oldNumber, true), (new, line.newNumber, false)]
-        return sides.compactMap { anchor, number, old in
-            guard let anchor, let number else { return nil }
-            return DiffLineCommentAction(title: HostedReviewWording.lineLabel(number, old: old)) {
-                openDraftEditor(reanchoring, anchor: anchor)
-            }
-        }
-    }
-
-    private func issueText(_ issue: HostedReviewSession.Issue) -> String {
-        switch issue {
-        case .noProject: HostedReviewWording.noProject
-        case .noConnection: HostedReviewWording.noConnection
-        case .invalidRequestURL: HostedReviewWording.invalidRequestURL
-        case let .review(error):
-            error == .unsupported && session.project?.provider == .gitLab
-                ? HostedReviewWording.gitLabUnsupported : HostedReviewWording.error(error)
-        case let .http(status): HostedReviewWording.error(HostedHTTPError(status: status))
-        case .draftStorage: HostedReviewWording.draftStorage
-        case .busy: HostedReviewWording.reviewBusy
-        case .invalidDraft: HostedReviewWording.invalidDraft
-        case .draftEditorOpen: HostedReviewWording.draftEditorOpen
-        case .reconcile: HostedReviewWording.inspectOutcome
-        }
+    private func commentActions(_ line: DiffLine, in file: HostedFile) -> [DiffLineCommentAction] {
+        guard session.canEdit, line.kind != .noNewline, let number = line.newNumber ?? line.oldNumber else { return [] }
+        let anchor = HostedLineAnchor(oldPath: file.oldPath, newPath: file.newPath,
+            oldLine: line.oldNumber, newLine: line.newNumber)
+        return [DiffLineCommentAction(title: HostedReviewWording.lineLabel(number, old: line.newNumber == nil)) {
+            openDraftEditor(reanchoring, anchor: anchor)
+        }]
     }
 }
 

@@ -35,7 +35,7 @@ struct GitLabReviewClient: HostedReviewClient {
             request: latest.summary(in: project), revision: revision, files: loadedFiles,
             discussions: discussions(loadedThreads, revision: revision),
             verdicts: latest.isOpen ? capabilities.verdicts : [],
-            filesIncomplete: latest.filesIncomplete(loadedFiles))
+            filesIncomplete: latest.filesIncomplete(loadedFiles), supportsSummary: capabilities.supportsSummary)
     }
 
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] {
@@ -43,13 +43,16 @@ struct GitLabReviewClient: HostedReviewClient {
         return try await loadDrafts(at: path).map(\.draft)
     }
 
-    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft) async throws -> HostedDraft {
-        guard draft.requiresBrowser != true else { throw HostedReviewError.unsupported }
+    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
+                   replacing original: HostedDraft?) async throws -> HostedDraft {
+        guard draft.id == (original?.id ?? "") else { throw HostedReviewError.draftsChanged }
+        guard draft.requiresBrowser != true, original?.requiresBrowser != true else {
+            throw HostedReviewError.unsupported
+        }
         try validateFeedback(draft.body, canBeEmpty: false)
         let path = try mergeRequest(in: project, number: number)
-        let editing = !draft.id.isEmpty
-        if editing { try validateDraftID(draft.id) }
-        let notePath = path + ["draft_notes"] + (editing ? [draft.id] : [])
+        if let original { try validateDraftID(original.id) }
+        let notePath = path + ["draft_notes"] + (original.map { [$0.id] } ?? [])
         let first = try await request(at: path, number: number)
         let revision = try first.reviewRevision()
         try check(first, revision: draft.revision ?? revision)
@@ -65,13 +68,13 @@ struct GitLabReviewClient: HostedReviewClient {
         }
         try check(await request(at: path, number: number), revision: revision)
         let payload = try encode(DraftPayload(note: draft.body, position: position))
-        if editing {
-            let existing = try await editableDraft(at: notePath, id: draft.id)
-            guard draft.anchor != nil || existing.draft.anchor == nil else { throw HostedReviewError.unsupported }
+        if let original {
+            guard draft.anchor != nil || original.anchor == nil else { throw HostedReviewError.unsupported }
+            try await verifyEditableDraft(at: notePath, original: original)
         }
-        let response = try await mutate(editing ? "PUT" : "POST", at: notePath, body: payload)
+        let response = try await mutate(original == nil ? "POST" : "PUT", at: notePath, body: payload)
         guard let saved = try? decode(DraftNote.self, response.data), saved.id > 0, saved.isSupported,
-              !editing || String(saved.id) == draft.id,
+              original == nil || String(saved.id) == draft.id,
               Feedback.normalizedBody(saved.note) == Feedback.normalizedBody(draft.body),
               anchorsMatch(saved.draft.anchor, position?.anchor),
               saved.draft.revision == position?.revision else {
@@ -80,10 +83,11 @@ struct GitLabReviewClient: HostedReviewClient {
         return saved.draft
     }
 
-    func deleteDraft(in project: HostedProject, number: Int, id: String) async throws {
-        try validateDraftID(id)
-        let path = try mergeRequest(in: project, number: number) + ["draft_notes", id]
-        _ = try await editableDraft(at: path, id: id)
+    func deleteDraft(in project: HostedProject, number: Int, draft: HostedDraft) async throws {
+        guard draft.requiresBrowser != true else { throw HostedReviewError.unsupported }
+        try validateDraftID(draft.id)
+        let path = try mergeRequest(in: project, number: number) + ["draft_notes", draft.id]
+        try await verifyEditableDraft(at: path, original: draft)
         _ = try await mutate("DELETE", at: path)
     }
 
@@ -105,23 +109,20 @@ struct GitLabReviewClient: HostedReviewClient {
             if verdict == .requestChanges && !capability.supportsRequestChanges { throw HostedReviewError.unsupported }
             throw HostedReviewError.permissionDenied
         }
-        let needsAccount = hasFeedback || verdict == .requestChanges
-        let account = needsAccount ? try await identity() : nil
+        let bulkPublish = hasFeedback || verdict == .requestChanges
+        let account = bulkPublish ? try await identity() : nil
         let files = drafts.contains { $0.anchor != nil } ? try await loadFiles(at: path) : []
-        let existingNotes = hasFeedback ? try await publishedNotes(at: path) : []
+        let existingNotes = bulkPublish ? try await publishedNotes(at: path) : []
         try check(await request(at: path, number: number), revision: revision)
         // GitLab publishes the account's entire pending set. Check it last, immediately before the write.
         let pending = try await loadDrafts(at: path)
         try validatePending(pending, confirmed: drafts, revision: revision, files: files)
 
-        if hasFeedback || verdict == .requestChanges {
+        let publication: Publication
+        if let account {
             let payload = BulkPayload(note: note, reviewerState: verdict == .requestChanges ? "requested_changes" : nil)
             _ = try await mutate("POST", at: path + ["draft_notes", "bulk_publish"],
                                  body: encode(payload), mayPartiallyPublish: true)
-        }
-
-        let publication: Publication
-        if hasFeedback, let account {
             publication = await reconcilePublication(
                 at: path, account: account, existingIDs: Set(existingNotes.map(\.id)), drafts: drafts, summary: note)
         } else {
@@ -155,15 +156,24 @@ struct GitLabReviewClient: HostedReviewClient {
             if let summary { expected[Feedback(body: summary, anchor: nil, revision: nil), default: 0] += 1 }
             var seen = existingIDs
             var matched = 0
+            var unexpected = false
             for note in notes where note.system == false && note.author.id.map(String.init) == account.id {
-                guard note.id > 0, seen.insert(note.id).inserted,
-                      note.position?.isEmpty != false || (note.position?.anchor != nil && note.position?.revision != nil)
-                else { continue }
+                guard seen.insert(note.id).inserted else { continue }
+                guard note.id > 0,
+                      note.position?.isEmpty != false || (note.position?.anchor != nil && note.position?.revision != nil) else {
+                    unexpected = true
+                    continue
+                }
                 let item = Feedback(body: note.body, anchor: note.position?.anchor, revision: note.position?.revision)
                 if let count = expected[item], count > 0 {
                     expected[item] = count - 1
                     matched += 1
+                } else {
+                    unexpected = true
                 }
+            }
+            if unexpected {
+                return Publication(published: matched > 0, issue: GitLabReviewWording.unexpectedPublication)
             }
             // A 2xx response can remove draft IDs even when creating their published notes failed.
             // Conversely, a newer server can leave a failed draft pending.
@@ -270,8 +280,7 @@ struct GitLabReviewClient: HostedReviewClient {
         let expected = Dictionary(uniqueKeysWithValues: confirmed.map { ($0.id, $0) })
         for item in pending {
             let actual = item.draft
-            guard let draft = expected[actual.id], draft.body.utf8.elementsEqual(actual.body.utf8),
-                  anchorsMatch(draft.anchor, actual.anchor), draft.revision == actual.revision else {
+            guard let draft = expected[actual.id], sameDraft(draft, actual) else {
                 throw HostedReviewError.draftsChanged
             }
             guard item.isSupported else { throw HostedReviewError.unsupported }
@@ -335,11 +344,15 @@ struct GitLabReviewClient: HostedReviewClient {
         return false
     }
 
-    private func editableDraft(at path: [String], id: String) async throws -> DraftNote {
+    private func verifyEditableDraft(at path: [String], original: HostedDraft) async throws {
         let draft: DraftNote = try await get(path)
-        guard String(draft.id) == id else { throw HostedReviewError.invalidResponse }
         guard draft.isSupported else { throw HostedReviewError.unsupported }
-        return draft
+        guard sameDraft(original, draft.draft) else { throw HostedReviewError.draftsChanged }
+    }
+
+    private func sameDraft(_ lhs: HostedDraft, _ rhs: HostedDraft) -> Bool {
+        lhs.id.utf8.elementsEqual(rhs.id.utf8) && lhs.body.utf8.elementsEqual(rhs.body.utf8)
+            && lhs.revision == rhs.revision && anchorsMatch(lhs.anchor, rhs.anchor)
     }
 
     private func validateDraftID(_ id: String) throws {
@@ -520,6 +533,7 @@ private enum GitLabReviewWording {
     static let patchCollapsed = "GitLab omitted this diff from the review response."
     static let draftsRemain = "Some confirmed GitLab drafts are still pending. Check the merge request in your browser before submitting again."
     static let publicationUncertain = "Gitter could not verify that GitLab published all confirmed feedback. Check the merge request in your browser before submitting again."
+    static let unexpectedPublication = "New GitLab feedback differs from the confirmed review. Check the merge request in your browser before submitting again."
     static let changeRequestNotApplied = "GitLab did not record Request changes for your account. Check the merge request in your browser."
     static let changeRequestUncertain = "Gitter could not verify Request changes. Check the merge request in your browser before trying again."
     static let approvalUncertain = "Feedback was published. Gitter could not verify approval. Check the merge request in your browser before trying again."

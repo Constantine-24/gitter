@@ -31,6 +31,7 @@ import Testing
             .init(path: "pulls/7/files", page: 2, json: "[\(binary),\(truncated)]"),
             .init(path: "pulls/7/comments", page: 1, json: "[\(comment)]", headers: ["Link": nextPage]),
             .init(path: "pulls/7/comments", page: 2, json: "[\(outdatedComment)]"),
+            .init(path: "pulls/7/reviews", page: 1, json: "[]"),
             .init(path: "pulls/7", json: pull()),
         ])
 
@@ -67,6 +68,7 @@ import Testing
                 page < 30 ? ["Link": "<https://api.github.com/ignored?page=\(page + 1)>; rel=\"next\""] : [:]))
         }
         replies.append(.init(path: "pulls/7/comments", page: 1, json: "[]"))
+        replies.append(.init(path: "pulls/7/reviews", page: 1, json: "[]"))
         replies.append(.init(path: "pulls/7", json: pull(changedFiles: 3001)))
 
         let snapshot = try await GitHubReviewFixture(replies).client.snapshot(in: project, number: 7)
@@ -75,12 +77,40 @@ import Testing
         #expect(snapshot.filesIncomplete)
     }
 
+    @Test func includesSubmittedReviewSummariesFromEveryPageAlongsideInlineComments() async throws {
+        let pending = #"{"id":22,"state":"PENDING","body":"Private draft"}"#
+        let whitespace = #"{"id":23,"state":"APPROVED","body":" \n","submitted_at":"2026-11-29T06:00:00Z"}"#
+        let current = #"{"id":20,"state":"APPROVED","body":"Looks good overall","user":{"id":42,"login":"reviewer"},"commit_id":"\#(headSHA)","submitted_at":"2026-11-29T06:00:00Z"}"#
+        let earlier = #"{"id":24,"state":"CHANGES_REQUESTED","body":"Earlier review","commit_id":"\#(baseSHA)","submitted_at":"2026-11-27T06:00:00Z"}"#
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: reviewer),
+            .init(path: "pulls/7", json: pull()),
+            .init(path: "pulls/7/files", page: 1, json: "[\(file)]"),
+            .init(path: "pulls/7/comments", page: 1, json: "[\(comment)]"),
+            .init(path: "pulls/7/reviews", page: 1, json: "[\(current),\(pending),\(whitespace)]", headers: ["Link": nextPage]),
+            .init(path: "pulls/7/reviews", page: 2, json: "[\(earlier)]"),
+            .init(path: "pulls/7", json: pull()),
+        ])
+
+        let snapshot = try await fixture.client.snapshot(in: project, number: 7)
+
+        #expect(snapshot.discussions.map(\.id) == ["20", "review-20", "review-24"])
+        let summary = try #require(snapshot.discussions.first { $0.id == "review-20" })
+        #expect(summary.body == "Looks good overall")
+        #expect(summary.author == "reviewer")
+        #expect(summary.anchor == nil)
+        #expect(summary.revision == revision)
+        #expect(!summary.isOutdated)
+        #expect(snapshot.discussions.last?.isOutdated == true)
+    }
+
     @Test func refusesASnapshotWhenTheTargetMovesDuringCollection() async throws {
         let fixture = GitHubReviewFixture([
             .init(path: "user", json: reviewer),
             .init(path: "pulls/7", json: pull()),
             .init(path: "pulls/7/files", page: 1, json: "[\(file)]"),
             .init(path: "pulls/7/comments", page: 1, json: "[]"),
+            .init(path: "pulls/7/reviews", page: 1, json: "[]"),
             .init(path: "pulls/7", json: pull(base: String(repeating: "2", count: 40))),
         ])
 
@@ -121,6 +151,7 @@ import Testing
             drafts: [], summary: "", verdict: .approve)
 
         #expect(result.verdictApplied)
+        #expect(!result.feedbackPublished)
         let body = try #require(await fixture.requests.last?.body)
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         #expect(json["event"] as? String == "APPROVE")

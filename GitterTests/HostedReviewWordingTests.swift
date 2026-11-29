@@ -9,17 +9,25 @@ struct HostedReviewWordingTests {
         #expect(!HostedReviewWording.offersSettings(for: .http(403)))
     }
 
-    @Test func gitLabConfirmationDescribesTheExactSharedDraftScope() {
-        #expect(HostedReviewWording.draftScope(provider: .gitLab, count: 2, approvalOnly: false)
-            == "Publish all 2 drafts saved for this GitLab account on this merge request, including any saved in the browser.")
-        #expect(HostedReviewWording.draftScope(provider: .gitLab, count: 0, approvalOnly: false)
-            == "The GitLab account currently has no saved drafts on this merge request. If any appear before posting, Gitter will ask you to review them.")
+    @Test func gitLabConfirmationDescribesWhatGitLabPublishesAndTheCheckedCount() {
+        for count in [0, 2] {
+            let scope = HostedReviewWording.draftScope(
+                provider: .gitLab, count: count, approvalOnly: false, postsFeedback: true)
+            #expect(scope.contains("every draft pending for this account on this merge request when it processes the review"))
+            #expect(scope.contains("drafts added after Gitter’s final check"))
+            #expect(scope.contains("Gitter found \(count) pending drafts."))
+        }
+    }
+
+    @Test func gitLabBareApprovalDoesNotPublishPendingDrafts() {
+        #expect(HostedReviewWording.draftScope(provider: .gitLab, count: 0, approvalOnly: false, postsFeedback: false)
+            == "Approve this revision only. GitLab will keep pending drafts for a future review.")
     }
 
     @Test func approvalRetryAndGitHubConfirmationHaveDifferentScopes() {
-        #expect(HostedReviewWording.draftScope(provider: .gitLab, count: 0, approvalOnly: true)
+        #expect(HostedReviewWording.draftScope(provider: .gitLab, count: 0, approvalOnly: true, postsFeedback: false)
             == "Retry approval for this revision. Previously published feedback will stay as posted.")
-        #expect(HostedReviewWording.draftScope(provider: .gitHub, count: 1, approvalOnly: false)
+        #expect(HostedReviewWording.draftScope(provider: .gitHub, count: 1, approvalOnly: false, postsFeedback: true)
             == "Post 1 inline comment from Gitter.")
     }
 }

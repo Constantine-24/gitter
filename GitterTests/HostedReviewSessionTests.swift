@@ -50,7 +50,8 @@ struct HostedReviewSessionTests {
         let file = try #require(session.selectedFile)
         #expect(Array(file.displayPath.utf8) == [101, 204, 129, 46, 115, 119, 105, 102, 116])
         let line = try #require(file.parsedDiff?.hunks.first?.lines.last)
-        let anchor = try #require(session.anchor(for: line))
+        let anchor = HostedLineAnchor(oldPath: file.oldPath, newPath: file.newPath,
+                                      oldLine: line.oldNumber, newLine: line.newNumber)
         #expect(await session.saveDraft(body: "local draft", anchor: anchor))
         let earlier = try #require(session.drafts.first)
         session.summary = "review"
@@ -208,6 +209,147 @@ struct HostedReviewSessionTests {
         #expect(session.recoveryDrafts.isEmpty)
     }
 
+    @Test func uncertainAndStaleGitLabSavesPreserveDistinctRecoveryBodies() async throws {
+        let client = SessionReviewClient(provider: .gitLab)
+        let services = makeServices(client: client, provider: .gitLab)
+        let session = try makeSession(client: client, provider: .gitLab, services: services)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        let file = try #require(session.selectedFile)
+        let line = try #require(file.parsedDiff?.hunks.first?.lines.last)
+        let anchor = HostedLineAnchor(oldPath: file.oldPath, newPath: file.newPath,
+                                      oldLine: line.oldNumber, newLine: line.newNumber)
+
+        await client.failDraftSave(.ambiguous)
+        #expect(!(await session.saveDraft(body: "first uncertain save", anchor: anchor)))
+        #expect(session.needsReconciliation)
+        #expect(session.recoveryDrafts.map(\.body) == ["first uncertain save"])
+        #expect(session.recoveryDrafts.first?.anchor == anchor)
+        session.refresh()
+        await session.readTask?.value
+        session.acknowledgeReconciliation()
+
+        await client.advance()
+        #expect(!(await session.saveDraft(body: "stale save", anchor: anchor)))
+        #expect(session.issue == .review(.revisionChanged))
+        #expect(!session.needsReconciliation)
+        #expect(session.recoveryDrafts.map(\.body) == ["first uncertain save", "stale save"])
+
+        let reopened = try makeSession(client: client, provider: .gitLab, services: services)
+        await reopened.readTask?.value
+        reopened.selectRequest(1)
+        await reopened.readTask?.value
+        #expect(reopened.drafts.isEmpty)
+        #expect(reopened.recoveryDrafts.map(\.body) == ["first uncertain save", "stale save"])
+        #expect(reopened.recoveryDrafts.allSatisfy { !reopened.canKeepDraftAnchor($0) })
+    }
+
+    @Test func refreshesOpenRequestsWhileKeepingTheSelectedRequest() async throws {
+        let client = SessionReviewClient()
+        let session = try makeSession(client: client)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        await client.setOpenRequests([3])
+        session.refresh()
+        await session.readTask?.value
+        #expect(session.hasLoadedRequests)
+        #expect(session.requests.map(\.number) == [3])
+        #expect(session.snapshot?.request.number == 1)
+    }
+
+    @Test func keepsLegacyGitLabSummaryVisibleButRefusesUnsupportedSubmission() async throws {
+        let client = SessionReviewClient(provider: .gitLab)
+        let session = try makeSession(client: client, provider: .gitLab)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        session.summary = "draft summary"
+        session.verdict = .approve
+        await client.setSupportsSummary(false)
+        session.refresh()
+        await session.readTask?.value
+        #expect(session.summary == "draft summary")
+        #expect(session.snapshot?.supportsSummary == false)
+        #expect(!session.canPrepareSubmission)
+        session.summary = ""
+        #expect(session.canPrepareSubmission)
+    }
+
+    @Test func onlyTheVisibleConfirmationCanStartAWrite() async throws {
+        let client = SessionReviewClient()
+        let session = try makeSession(client: client)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        session.verdict = .approve
+        session.prepareSubmission()
+        let canceled = try #require(session.confirmation)
+        session.cancelSubmission()
+        #expect(session.confirmSubmission(canceled) == nil)
+        session.prepareSubmission()
+        let new = try #require(session.confirmation)
+        #expect(session.confirmSubmission(canceled) == nil)
+        #expect(session.confirmation?.id == new.id)
+        #expect(await client.submissions.isEmpty)
+        await session.confirmSubmission(new)?.value
+        #expect(await client.submissions.count == 1)
+    }
+
+    @Test func pendingConnectionInvalidationReplaysAfterCancel() async throws {
+        let client = SessionReviewClient()
+        let account = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase, identity: SessionReviewClient.account)
+        var connected = [account]
+        let services = HostedReviewServices(connections: { connected }, makeClient: { _ in client },
+                                            drafts: HostedDraftStore(directory: scratch.url))
+        let session = try makeSession(client: client, services: services)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        session.verdict = .approve
+        session.prepareSubmission()
+        connected = []
+        session.connectionsChanged()
+        #expect(session.connection == account)
+        session.cancelSubmission()
+        #expect(session.connection == nil)
+        #expect(session.snapshot == nil)
+    }
+
+    @Test func readStartingDuringWriteCannotClearUncertainOutcome() async throws {
+        let client = SessionReviewClient()
+        let services = makeServices(client: client)
+        let first = try makeSession(client: client, services: services)
+        let second = try makeSession(client: client, services: services)
+        for session in [first, second] {
+            await session.readTask?.value
+            session.selectRequest(1)
+            await session.readTask?.value
+        }
+        let writeBlock = SessionReadBlock()
+        let readBlock = SessionReadBlock()
+        await client.failSubmission(.ambiguous)
+        await client.holdSubmission(at: writeBlock)
+        first.verdict = .approve
+        first.prepareSubmission()
+        let write = try #require(first.confirmSubmission())
+        await writeBlock.waitUntilStarted()
+
+        await client.hold(number: 1, at: readBlock)
+        second.refresh()
+        await readBlock.waitUntilStarted()
+        await writeBlock.release()
+        await write.value
+        await readBlock.release()
+        await second.readTask?.value
+        #expect(second.needsReconciliation)
+        #expect(!second.reconciled)
+        second.refresh()
+        await second.readTask?.value
+        #expect(second.reconciled)
+    }
+
     @Test func partialGitLabApprovalRetriesWithoutRepublishing() async throws {
         let client = SessionReviewClient(provider: .gitLab)
         await client.setPartialApproval()
@@ -306,9 +448,50 @@ struct HostedReviewSessionTests {
     }
 
     #if !SWIFT_PACKAGE
-        @Test(.leavesTheRealDefaultsAlone) func windowAndRepositoryReplacementWaitForHostedWriteOutcome() async throws {
+        @Test(.leavesTheRealDefaultsAlone) func realRepositoryEnterAndDonePreserveLocalWork() async throws {
+            let repo = try ScratchRepo()
+            defer { repo.remove() }
+            try repo.write("untracked.swift", "let local = 1\n")
+            try repo.git("remote", "add", "origin", "https://github.com/org/repo.git")
+            let before = try repo.git("status", "--porcelain=v1")
+            let indexBefore = try repo.git("ls-files", "--stage")
+            #expect(before == "?? untracked.swift\n")
             let (store, _, cleanup) = makeTestStore()
             defer { cleanup() }
+            defer { store.close() }
+            await open(store, repo.url)
+            store.select("untracked.swift", staged: false)
+            store.draft.subject = "Local commit text"
+            let client = SessionReviewClient()
+            try #require(store.canEnterHostedReview)
+            store.enterHostedReview(services: makeServices(client: client))
+            let session = try #require(store.hostedReview)
+            session.selectProject(try #require(session.projects.first))
+            await session.readTask?.value
+            session.selectRequest(1)
+            await session.readTask?.value
+            #expect(session.snapshot?.request.number == 1)
+
+            store.leaveHostedReview()
+            #expect(store.hostedReview == nil)
+            #expect(store.selection == .workingCopy)
+            #expect(store.selectedPath == "untracked.swift")
+            #expect(store.draft.subject == "Local commit text")
+            #expect(try repo.git("status", "--porcelain=v1") == before)
+            #expect(try repo.git("ls-files", "--stage") == indexBefore)
+        }
+
+        @Test(.leavesTheRealDefaultsAlone) func windowAndRepositoryReplacementWaitForHostedWriteOutcome() async throws {
+            let repo = try ScratchRepo("original")
+            defer { repo.remove() }
+            let replacement = try ScratchRepo("replacement")
+            defer { replacement.remove() }
+            let (store, _, cleanup) = makeTestStore()
+            defer { cleanup() }
+            defer { store.close() }
+            store.open(repo.url)
+            await waitUntilIdle(store)
+            let initialRoot = try #require(store.root)
             let client = SessionReviewClient()
             let block = SessionReadBlock()
             await client.holdSubmission(at: block)
@@ -316,7 +499,8 @@ struct HostedReviewSessionTests {
             store.hostedReview = session
             session.isDraftEditorOpen = true
             store.leaveHostedReview()
-            store.openInPlace(scratch.url)
+            store.openInPlace(replacement.url)
+            #expect(store.root == initialRoot)
             store.close()
             #expect(store.hostedReview === session)
             #expect(!store.isClosed)
@@ -331,7 +515,8 @@ struct HostedReviewSessionTests {
             await block.waitUntilStarted()
 
             store.leaveHostedReview()
-            store.openInPlace(scratch.url)
+            store.openInPlace(replacement.url)
+            #expect(store.root == initialRoot)
             store.close()
             #expect(store.hostedReview === session)
             #expect(!store.isClosed)
@@ -340,6 +525,9 @@ struct HostedReviewSessionTests {
             await block.release()
             await write.value
             #expect(session.submission?.verdictApplied == true)
+            store.openInPlace(replacement.url)
+            await waitUntilIdle(store)
+            #expect(store.root?.lastPathComponent == "replacement")
             store.close()
             #expect(store.isClosed)
             #expect(store.hostedReview == nil)
@@ -412,6 +600,9 @@ private actor SessionReviewClient: HostedReviewClient {
     private var uncertainPublication = false
     private var nextSnapshotFails = false
     private var pending: [HostedDraft] = []
+    private var openNumbers = [1, 2]
+    private var supportsSummary = true
+    private var draftSaveError: HostedReviewError?
     private(set) var submissions: [Submission] = []
 
     init(provider: HostedProvider = .gitHub) { self.provider = provider }
@@ -424,6 +615,9 @@ private actor SessionReviewClient: HostedReviewClient {
     func setUncertainPublication() { uncertainPublication = true }
     func failNextSnapshot() { nextSnapshotFails = true }
     func setPending(_ drafts: [HostedDraft]) { pending = drafts }
+    func setOpenRequests(_ numbers: [Int]) { openNumbers = numbers }
+    func setSupportsSummary(_ value: Bool) { supportsSummary = value }
+    func failDraftSave(_ error: HostedReviewError) { draftSaveError = error }
 
     func identity() async throws -> HostedIdentity { Self.account }
 
@@ -434,11 +628,15 @@ private actor SessionReviewClient: HostedReviewClient {
             self.rosterBlock = nil
             await rosterBlock.hold()
         }
-        return [request(1, in: project), request(2, in: project)]
+        return openNumbers.map { request($0, in: project) }
     }
 
     func snapshot(in project: HostedProject, number: Int) async throws -> HostedReviewSnapshot {
-        if number == blockedNumber { await readBlock?.hold() }
+        if number == blockedNumber, let block = readBlock {
+            blockedNumber = nil
+            readBlock = nil
+            await block.hold()
+        }
         if nextSnapshotFails {
             nextSnapshotFails = false
             throw HostedReviewError.transport
@@ -450,7 +648,13 @@ private actor SessionReviewClient: HostedReviewClient {
             } + [
                 HostedFile(oldPath: nil, newPath: "Added.swift", kind: .added, patch: "@@ -0,0 +1 @@\n+new"),
                 HostedFile(oldPath: "Deleted.swift", newPath: nil, kind: .deleted, patch: "@@ -1 +0,0 @@\n-old")
-            ], discussions: [], verdicts: [.comment, .approve], filesIncomplete: false)
+            ], discussions: [], verdicts: [.comment, .approve], filesIncomplete: false, supportsSummary: supportsSummary)
+    }
+
+    func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
+                   replacing original: HostedDraft?) async throws -> HostedDraft {
+        if let draftSaveError { throw draftSaveError }
+        return draft
     }
 
     func submit(in project: HostedProject, number: Int, revision: HostedRevision, drafts: [HostedDraft],

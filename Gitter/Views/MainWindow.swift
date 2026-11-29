@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The browser: the refs in the sidebar, and beside them the commits and the detail, split under
 /// one toolbar strip — with the banners and a loading indicator on top, and whatever sheet the
-/// store has asked for. The conflict resolver and working copy review each replace the browser
-/// under the same banners and sheets, as does hosted review.
+/// store has asked for. The resolver, working copy review and hosted review can each replace the
+/// browser. Hosted review shows repository errors with a dismiss button and has its own review sheets.
 ///
 /// Two columns, not three (window polish Task 2): on macOS 26 and later each column of a
 /// `NavigationSplitView` gets its own part of the toolbar and its divider runs up through the
@@ -71,7 +71,7 @@ struct MainWindow: View {
             // Stacked, not exclusive: a notice about what just worked and a banner about what
             // just failed can both be true (a rename succeeded, the switch after it did not).
             VStack(spacing: 0) {
-                if store.hostedReview == nil, let error = store.lastError {
+                if let error = store.lastError {
                     ErrorBanner(message: error, actions: bannerActions) { store.dismissError() }
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
@@ -186,6 +186,7 @@ struct MainWindow: View {
     /// Continue" beside a switch, merge or pull refused over local changes. "Ask Again" beside a
     /// cherry-pick, revert or rebase refused because HEAD or its plan changed meanwhile.
     private var bannerActions: [BannerAction] {
+        guard store.hostedReview == nil else { return [] }
         if store.offeredStashAndContinue != nil {
             return [
                 BannerAction(

@@ -177,16 +177,15 @@ on a branch, use **Compare Branches…**.
    request, or paste a request link and choose **Open Link**. For a request from a fork, select
    the target project. **Done** returns to the local selection and its commit draft.
 3. Select a changed file to read its provider diff. Use a line's comment button to write and save a
-   draft. Published discussions and outdated discussions appear in the review pane. Use **Open in
-   Browser** in the request header when a diff is missing or you need the provider's full review controls.
+   draft. Published review summaries, inline discussions and outdated discussions appear in the review pane.
+   Use **Open in Browser** in the request header when a diff is missing or you need the provider's full review controls.
 4. Add a summary if needed, choose a verdict and select **Review and Post…**. GitHub requires
    a summary for **Comment** and **Request changes**. The confirmation
    shows the account, request, revision, verdict, summary and saved drafts. GitHub keeps Gitter's
-   unsent drafts on this Mac. GitLab saves drafts on the server. GitLab publishes all of your
-   pending drafts on the merge request when it processes the review, including drafts saved in
-   the browser. Gitter rechecks the confirmed list before sending, and changes made in another
-   tab can still reach GitLab after that check. Use **Open in Browser** to manage drafts that
-   Gitter cannot preview and publish.
+   unsent drafts on this Mac. GitLab saves drafts on the server. When you post feedback, GitLab
+   publishes every draft pending for your account on the merge request when it processes the review,
+   including drafts added after Gitter's final check. An approval by itself sends only the verdict.
+   Use **Open in Browser** to manage drafts that Gitter cannot preview and publish.
 
 Use **Refresh Hosted Review** to check for a new revision. When a saved inline draft refers to
 an older revision, choose **Move to Current Diff…**, select a line and save the draft again. Available
@@ -194,10 +193,11 @@ verdicts depend on the request, account and provider. On older GitLab instances,
 supported saved drafts with the **Review Summary** empty. Use **Open in Browser** to add a review
 summary or request changes when GitLab does not offer those actions in Gitter.
 
-If GitLab reports that feedback posted and approval still needs attention, **Retry Approval…**
-asks for approval again on the reviewed revision. If a write's outcome is uncertain, refresh and
-check the drafts and discussions, then use **Open in Browser** to confirm what landed. Choose **I
-Checked the Outcome** before deciding whether to post again.
+If GitLab reports that feedback posted and approval still needs attention, use **Retry Approval…**
+when Gitter offers it. It asks for approval again on the reviewed revision. Otherwise, use **Open
+in Browser** to finish the approval. If a write's outcome is uncertain, refresh and check the drafts
+and discussions, then use **Open in Browser** to confirm what landed. Choose **I Checked the
+Outcome** before deciding whether to post again.
 
 ### Copy and paste diffs
 
@@ -403,8 +403,8 @@ credentials, cache or keychain are used. GitHub sees your IP address, as any ser
 run in the `User-Agent`; your repositories, paths and settings are not sent. Untick **Gitter ›
 Check for Updates Automatically** to stop it.
 
-Hosted Review sends requests over HTTPS to the selected provider. Connecting sends the token to
-verify the account. Browsing sends the project and request identifiers to retrieve files and
+Hosted Review authenticates every HTTPS request to the selected provider with the token for that
+account. Browsing sends the project and request identifiers to retrieve files and
 discussions. Saving GitLab drafts and posting reviews send the comment text, revision and line
 positions needed for the selected action. Git network commands use your own `git` and its credentials.
 
@@ -1105,6 +1105,9 @@ Gitter then asks the Dock for your attention, and Show becomes the default (Retu
 in front — while it is in the background AppKit gives the alert no default button. A Dock reopen
 with only hidden windows opens one empty window, since to you the hidden one is closed.
 
+**Closing during Hosted Review.** Finish the hosted review write, or save or cancel the open
+hosted draft editor, before closing the window.
+
 **Changes not yet resolved.** Closing a window whose Resolve Conflicts holds changes you have not
 resolved asks first: "You have changes in 2 conflicted files that aren't saved. Close anyway?",
 with Cancel and **Discard and Close**. So does the Close in the alert about a hidden window whose
@@ -1112,10 +1115,10 @@ work has ended. Quitting asks once, counting every window's changes, with Cancel
 Quit**, before the question about a running push; Cancel calls the quit off as Don't Quit does,
 and every window stays with its changes (see "Conflicts" above).
 
-**Quit with a sheet up.** ⌘Q, the Dock's Quit and a logout's quit all go through one path: every
-window's sheet is closed (what was typed in it is lost), Gitter waits until AppKit shows none —
-AppKit refuses to quit while a sheet is attached — and then quits through the same question as
-before. If a push or another write (publish, force push, a tag pushed, a delete on a remote) is
+**Quit with a sheet up.** ⌘Q, the Dock's Quit and a logout's quit all go through one path. A hosted
+review write or an open hosted draft editor stops Quit. For other sheets, Gitter closes the sheet
+in each window (what was typed in it is lost) and waits until AppKit shows none before continuing.
+If a push or another write (publish, force push, a tag pushed, a delete on a remote) is
 running in **any** window, the alert asks whether to Wait, Stop and Quit or not quit — on that
 window, brought back to the front first if it was hidden (on its own, app-modal, if the window is
 minimized); a fetch or pull is stopped and waited for without asking. Under Wait, a write that

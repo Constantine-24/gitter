@@ -69,6 +69,9 @@ enum HostedReviewWording {
     static let acknowledgeOutcome = "I Checked the Outcome"
     static let recoveryDrafts = "Draft Copies for Recovery"
     static let recoveryDraftExplanation = "Gitter kept copies of the draft text from the unconfirmed review. Check GitLab before reusing any of it."
+    static let useRecoveryCopy = "Recreate Draft…"
+    static let moveRecoveryCopy = "Choose a Line…"
+    static let summaryUnsupported = "This GitLab server can post saved drafts from Gitter. Use your browser to post a review summary."
     static let discardRecoveryDrafts = "Discard Recovery Copies"
     static let discardRecoveryPrompt = "Discard these local draft copies?"
     static let feedbackPublished = "Review feedback posted."
@@ -142,7 +145,7 @@ enum HostedReviewWording {
         }
     }
 
-    static func draftScope(provider: HostedProvider, count: Int, approvalOnly: Bool) -> String {
+    static func draftScope(provider: HostedProvider, count: Int, approvalOnly: Bool, postsFeedback: Bool) -> String {
         if approvalOnly {
             return "Retry approval for this revision. Previously published feedback will stay as posted."
         }
@@ -150,10 +153,23 @@ enum HostedReviewWording {
         case .gitHub:
             return "Post \(count) inline \(count == 1 ? "comment" : "comments") from Gitter."
         case .gitLab:
-            if count == 0 {
-                return "The GitLab account currently has no saved drafts on this merge request. If any appear before posting, Gitter will ask you to review them."
-            }
-            return "Publish all \(count) \(count == 1 ? "draft" : "drafts") saved for this GitLab account on this merge request, including any saved in the browser."
+            guard postsFeedback else { return "Approve this revision only. GitLab will keep pending drafts for a future review." }
+            return "GitLab will publish every draft pending for this account on this merge request when it processes the review. That includes drafts added after Gitter’s final check. Gitter found \(count) pending \(count == 1 ? "draft" : "drafts")."
+        }
+    }
+
+    static func issue(_ issue: HostedReviewSession.Issue, provider: HostedProvider?) -> String {
+        switch issue {
+        case .noProject: noProject
+        case .noConnection: noConnection
+        case .invalidRequestURL: invalidRequestURL
+        case let .review(problem): problem == .unsupported && provider == .gitLab ? gitLabUnsupported : error(problem)
+        case let .http(status): error(HostedHTTPError(status: status))
+        case .draftStorage: draftStorage
+        case .busy: reviewBusy
+        case .invalidDraft: invalidDraft
+        case .draftEditorOpen: draftEditorOpen
+        case .reconcile: inspectOutcome
         }
     }
 
