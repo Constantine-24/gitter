@@ -3,7 +3,6 @@ import SwiftUI
 
 struct HostedReviewView: View {
     @Environment(RepositoryStore.self) private var store
-    @State private var requestURL = ""
     @State private var disclosure = WorkingCopyReviewDisclosure()
     @State private var draftEditor: HostedDraftEditor.Context?
     @State private var reanchoring: HostedDraft?
@@ -26,10 +25,10 @@ struct HostedReviewView: View {
                 .background(.quaternary)
             }
             HSplitView {
-                sidebar.frame(minWidth: 210, idealWidth: 260).layoutPriority(-1)
+                sidebar.frame(minWidth: 210, idealWidth: 248, maxWidth: 360).layoutPriority(-1)
                 content.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
-            .disabled(session.isWriting || session.confirmation != nil)
+            .disabled(!session.canNavigate)
         }
         .padding(.top, bannerHeight)
         .navigationTitle(HostedReviewWording.title)
@@ -40,13 +39,13 @@ struct HostedReviewView: View {
                 } label: {
                     Label(HostedReviewWording.refresh, systemImage: "arrow.clockwise")
                 }
-                .disabled(session.isWriting || session.confirmation != nil || draftEditor != nil)
+                .disabled(!session.canNavigate)
                 .help(HostedReviewWording.refresh)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button(HostedReviewWording.done) { store.leaveHostedReview() }
                     .keyboardShortcut(.cancelAction)
-                    .disabled(session.isWriting || session.confirmation != nil || draftEditor != nil)
+                    .disabled(!session.canNavigate)
             }
         }
         .sheet(item: $draftEditor, onDismiss: {
@@ -62,104 +61,194 @@ struct HostedReviewView: View {
             HostedReviewConfirmationView(
                 confirmation: confirmation, post: { session.confirmSubmission(confirmation) }, cancel: session.cancelSubmission)
         }
-        .onChange(of: session.project) { requestURL = ""; reanchoring = nil; disclosure = WorkingCopyReviewDisclosure() }
+        .sheet(item: Binding(
+            get: { session.requestLink },
+            set: { if $0 == nil { session.cancelRequestLink() } }
+        )) { link in
+            HostedReviewRequestLinkSheet(project: link.project,
+                submit: { session.submitRequestLink($0, presented: link) },
+                cancel: { session.cancelRequestLink(link) })
+        }
+        .onChange(of: session.project) {
+            reanchoring = nil
+            disclosure = WorkingCopyReviewDisclosure()
+        }
         .onChange(of: session.connection) { reanchoring = nil }
-        .onChange(of: session.number) { reanchoring = nil; disclosure = WorkingCopyReviewDisclosure() }
+        .onChange(of: session.number) {
+            reanchoring = nil
+            disclosure = WorkingCopyReviewDisclosure()
+        }
     }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Form {
-                if !session.projects.isEmpty {
-                    Picker(HostedReviewWording.project, selection: Binding(
-                        get: { session.project }, set: { if let project = $0 { session.selectProject(project) } }
-                    )) {
-                        Text(HostedReviewWording.chooseProject).tag(nil as HostedProject?)
-                        ForEach(session.projects, id: \.self) { project in
-                            Text(verbatim: HostedReviewWording.projectLabel(project)).tag(Optional(project))
-                        }
+            VStack(alignment: .leading, spacing: 10) {
+                contextRow(HostedReviewWording.project,
+                    value: session.project?.path ?? HostedReviewWording.chooseProject,
+                    details: session.project.map(HostedReviewWording.projectLabel),
+                    choices: session.projects,
+                    selection: Binding(get: { session.project }, set: { if let project = $0 { session.selectProject(project) } }),
+                    choiceLabel: HostedReviewWording.projectLabel)
+                contextRow(HostedReviewWording.account,
+                    value: session.connection.map(HostedReviewWording.accountContext) ?? HostedReviewWording.chooseAccount,
+                    details: session.connection.map(HostedReviewWording.accountLabel),
+                    choices: session.connections,
+                    selection: Binding(get: { session.connection }, set: { if let connection = $0 { session.selectConnection(connection) } }),
+                    choiceLabel: HostedReviewWording.accountLabel)
+                if session.project != nil && session.connection != nil {
+                    Button(action: session.beginRequestLink) {
+                        Label(HostedReviewWording.openRequestLink, systemImage: "link")
                     }
-                }
-                if !session.connections.isEmpty {
-                    Picker(HostedReviewWording.account, selection: Binding(
-                        get: { session.connection }, set: { if let connection = $0 { session.selectConnection(connection) } }
-                    )) {
-                        Text(HostedReviewWording.chooseAccount).tag(nil as HostedConnection?)
-                        ForEach(session.connections, id: \.self) { connection in
-                            Text(verbatim: HostedReviewWording.accountLabel(connection)).tag(Optional(connection))
-                        }
-                    }
-                }
-                if session.project == nil || session.connection == nil {
+                    .disabled(!session.canOpenRequestLink)
+                } else if session.projects.isEmpty || (session.project != nil && session.connections.isEmpty) {
                     SettingsLink { Text(HostedReviewWording.openSettings) }
-                } else {
-                    HStack {
-                        TextField(HostedReviewWording.pasteURL, text: $requestURL)
-                            .onSubmit(openRequestLink)
-                        Button(HostedReviewWording.openRequest, action: openRequestLink)
-                            .disabled(requestURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
                 }
             }
-            .formStyle(.grouped)
-            .fixedSize(horizontal: false, vertical: true)
+            .controlSize(.small)
+            .padding(12)
+            Divider()
+            requestList
             Divider()
             if let snapshot = session.snapshot {
-                VSplitView {
-                    requestList.frame(minHeight: 125, idealHeight: 170)
-                    fileList(snapshot).frame(minHeight: 150, maxHeight: .infinity)
-                }
+                fileList(snapshot)
             } else {
-                requestList
+                VStack(alignment: .leading, spacing: 0) {
+                    sidebarHeading(HostedReviewWording.files)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private func contextRow<Choice: Hashable>(
+        _ title: String, value: String, details: String?, choices: [Choice],
+        selection: Binding<Choice?>, choiceLabel: @escaping (Choice) -> String
+    ) -> some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: value)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(details == nil ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(details ?? value)
+                    .accessibilityLabel(details ?? value)
+            }
+            .accessibilityElement(children: .combine)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if choices.count > 1 || (choices.count == 1 && selection.wrappedValue == nil) {
+                Menu(HostedReviewWording.change) {
+                    Picker(title, selection: selection) {
+                        if selection.wrappedValue == nil {
+                            Text(verbatim: value).tag(nil as Choice?).disabled(true)
+                        }
+                        ForEach(choices, id: \.self) { choice in
+                            Text(verbatim: choiceLabel(choice)).tag(Optional(choice))
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+                .fixedSize()
+                .accessibilityLabel(HostedReviewWording.changeContext(title))
             }
         }
     }
 
     private var requestList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            sidebarHeading(HostedReviewWording.requests)
-            List(selection: Binding(
-                get: { session.number }, set: { if let number = $0 { session.selectRequest(number) } }
-            )) {
-                if let provider = session.project?.provider {
-                    ForEach(session.requests) { request in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: HostedReviewWording.requestLabel(request, provider: provider))
-                            Text(verbatim: request.author).font(.caption).foregroundStyle(.secondary)
-                        }
-                        .tag(request.number)
-                    }
+            sidebarHeading(HostedReviewWording.requests,
+                           count: session.hasLoadedRequests || !session.requests.isEmpty ? session.requests.count : nil)
+            if let provider = session.project?.provider, !session.requests.isEmpty {
+                List(selection: Binding(
+                    get: { session.number }, set: { if let number = $0 { session.selectRequest(number) } }
+                )) {
+                    ForEach(session.requests) { request in requestRow(request, provider: provider).tag(request.number) }
                 }
-                if session.requests.isEmpty, session.hasLoadedRequests, !session.isReading {
-                    Text(HostedReviewWording.noOpenRequests).foregroundStyle(.secondary).selectionDisabled()
-                }
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+                .frame(height: CGFloat(min(session.requests.count, 3)) * 39 + 8)
+                .accessibilityLabel(HostedReviewWording.requests)
+            } else if session.hasLoadedRequests {
+                Text(HostedReviewWording.noOpenRequests)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            } else if session.isReading {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel(HostedReviewWording.loading)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
             }
-            .listStyle(.inset)
-            .accessibilityLabel(HostedReviewWording.requests)
         }
+    }
+
+    private func requestRow(_ request: HostedRequest, provider: HostedProvider) -> some View {
+        let attribution = HostedReviewWording.requestAttribution(request, provider: provider)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: request.title).font(.callout)
+            Text(verbatim: attribution).font(.caption).foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+        .help(HostedReviewWording.requestLabel(request, provider: provider))
+        .accessibilityElement(children: .combine)
     }
 
     private func fileList(_ snapshot: HostedReviewSnapshot) -> some View {
         let tree = WorkingCopyReviewTree(paths: snapshot.files.map(\.displayPath))
+        let kinds = Dictionary(snapshot.files.map { (Data($0.displayPath.utf8), $0.kind) }, uniquingKeysWith: { first, _ in first })
         return VStack(alignment: .leading, spacing: 0) {
-            sidebarHeading(HostedReviewWording.files)
+            sidebarHeading(HostedReviewWording.files, count: kinds.count)
             List(selection: Binding(get: { session.selectedPath }, set: session.selectPath)) {
-                ReviewTreeRows(nodes: tree.roots, disclosure: $disclosure) { node, _ in
-                    Label(WorktreeWording.displayPath(node.name), systemImage: "doc")
+                ReviewTreeRows(nodes: tree.roots, disclosure: $disclosure) { node, id in
+                    HStack(spacing: 6) {
+                        if let kind = kinds[id] {
+                            ChangeBadge(kind: Self.changeKind(kind))
+                                .accessibilityLabel(HostedReviewWording.changeLabel(kind))
+                        }
+                        Text(verbatim: WorktreeWording.displayPath(node.name))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .help(WorktreeWording.displayPath(String(decoding: id, as: UTF8.self)))
+                    .accessibilityElement(children: .combine)
                 }
                 if tree.roots.isEmpty {
                     Text(HostedReviewWording.noFiles).foregroundStyle(.secondary).selectionDisabled()
                 }
             }
             .listStyle(.inset)
+            .scrollContentBackground(.hidden)
             .accessibilityLabel(HostedReviewWording.files)
         }
         .onChange(of: tree.folderIDs, initial: true) { disclosure.update(tree, selection: session.selectedPath) }
         .onChange(of: session.selectedPath) { disclosure.update(tree, selection: session.selectedPath) }
     }
 
-    private func sidebarHeading(_ text: String) -> some View {
-        Text(text).font(.headline).padding(.horizontal, 12).padding(.vertical, 8)
+    private static func changeKind(_ kind: FileDiffKind) -> ChangeKind {
+        switch kind {
+        case .added: .added
+        case .copied: .copied
+        case .deleted: .deleted
+        case .modified: .modified
+        case .renamed: .renamed
+        }
+    }
+
+    private func sidebarHeading(_ text: String, count: Int? = nil) -> some View {
+        HStack {
+            Text(text).font(.headline)
+            Spacer(minLength: 8)
+            if let count { Text(count, format: .number).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private var content: some View {
@@ -273,11 +362,6 @@ struct HostedReviewView: View {
         return (path + route + [String(number)]).reduce(project.baseURL) { $0.appendingPathComponent($1) }
     }
 
-    private func openRequestLink() {
-        guard !requestURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        session.openRequest(url: requestURL)
-    }
-
     private func editDraft(_ draft: HostedDraft?) {
         reanchoring = nil
         openDraftEditor(draft, anchor: draft?.anchor)
@@ -298,6 +382,65 @@ struct HostedReviewView: View {
         return [DiffLineCommentAction(title: HostedReviewWording.lineLabel(number, old: line.newNumber == nil)) {
             openDraftEditor(reanchoring, anchor: anchor)
         }]
+    }
+}
+
+private struct HostedReviewRequestLinkSheet: View {
+    let project: HostedProject
+    let submit: (String) -> Bool
+    let cancel: () -> Void
+
+    @State private var input = ""
+    @State private var showsValidation = false
+    @FocusState private var fieldFocused: Bool
+
+    private var trimmedInput: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(HostedReviewWording.requestLinkTitle)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(HostedReviewWording.requestLink)
+                    .accessibilityHidden(true)
+                TextField(HostedReviewWording.requestLink, text: $input, prompt: Text(verbatim: "https://"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .focused($fieldFocused)
+                    .onSubmit(openLink)
+                    .onChange(of: input) { showsValidation = false }
+                Text(verbatim: HostedReviewWording.requestLinkHint(project))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if showsValidation {
+                    Label(HostedReviewWording.invalidRequestURL, systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack {
+                Spacer()
+                Button(HostedReviewWording.cancel, action: cancel).keyboardShortcut(.cancelAction)
+                Button(HostedReviewWording.open, action: openLink)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(trimmedInput.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .defaultFocus($fieldFocused, true)
+    }
+
+    private func openLink() {
+        guard !trimmedInput.isEmpty else { return }
+        if !submit(trimmedInput) {
+            showsValidation = true
+            fieldFocused = true
+        }
     }
 }
 

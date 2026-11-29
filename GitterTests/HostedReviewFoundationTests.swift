@@ -206,6 +206,86 @@ struct HostedReviewFoundationTests {
         #expect(reopened.connections.isEmpty)
         #expect(try reopened.token(for: connection) == nil)
     }
+
+    @MainActor @Test(arguments: [HostedProvider.gitHub, .gitLab])
+    func connectionSetupVerifiesTheSelectedEndpointBeforeSaving(provider: HostedProvider) async throws {
+        let suite = "HostedReviewConnectionSetup.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostedConnectionStore(defaults: defaults, credentials: TestHostedCredentials())
+        let setup = HostedConnectionSetup()
+        let identity = HostedIdentity(id: "1", username: "reviewer")
+        let endpoint = provider == .gitHub ? HostedRemote.gitHubBase
+            : try #require(URL(string: "https://git.example.test:8443/team"))
+
+        setup.startAdding()
+        setup.provider = provider
+        setup.address = "https://GIT.example.test:8443/team/"
+        setup.token = "fixture-token"
+        let saved = await setup.connect(to: store, isProviderWriting: { false }) { selected, base, token in
+            #expect(selected == provider)
+            #expect(base == endpoint)
+            #expect(token == "fixture-token")
+            #expect(store.connections.isEmpty)
+            return identity
+        }
+
+        let account = HostedConnection(provider: provider, baseURL: endpoint, identity: identity)
+        #expect(saved)
+        #expect(store.connections == [account])
+        #expect(try store.token(for: account) == "fixture-token")
+        #expect(!setup.isAdding)
+        #expect(setup.token.isEmpty)
+    }
+
+    @MainActor @Test func connectionSetupErasesTokenOnScopeChangeAndRejectsAnInvalidAddress() async throws {
+        let suite = "HostedReviewConnectionSetup.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostedConnectionStore(defaults: defaults, credentials: TestHostedCredentials())
+        let setup = HostedConnectionSetup()
+
+        setup.startAdding()
+        setup.token = "github-fixture"
+        setup.provider = .gitLab
+        #expect(setup.token.isEmpty)
+        setup.token = "gitlab-fixture"
+        setup.address = "http://git.example.test"
+        #expect(setup.token.isEmpty)
+        setup.token = "new-fixture"
+        let saved = await setup.connect(to: store, isProviderWriting: { false }) { _, _, _ in
+            Issue.record("The invalid address reached account verification")
+            return HostedIdentity(id: "1", username: "reviewer")
+        }
+
+        #expect(!saved)
+        #expect(setup.isAdding)
+        #expect(setup.problem == HostedReviewWording.error(HostedReviewError.invalidEndpoint))
+        #expect(store.connections.isEmpty)
+    }
+
+    @MainActor @Test func staleVerificationCannotSaveAfterBackAndReopeningTheSameForm() async throws {
+        let suite = "HostedReviewConnectionSetup.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostedConnectionStore(defaults: defaults, credentials: TestHostedCredentials())
+        let setup = HostedConnectionSetup()
+
+        setup.startAdding()
+        setup.token = "fixture-token"
+        let saved = await setup.connect(to: store, isProviderWriting: { false }) { _, _, _ in
+            setup.cancelAdding()
+            #expect(setup.token.isEmpty)
+            setup.startAdding()
+            setup.token = "fixture-token"
+            return HostedIdentity(id: "1", username: "reviewer")
+        }
+
+        #expect(!saved)
+        #expect(store.connections.isEmpty)
+        #expect(setup.isAdding)
+        #expect(setup.token == "fixture-token")
+    }
 }
 
 @MainActor

@@ -164,20 +164,24 @@ on a branch, use **Compare Branches…**.
 
 ### Review a pull or merge request
 
-1. Open **Gitter → Settings** and choose a provider under **Review Connections**.
+1. Open **Review Connections** from the welcome window or **Gitter → Settings**.
+   Choose **Add Connection…**, then choose a provider.
    - **GitHub.** On GitHub.com, create a fine-grained personal access token. Give it access to
      the target repository and set its **Pull requests** repository permission to **Read and write**.
    - **GitLab.** On GitLab.com or your self-managed instance, create a personal access token with
      the `api` scope. Use the account that can review the project. In Gitter, enter the site's
      HTTPS address, including any path prefix, such as `https://gitlab.example.com/gitlab`.
    Paste the token and choose **Connect**. Gitter verifies the account before saving the token in
-   macOS Keychain. Use **Remove Connection** to remove that token from Gitter.
+   macOS Keychain. Use **Remove Connection** to remove that token from Gitter. If you started
+   from the welcome window, use **Open Repository…** in Review Connections to choose a local repository.
 2. Open the local repository and choose **Repository → Hosted Review** or the toolbar button.
-   Choose a project matched from its remotes and the account you want to use. Select an open
-   request, or paste a request link and choose **Open Link**. For a request from a fork, select
-   the target project. **Done** returns to the local selection and its commit draft.
-3. Select a changed file to read its provider diff. Use a line's comment button to write and save a
-   draft. Published review summaries, inline discussions and outdated discussions appear in the review pane.
+   Choose a project matched from its remotes and the account you want to use in the left sidebar.
+   Select a request from **Open Requests**, or choose **Open Link…**, paste a link for the selected
+   project and choose **Open**. For a request from a fork, select the target project. **Done** returns
+   to the local selection and its commit draft.
+3. Expand folders in **Changed Files** and select a file to read its provider diff. Use a line's
+   comment button to write and save a draft. Published review summaries, inline discussions and
+   outdated discussions appear in the review pane.
    Use **Open in Browser** in the request header when a diff is missing or you need the provider's full review controls.
 4. Add a summary if needed, choose a verdict and select **Review and Post…**. GitHub requires
    a summary for **Comment** and **Request changes**. The confirmation
@@ -1106,7 +1110,8 @@ in front — while it is in the background AppKit gives the alert no default but
 with only hidden windows opens one empty window, since to you the hidden one is closed.
 
 **Closing during Hosted Review.** Finish the hosted review write, or save or cancel the open
-hosted draft editor, before closing the window.
+hosted draft editor, before closing the window. Close the **Open Request Link** sheet before
+closing its window.
 
 **Changes not yet resolved.** Closing a window whose Resolve Conflicts holds changes you have not
 resolved asks first: "You have changes in 2 conflicted files that aren't saved. Close anyway?",

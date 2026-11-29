@@ -106,7 +106,7 @@ struct RepositoryWindowView: View {
 }
 
 /// Reports the `NSWindow` its view is in, whenever that changes.
-private struct WindowAccessor: NSViewRepresentable {
+struct WindowAccessor: NSViewRepresentable {
     let found: @MainActor (NSWindow) -> Void
 
     func makeNSView(context: Context) -> NSView {

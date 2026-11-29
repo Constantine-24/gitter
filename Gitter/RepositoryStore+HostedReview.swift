@@ -40,6 +40,6 @@ extension RepositoryStore {
             hostedReview.reportDraftEditorOpen()
             return true
         }
-        return false
+        return hostedReview.requestLink != nil
     }
 }

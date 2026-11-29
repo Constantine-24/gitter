@@ -142,6 +142,7 @@ struct RepositoryCommands: Commands {
         CommandGroup(after: .newItem) {
             Button("Open Repository…") { RepositoryOpener.run(front: store) }
                 .keyboardShortcut("o")
+                .disabled(store?.hostedReview?.requestLink != nil)
         }
         CommandGroup(after: .toolbar) {
             Button("Refresh") {
@@ -184,7 +185,8 @@ struct RepositoryCommands: Commands {
             Button("Stop") { store?.cancelRemoteActivity() }
                 .keyboardShortcut(".", modifiers: .command)
                 .disabled(store?.activeSheet != nil || store?.remoteActivity == nil
-                    || store?.hostedReview?.confirmation != nil || store?.hostedReview?.isDraftEditorOpen == true)
+                    || store?.hostedReview?.confirmation != nil || store?.hostedReview?.isDraftEditorOpen == true
+                    || store?.hostedReview?.requestLink != nil)
             Divider()
             // Off while a sheet is up for the same reason as the four above;
             // `stashBlockedReason` says so itself, and why otherwise.
@@ -284,7 +286,8 @@ struct RepositoryCommands: Commands {
     /// that window's sheet is up — like the Repository items (Ruling 17).
     static func refreshIsOff(_ store: RepositoryStore?) -> Bool {
         store?.root == nil || store?.activeSheet != nil || store?.hostedReview?.isWriting == true
-            || store?.hostedReview?.confirmation != nil
+            || store?.hostedReview?.confirmation != nil || store?.hostedReview?.isDraftEditorOpen == true
+            || store?.hostedReview?.requestLink != nil
     }
 }
 
@@ -477,19 +480,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// The "Open Repository…" panel, shared by the menu command and the empty state.
+/// The "Open Repository…" panel, shared by the menu command, Welcome and Review Connections.
 @MainActor
 enum RepositoryOpener {
     /// Opens the chosen repository where routing says (`.openPanel`): the window already showing
     /// it, `front` when it shows nothing, or a new window.
-    static func run(front: RepositoryStore?) {
+    @discardableResult
+    static func run(front: RepositoryStore?) -> OpenRoute? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Open"
         panel.message = "Choose a Git repository"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        AppModel.windows.open(url, kind: .openPanel, front: front)
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return AppModel.windows.open(url, kind: .openPanel, front: front)
     }
 }

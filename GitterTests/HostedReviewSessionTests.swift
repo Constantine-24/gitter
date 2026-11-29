@@ -32,12 +32,92 @@ struct HostedReviewSessionTests {
         let session = try makeSession(client: client)
         let oldRead = try #require(session.readTask)
         await block.waitUntilStarted()
-        session.openRequest(url: "https://github.com/org/repo/pull/2")
+        session.beginRequestLink()
+        let sheet = try #require(session.requestLink)
+        #expect(session.submitRequestLink("https://github.com/org/repo/pull/2", presented: sheet))
         await session.readTask?.value
         await block.release()
         await oldRead.value
         #expect(session.snapshot?.request.number == 2)
         #expect(session.requests.map(\.number) == [1, 2])
+    }
+
+    @Test func requestLinkValidatesProjectAndKeepsTheSelectedFile() async throws {
+        let client = SessionReviewClient()
+        let session = try makeSession(client: client)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        let path = Data("e\u{301}.swift".utf8)
+        session.selectPath(path)
+        try #require(session.selectedPath == path)
+
+        session.beginRequestLink()
+        let sheet = try #require(session.requestLink)
+        #expect(!session.submitRequestLink("https://github.com/org/other/pull/2", presented: sheet))
+        #expect(session.requestLink?.id == sheet.id)
+        #expect(session.issue == nil)
+        #expect(session.snapshot?.request.number == 1)
+        #expect(session.selectedPath == path)
+
+        session.cancelRequestLink()
+        #expect(session.requestLink == nil)
+        #expect(session.selectedPath == path)
+
+        session.beginRequestLink()
+        let reopenedSheet = try #require(session.requestLink)
+        #expect(!session.submitRequestLink("https://github.com/org/repo/pull/2", presented: sheet))
+        #expect(session.requestLink?.id == reopenedSheet.id)
+        await client.advance()
+        #expect(session.submitRequestLink(" \nhttps://github.com/org/repo/pull/1\t ", presented: reopenedSheet))
+        await session.readTask?.value
+        #expect(session.requestLink == nil)
+        #expect(session.snapshot?.request.number == 1)
+        #expect(session.snapshot?.revision.head == "second")
+        #expect(session.selectedPath == path)
+    }
+
+    @Test func requestLinkBlocksNavigationAndReplaysAccountRemoval() async throws {
+        let client = SessionReviewClient()
+        let account = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase, identity: SessionReviewClient.account)
+        var connected = [account]
+        let services = HostedReviewServices(connections: { connected }, makeClient: { _ in client },
+                                            drafts: HostedDraftStore(directory: scratch.url))
+        let session = try makeSession(client: client, services: services)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        session.verdict = .approve
+        try #require(session.canPrepareSubmission)
+        session.prepareSubmission()
+        try #require(session.confirmation != nil)
+        session.beginRequestLink()
+        #expect(session.requestLink == nil)
+        session.cancelSubmission()
+        session.isDraftEditorOpen = true
+        session.beginRequestLink()
+        #expect(session.requestLink == nil)
+        session.isDraftEditorOpen = false
+
+        session.beginRequestLink()
+        let sheet = try #require(session.requestLink)
+        session.selectRequest(2)
+        session.refresh()
+        session.prepareSubmission()
+        #expect(session.number == 1)
+        #expect(session.readTask == nil)
+        #expect(session.confirmation == nil)
+        #expect(!session.canEdit)
+
+        connected = []
+        session.connectionsChanged()
+        #expect(session.connection == account)
+        #expect(!session.submitRequestLink("https://github.com/org/repo/pull/2", presented: sheet))
+        #expect(session.requestLink == nil)
+        #expect(session.connection == nil)
+        #expect(session.snapshot == nil)
+        #expect(session.readTask == nil)
+        #expect(session.issue == .noConnection)
     }
 
     @Test func selectsByteDistinctPathsAndReanchorsStaleDraftExplicitly() async throws {
@@ -472,6 +552,13 @@ struct HostedReviewSessionTests {
             await session.readTask?.value
             #expect(session.snapshot?.request.number == 1)
 
+            session.beginRequestLink()
+            try #require(session.requestLink != nil)
+            store.leaveHostedReview()
+            #expect(store.hostedReview === session)
+            store.close()
+            #expect(!store.isClosed)
+            session.cancelRequestLink()
             store.leaveHostedReview()
             #expect(store.hostedReview == nil)
             #expect(store.selection == .workingCopy)

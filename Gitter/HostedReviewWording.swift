@@ -24,8 +24,11 @@ enum HostedReviewWording {
     static let requests = "Open Requests"
     static let noOpenRequests = "No open requests"
     static let chooseRequest = "Choose a request"
-    static let pasteURL = "Pull or merge request URL"
-    static let openRequest = "Open Link"
+    static let change = "Change"
+    static let openRequestLink = "Open Link…"
+    static let requestLinkTitle = "Open Request Link"
+    static let requestLink = "Request link"
+    static let open = "Open"
     static let openInBrowser = "Open in Browser"
     static let refresh = "Refresh Hosted Review"
     static let done = "Done"
@@ -112,12 +115,29 @@ enum HostedReviewWording {
         "\(requestNumber(request.number, provider: provider))  \(request.title)"
     }
 
+    static func requestAttribution(_ request: HostedRequest, provider: HostedProvider) -> String {
+        "\(requestNumber(request.number, provider: provider)) · \(request.author)"
+    }
+
+    static func changeContext(_ name: String) -> String {
+        "Change \(name.lowercased())"
+    }
+
+    static func accountContext(_ connection: HostedConnection) -> String {
+        "\(connection.identity.username) · \(providerName(connection.provider))"
+    }
+
     static func accountLabel(_ connection: HostedConnection) -> String {
-        "\(connection.identity.username) · \(providerName(connection.provider)) · \(connection.baseURL.absoluteString)"
+        "\(accountContext(connection)) · \(connection.baseURL.absoluteString)"
     }
 
     static func projectLabel(_ project: HostedProject) -> String {
         "\(project.path) · \(project.baseURL.absoluteString)"
+    }
+
+    static func requestLinkHint(_ project: HostedProject) -> String {
+        let kind = project.provider == .gitHub ? "pull request" : "merge request"
+        return "Paste a \(kind) link for \(project.path) on \(project.baseURL.absoluteString)."
     }
 
     static func changeLabel(_ kind: FileDiffKind) -> String {
@@ -162,7 +182,6 @@ enum HostedReviewWording {
         switch issue {
         case .noProject: noProject
         case .noConnection: noConnection
-        case .invalidRequestURL: invalidRequestURL
         case let .review(problem): problem == .unsupported && provider == .gitLab ? gitLabUnsupported : error(problem)
         case let .http(status): error(HostedHTTPError(status: status))
         case .draftStorage: draftStorage

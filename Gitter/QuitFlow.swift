@@ -104,6 +104,7 @@ enum QuitFlow {
         QuitGuard.log("quit: asked (\(reason.rawValue)); closing \(open) sheet(s)")
         for store in stores {
             store.activeSheet = nil
+            store.hostedReview?.cancelRequestLink()
             store.hostedReview?.cancelSubmission()
         }
 

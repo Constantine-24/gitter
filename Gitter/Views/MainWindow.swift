@@ -163,6 +163,7 @@ struct MainWindow: View {
                     store.enterHostedReview(services: AppModel.hostedReviewServices)
                 } label: {
                     Label(HostedReviewWording.title, systemImage: "bubble.left.and.text.bubble.right")
+                        .labelStyle(.titleAndIcon)
                 }
                 .help(HostedReviewWording.title)
                 .disabled(!store.canEnterHostedReview)
@@ -228,14 +229,22 @@ struct MainWindow: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 16) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 48))
                 .foregroundStyle(.secondary)
-            Text("Open a repository to get started")
-                .font(.title3)
-            Button("Open Repository…") { RepositoryOpener.run(front: store) }
-                .keyboardShortcut("o")
+                .accessibilityHidden(true)
+            Text(HostedConnectionSetupWording.welcomeTitle)
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 10) {
+                Button(HostedConnectionSetupWording.openRepository) { RepositoryOpener.run(front: store) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut("o")
+                SettingsLink { Text(HostedReviewWording.connections) }
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
