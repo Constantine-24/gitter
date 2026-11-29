@@ -5,6 +5,7 @@ struct HostedFeedbackEditor: View {
     @Binding var source: String
     @Binding var blocksSubmission: Bool
     let title: String
+    let prompt: String
     let height: CGFloat
     let canEdit: Bool
     let focusesOnOpen: Bool
@@ -15,11 +16,12 @@ struct HostedFeedbackEditor: View {
     @State private var isComposing = false
     @State private var confirmsDiscard = false
 
-    init(source: Binding<String>, blocksSubmission: Binding<Bool>, title: String, height: CGFloat,
+    init(source: Binding<String>, blocksSubmission: Binding<Bool>, title: String, prompt: String, height: CGFloat,
          canEdit: Bool = true, focusesOnOpen: Bool = false) {
         _source = source
         _blocksSubmission = blocksSubmission
         self.title = title
+        self.prompt = prompt
         self.height = height
         self.canEdit = canEdit
         self.focusesOnOpen = focusesOnOpen
@@ -28,41 +30,7 @@ struct HostedFeedbackEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Picker(HostedReviewWording.feedbackFormat, selection: Binding(get: { document.mode }, set: selectMode)) {
-                Text(HostedReviewWording.richText).tag(HostedFeedbackDocument.Mode.richText)
-                    .disabled(!document.canUseRichText)
-                Text(HostedReviewWording.markdown).tag(HostedFeedbackDocument.Mode.markdown)
-                    .disabled(!document.canUseMarkdown)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .accessibilityLabel(HostedReviewWording.feedbackFormat)
-            .disabled(isComposing)
-
-            if document.mode == .richText {
-                HStack(spacing: 6) {
-                    formatButton(HostedReviewWording.inlineCode, icon: "chevron.left.forwardslash.chevron.right", command: .inlineCode)
-                    formatButton(HostedReviewWording.codeBlock, icon: "curlybraces", command: .codeBlock)
-                    formatButton(HostedReviewWording.bold, icon: "bold", command: .bold)
-                    formatButton(HostedReviewWording.italic, icon: "italic", command: .italic)
-                }
-                .controlSize(.small)
-                .disabled(!canEdit || isComposing)
-            }
-
-            HostedFeedbackTextArea(text: document.text, mode: document.mode, title: title, enabled: isEnabled && canEdit,
-                focusesOnOpen: focusesOnOpen, commands: commands,
-                edited: { text in
-                    document.edit(text, read: { source }, write: { source = $0 })
-                    updateSubmissionGate()
-                },
-                selectedLanguage: { language = $0 }, composing: { active in
-                    isComposing = active
-                    if !active, document.receive(source) { language = nil }
-                    updateSubmissionGate()
-                })
-                .frame(height: height)
-                .overlay { RoundedRectangle(cornerRadius: 5).stroke(.quaternary).allowsHitTesting(false) }
+            composer
 
             if document.mode == .richText, language != nil {
                 TextField(HostedReviewWording.codeLanguage, text: Binding(
@@ -100,6 +68,94 @@ struct HostedFeedbackEditor: View {
         }
     }
 
+    private var composer: some View {
+        let shape = RoundedRectangle(cornerRadius: 6)
+        return VStack(spacing: 0) {
+            toolbar
+            Divider()
+            HostedFeedbackTextArea(text: document.text, mode: document.mode, title: title, enabled: isEnabled && canEdit,
+                focusesOnOpen: focusesOnOpen, commands: commands,
+                edited: { text in
+                    document.edit(text, read: { source }, write: { source = $0 })
+                    updateSubmissionGate()
+                },
+                selectedLanguage: { language = $0 }, composing: { active in
+                    isComposing = active
+                    if !active, document.receive(source) { language = nil }
+                    updateSubmissionGate()
+                })
+                .frame(height: height)
+                .overlay(alignment: .topLeading) {
+                    if document.text.length == 0, !isComposing {
+                        Text(prompt)
+                            .font(.system(size: NSFont.systemFontSize))
+                            .foregroundStyle(Color(nsColor: .placeholderTextColor))
+                            .padding(.leading, HostedFeedbackTextView.writingInset.width + HostedFeedbackTextView.linePadding)
+                            .padding(.top, HostedFeedbackTextView.writingInset.height)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.quaternary).allowsHitTesting(false) }
+    }
+
+    private var toolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                formatButtons
+                Spacer(minLength: 6)
+                modeMenu
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                formatButtons
+                modeMenu.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.quaternary.opacity(0.3))
+    }
+
+    @ViewBuilder private var formatButtons: some View {
+        if document.mode == .richText {
+            HStack(spacing: 2) {
+                formatButton(HostedReviewWording.inlineCode, icon: "chevron.left.forwardslash.chevron.right", command: .inlineCode)
+                formatButton(HostedReviewWording.codeBlock, icon: "curlybraces", command: .codeBlock)
+                formatButton(HostedReviewWording.bold, icon: "bold", command: .bold)
+                formatButton(HostedReviewWording.italic, icon: "italic", command: .italic)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canEdit || isComposing)
+            .fixedSize()
+        }
+    }
+
+    private var modeMenu: some View {
+        let modeName = document.mode == .richText ? HostedReviewWording.richText : HostedReviewWording.markdown
+        return Menu {
+            Picker(HostedReviewWording.feedbackFormat, selection: Binding(get: { document.mode }, set: selectMode)) {
+                Text(HostedReviewWording.richText).tag(HostedFeedbackDocument.Mode.richText)
+                    .disabled(!document.canUseRichText)
+                Text(HostedReviewWording.markdown).tag(HostedFeedbackDocument.Mode.markdown)
+                    .disabled(!document.canUseMarkdown)
+            }
+            .labelsHidden()
+            .pickerStyle(.inline)
+        } label: {
+            Text(modeName)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(HostedReviewWording.feedbackFormat)
+        .accessibilityLabel(HostedReviewWording.feedbackFormat)
+        .accessibilityValue(modeName)
+        .disabled(isComposing)
+    }
+
     private func updateSubmissionGate() {
         blocksSubmission = isComposing || document.problem != nil
     }
@@ -118,6 +174,9 @@ struct HostedFeedbackEditor: View {
         Button { commands.textView?.format(command) } label: {
             Label(title, systemImage: icon)
                 .labelStyle(.iconOnly)
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
         }
         .help(title)
     }
@@ -291,6 +350,9 @@ private final class HostedFeedbackCommands {
 final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
     enum Command { case bold, italic, inlineCode, codeBlock }
 
+    static let writingInset = NSSize(width: 5, height: 7)
+    static let linePadding: CGFloat = 5
+
     var edited: ((NSAttributedString) -> Void)?
     var selectedLanguage: ((String?) -> Void)?
     var composing: ((Bool) -> Void)?
@@ -315,7 +377,8 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
         isHorizontallyResizable = false
         autoresizingMask = [.width]
         textContainer?.widthTracksTextView = true
-        textContainerInset = NSSize(width: 3, height: 5)
+        textContainerInset = Self.writingInset
+        textContainer?.lineFragmentPadding = Self.linePadding
         isAutomaticLinkDetectionEnabled = false
         isAutomaticDataDetectionEnabled = false
         isAutomaticQuoteSubstitutionEnabled = false

@@ -12,7 +12,7 @@ struct HostedReviewFeedbackView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 results
                 drafts
                 Divider()
@@ -104,10 +104,19 @@ struct HostedReviewFeedbackView: View {
     }
 
     private var drafts: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(HostedReviewWording.drafts).font(.headline)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(HostedReviewWording.drafts).font(.headline)
+                if session.project?.provider == .gitLab {
+                    Spacer(minLength: 0)
+                    Button(HostedReviewWording.addComment) { editDraft(nil) }
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(!session.canEdit)
+                }
+            }
             if session.drafts.isEmpty {
-                Text(HostedReviewWording.nonePending).foregroundStyle(.secondary)
+                Text(HostedReviewWording.nonePending).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(session.drafts) { draft in
                 VStack(alignment: .leading, spacing: 6) {
@@ -136,19 +145,18 @@ struct HostedReviewFeedbackView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary, in: .rect(cornerRadius: 6))
             }
-            if session.project?.provider == .gitLab {
-                Button(HostedReviewWording.addComment) { editDraft(nil) }
-                    .disabled(!session.canEdit)
-            }
         }
     }
 
     private var review: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let limitsVerdicts = snapshot.verdicts.count < 3 && snapshot.request.isOpen
+        let moreReviewURL = limitsVerdicts ? browserURL : nil
+        return VStack(alignment: .leading, spacing: 6) {
             if let scope = summaryScope, snapshot.supportsSummary || !session.summary.isEmpty || session.hasUnsettledSummary {
                 Text(HostedReviewWording.summary).font(.headline)
                 HostedFeedbackEditor(source: summaryBinding(for: scope), blocksSubmission: summaryPending(for: scope),
-                    title: HostedReviewWording.summary, height: 90, canEdit: session.canEdit)
+                    title: HostedReviewWording.summary, prompt: HostedReviewWording.summaryPrompt,
+                    height: 90, canEdit: session.canEdit)
                     .id(scope)
                 if session.summaryContextExpired {
                     Text(HostedReviewWording.summaryContextExpired).font(.callout).foregroundStyle(.red)
@@ -156,22 +164,58 @@ struct HostedReviewFeedbackView: View {
             }
             if !snapshot.supportsSummary {
                 Text(HostedReviewWording.summaryUnsupported).font(.callout).foregroundStyle(.secondary)
-                if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
+                if moreReviewURL == nil, let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
             }
-            if !snapshot.verdicts.isEmpty {
-                Picker(HostedReviewWording.verdict, selection: $session.verdict) {
-                    ForEach([HostedVerdict.comment, .approve, .requestChanges].filter(snapshot.verdicts.contains), id: \.self) { verdict in
-                        Text(HostedReviewWording.verdictName(verdict)).tag(verdict)
-                    }
+            submissionControls
+            if limitsVerdicts {
+                if let moreReviewURL {
+                    Link(HostedReviewWording.browserReviewOptions, destination: moreReviewURL).font(.caption)
+                } else {
+                    Text(HostedReviewWording.limitedVerdicts).font(.caption).foregroundStyle(.secondary)
                 }
-                .disabled(!session.canEdit)
             }
-            if snapshot.verdicts.count < 3, snapshot.request.isOpen {
-                Text(HostedReviewWording.limitedVerdicts).font(.callout).foregroundStyle(.secondary)
-            }
-            Button(HostedReviewWording.reviewAndPost) { session.prepareSubmission() }
-                .disabled(!session.canPrepareSubmission)
         }
+    }
+
+    private var submissionControls: some View {
+        ViewThatFits(in: .horizontal) {
+            submissionRow(showsVerdictLabel: true)
+            submissionRow(showsVerdictLabel: false)
+            VStack(alignment: .leading, spacing: 6) {
+                verdictPicker(showsLabel: true)
+                reviewAndPost.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private func submissionRow(showsVerdictLabel: Bool) -> some View {
+        HStack(spacing: 0) {
+            verdictPicker(showsLabel: showsVerdictLabel)
+            Spacer(minLength: 8)
+            reviewAndPost
+        }
+    }
+
+    @ViewBuilder private func verdictPicker(showsLabel: Bool) -> some View {
+        if !snapshot.verdicts.isEmpty {
+            let picker = Picker(HostedReviewWording.verdict, selection: $session.verdict) {
+                ForEach([HostedVerdict.comment, .approve, .requestChanges].filter(snapshot.verdicts.contains), id: \.self) { verdict in
+                    Text(HostedReviewWording.verdictName(verdict)).tag(verdict)
+                }
+            }
+            .accessibilityLabel(HostedReviewWording.verdict)
+            .fixedSize()
+            .disabled(!session.canEdit)
+            if showsLabel { picker } else { picker.labelsHidden() }
+        }
+    }
+
+    private var reviewAndPost: some View {
+        Button(HostedReviewWording.reviewAndPost) { session.prepareSubmission() }
+            .buttonStyle(.borderedProminent)
+            .fixedSize()
+            .disabled(!session.canPrepareSubmission)
     }
 
     private var summaryScope: HostedDraftScope? {
@@ -191,21 +235,25 @@ struct HostedReviewFeedbackView: View {
                 set: { session.setSummaryUnsettled($0, for: scope) })
     }
 
-    private func discussions(_ title: String, _ items: [HostedDiscussion]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
-            if items.isEmpty {
-                Text(HostedReviewWording.noDiscussions).foregroundStyle(.secondary)
+    @ViewBuilder private func discussions(_ title: String, _ items: [HostedDiscussion]) -> some View {
+        if items.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(.headline)
+                Text(HostedReviewWording.noDiscussions).font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(items) { discussion in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: discussion.author).font(.callout.weight(.medium))
-                    Text(verbatim: HostedReviewWording.location(discussion.anchor)).font(.caption).foregroundStyle(.secondary)
-                    HostedFeedbackText(source: discussion.body)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.headline)
+                ForEach(items) { discussion in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: discussion.author).font(.callout.weight(.medium))
+                        Text(verbatim: HostedReviewWording.location(discussion.anchor)).font(.caption).foregroundStyle(.secondary)
+                        HostedFeedbackText(source: discussion.body)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary, in: .rect(cornerRadius: 6))
                 }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: .rect(cornerRadius: 6))
             }
         }
     }
@@ -244,7 +292,8 @@ struct HostedDraftEditor: View {
             Text(context.draft == nil ? HostedReviewWording.addComment : HostedReviewWording.editDraft).font(.headline)
             Text(verbatim: HostedReviewWording.location(context.anchor)).foregroundStyle(.secondary)
             HostedFeedbackEditor(source: $text, blocksSubmission: $feedbackBlocksSave,
-                title: HostedReviewWording.draft, height: 145, focusesOnOpen: true)
+                title: HostedReviewWording.draft, prompt: HostedReviewWording.draftPrompt,
+                height: 145, focusesOnOpen: true)
                 .id(context.id)
                 .disabled(isSaving)
             if refused || !matches {
