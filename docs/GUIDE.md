@@ -56,15 +56,15 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   than one (`origin` preselected); Re-publish one whose upstream was deleted on the server
 - A hosting service's pull-request link after a push stays on screen, with **Open** and
   **Copy Link**, until you close it, push again or open another repository — the link whole,
-  without any user name or token. So does every notice with a button (Pop Stash, Undo Discard)
-  or one that holds the only way back: the dropped stash's sha, the `git reset --keep <sha>`
+  without any user name or token. So does every notice with a button (Apply and Keep Stash,
+  Undo Discard) or one that holds the only way back, such as the `git reset --keep <sha>`
   after a cherry-pick, revert or rebase, the `git branch <name> <tip>` after a force delete or
   after leaving commits behind on a detached HEAD. A success with a warning in it, such as
   "Pushed, but the upstream could not be set", stays too and is drawn with an orange warning
   sign instead of the checkmark, as is a revert left staged. Such a notice never pushes any
-  notice with a button or link (Pop Stash, Undo Discard, Restore Tag, a pull-request link's Open
-  and Copy Link) off the screen: with one of those up it shows in the fading place instead (the log keeps every notice). Every other notice
-  fades after four seconds
+  notice with a button or link (Apply and Keep Stash, Undo Discard, Restore Tag, or a pull-request
+  link's Open and Copy Link) off the screen. With one of those up it fades instead, and the log
+  keeps every notice. Other notices fade after four seconds
 - When the server refuses a push because it has commits you don't, the banner offers
   **Pull** and **Force Push…**; the force push is leased on the exact sha it showed you
 - Delete a branch on a remote from the sidebar ("Delete on "origin"…"), with a warning that
@@ -89,17 +89,17 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   marked "no URL", and nothing talks to it until it has one
 - **Stash** every change or only the selected files, with a message and, if you ask, untracked
   files too (Repository ▸ Stash Changes…, ⌥⌘S, or **Stash…** in the working copy). The sidebar's
-  **Stashes** section lists them; selecting one shows its files and diff read-only, untracked
-  files under their own heading. Apply, Pop, and Drop Stash… behind a confirmation, from the
-  row's menu. A stash with a message you wrote is named by it; one git named, made with an empty
-  message, is named the way git wrote it, `WIP on main: 2153ff9 root`, in its row, its detail
-  and every sentence about it
+  **Stashes** section lists them. Selecting one shows its files and diff read-only, with untracked
+  files under their own heading. The row's menu offers **Apply and Keep Stash** and explains why
+  **Drop Stash** is disabled. Each stash shows its message in the row, the detail and notices.
+  If you leave the message blank for a stash of all changes, Gitter uses Git's own name, such as
+  `WIP on main: 2153ff9 root`
 - **Discard** unstaged changes by file, hunk or line, a staged file back to the last commit, or
   an untracked file into the Trash — always behind a sheet that says what goes and where the
-  copy is kept, and always with **Undo Discard** afterwards (see below)
-- **Stash and Continue**: a switch, merge or pull refused because of your local changes offers
-  to stash them and run the same action again (a pull keeps your Merge or Rebase answer and
-  does not fetch again); the stash is then offered back (**Pop Stash**), never popped by itself
+  copy is kept. The notice offers **Undo Discard** when it can check and restore the copy (see below)
+- **Stash and Continue** offers to save your local changes before retrying a refused switch,
+  merge or pull. It retries only after confirming a stash saved changes. The recovery notice
+  offers **Apply and Keep Stash** (see below)
 - Fetch quietly in the background: when a repository opens and every 10 minutes after,
   unless **Repository ▸ Fetch Automatically** is unticked (on by default). It never shows a
   banner — a failure is only a small mark on the Fetch button, with the reason in its
@@ -134,7 +134,9 @@ Conflicts without its toolbar and sidebar; the rest still show the older layout.
 
 ![Line-level staging, in dark mode, with a long line wrapped](screenshots/main.png)
 
-![A stash selected in the sidebar: its tracked file and its untracked file, the diff read-only, and the sticky "Your changes are in stash" notice with Pop Stash](screenshots/stash.png)
+![A stash selected in the sidebar, with its tracked and untracked files, read-only diff and recovery notice](screenshots/stash.png)
+
+The screenshot shows the earlier recovery button. The notice now offers **Apply and Keep Stash**.
 
 ![Discarding two selected lines: the sheet names them and where their copy goes](screenshots/discard.png)
 
@@ -324,7 +326,7 @@ on push, `--tags` and `--follow-tags`, `--delete`/`-d` on push,
 `--no-verify`, `--autostash`, `--update-refs` on rebase, and the `pull` subcommand itself
 (Gitter fetches and then merges or rebases as two steps it controls). For the working copy
 it allows `stash` only in five exact spellings — never with a pathspec, `--keep-index`,
-`--staged`, `--all` or `-p`, and never `pop`, `clear`, `create`, `branch`, `show` or
+`--staged`, `--all` or `-p`, and never `drop`, `pop`, `clear`, `create`, `branch`, `show` or
 `apply --index` — `restore` only with `--no-recurse-submodules`, and forbids `clean`,
 `checkout`, `hash-object` and `--unidiff-zero` everywhere; `read-tree`, `update-index` and
 `write-tree` may appear in one file only, the one that builds a discard's record in a
@@ -340,7 +342,7 @@ not fail, it crashes the app, so every call is also checked before git starts. (
 passes its paths as arguments, `add -- <paths>` in batches of at most 1 000; only the writes of a
 selection use the pathspec file.)
 
-Seventeen actions can lose something without being asked for by name, and each is behind a
+Sixteen actions can lose something without being asked for by name, and each is behind a
 confirmation that says what goes and what stays:
 
 | action | how it is confirmed |
@@ -352,7 +354,6 @@ confirmation that says what goes and what stays:
 | **Force push** — only ever offered from a push the server refused because it has commits you don't | Gitter fetches, then a sheet names the remote and branch, shows **both shas in full** — the remote tip that will be replaced and your local tip that will be pushed — and lists the commits that will leave the server's branch, with their authors. On "Force Push" it re-reads your branch and refuses if it has moved since the warning; the push then carries `--force-with-lease=<remote ref>:<the remote sha shown>` and sends `<the local sha shown>:<remote ref>`, so what the server loses and what it gets are exactly what the sheet showed. If the server's branch moved meanwhile, git itself refuses (`stale info`) and nothing on the server changes |
 | **Delete a branch on a remote** (sidebar ▸ remote branch ▸ "Delete on "origin"…") | Gitter fetches that remote, then a sheet names the branch, the remote and its tip in full, and says whether its commits are **held by no branch, tag or other remote Gitter can see** (and how many). The deletion is leased on that tip (`--force-with-lease=refs/heads/<b>:<tip>` with `:refs/heads/<b>`), so a branch that moved, or is already gone, is refused by the server and nothing is deleted. The notice afterwards prints the `git push <remote> <tip>:refs/heads/<b>` that recreates it |
 | **Discard** — a file's unstaged changes, its staged and unstaged changes, a hunk, some lines, an untracked file, or Discard All | a sheet names every file with what it loses (`+12 −3`, `2 lines` with the lines themselves, `untracked → Trash`) and says where the copy goes. On confirm Gitter reads everything again and refuses if anything changed since the sheet was shown; then it **records** the tracked changes in the Stashes list before it touches a file, and moves untracked ones to the Trash (see "Stash and discard" below) |
-| **Drop a stash** | a sheet names the stash's message, its files and its full sha, with a live warning if the list moves while it is up; the drop is refused unless the entry at that position is still that sha. The notice afterwards prints the `git stash apply <sha>` that brings it back until git's cleanup removes it |
 | **Skip a commit** of a stopped rebase, cherry-pick or revert | a sheet names the commit and every file that goes back to how HEAD has it, resolved or not; Gitter first files their current contents in the Stashes list as `Skipped by Gitter: <sha> <subject>`, and skips only when every change in the working copy belongs to that commit — git's own `rebase --skip` resets every tracked file, your unrelated edits included |
 | **Leave a commit out of a rebase** — Continue when the resolution leaves the stopped commit with no changes | "Leave d183fcd out of the rebase?": git would drop it without a word. When other files are staged the sheet says the opposite happens — the commit is kept, holding only them, under its own title and author |
 | **Replace a hand-edited conflicted file** — Resolve File, Take Ours or Theirs (for one file or several), Delete or Keep on a file edited since git wrote the conflict | the sheet says which file changed since git wrote the conflict; the edited file is filed as `Replaced by Gitter: <file>` before anything is written |
@@ -370,7 +371,7 @@ stopped commit are staged (git commits everything staged into it, under that com
 and **Stage All** during an operation when it would add files outside it — named from the very
 list Stage All stages, untracked files included even when `status.showUntrackedFiles=no` hides
 them from the file list, and nothing is staged if that list changed after you agreed. In the force push,
-delete-on-remote, discard, drop, conflict and continue sheets Cancel holds Return and the
+delete-on-remote, discard, conflict and continue sheets Cancel holds Return and the
 destructive button has no shortcut. A force push's sha is
 spelled out rather than left to git on purpose: a bare `--force-with-lease` leases against
 the remote-tracking ref, which Gitter's own automatic fetch rewrites — measured, in the
@@ -496,13 +497,25 @@ terminal, ssh's own rules apply and it can still be stopped there.
 tick it). "Selected files" is not: a stash with a pathspec takes every staged file with it, so
 Gitter builds the entry itself from exactly the files you picked, in a temporary index that
 never touches yours, files it as an ordinary stash entry, and only then restores those files;
-a selected untracked file goes into the entry first and then to the Trash. Apply never puts
-back a stash's staged layer — git's `--index` would unstage your other staged files and can
-lose a staged version — so everything comes back unstaged (a new file comes back staged). **Pop
-drops the entry only after a clean apply**, and only if it is still the entry you picked: if
-the list changed in between, the notice says it was applied but not dropped, and the entry
-stays. A conflicting or refused apply keeps the entry. The one thing a stash does not keep is
-an empty untracked folder, which git deletes; the sheet says so.
+a selected untracked file goes into the entry first and then to the Trash. An empty untracked
+folder can be removed by Git without a saved copy, as the sheet explains. If Gitter sees an
+empty entry after a push, it says “Git listed an empty stash entry. No changes were confirmed
+saved. Gitter left the entry in place.”
+
+**Apply and Keep Stash** restores by the full SHA of the entry you chose, even if another Git
+process moves it to a different position. If a fresh list read finds the entry gone before
+applying, Gitter refreshes the list and says “That stash is no longer in the list. Nothing was
+applied.” After a clean apply, the notice says whether the entry was still listed, had gone,
+or the list could not be checked. Conflicts, partial restores and refusals are reported as
+such. Git applies without `--index`, so it does not reinstate the stash's staged layer and
+some new files may come back staged. A successful apply clears the matching recovery action.
+If that action was **Undo Discard** and some items can still be put back from the Trash, the
+notice keeps those items available for undo.
+
+**Drop Stash** is disabled. The menu explains “Drop is unavailable because another Git process
+can change which stash would be removed.” Git drops a stash by its list position. A terminal
+command or another linked worktree can change the shared list between Gitter checking the
+position and Git removing the entry.
 
 **Discard.** Tracked changes are **recorded first**: before any file is touched, Gitter files
 a stash entry named `Discarded by Gitter: <files>` (or `Discarded by Gitter: 2 lines in
@@ -512,12 +525,15 @@ unstaged side back to what is staged, or the staged side back to the last commit
 disk), and a hunk or line discard reverse-applies just those lines. **Untracked files and
 folders go to the macOS Trash**, never deleted (a folder goes whole, ignored files in it too).
 The sheet is a snapshot: on confirm everything it showed is read again, and if anything
-changed — a file edited in your editor meanwhile — nothing is discarded.
+changed — a file edited in your editor meanwhile — nothing is discarded. If the discard is
+refused or fails after filing its record, Gitter retains it and names it in the banner. A
+refusal known to leave the files intact says “The files stayed as they were.” If the write
+fails after it starts, the banner says the named files may be partly restored.
 
 **Undo Discard.** The notice after a discard stays until you close it, and its **Undo
 Discard** puts things back:
 
-- a file's unstaged changes: the record is applied again and then dropped;
+- a file's unstaged changes: the record is applied;
 - staged and unstaged changes: the same, then the staged part is staged again — unless a
   commit was made, or something about that file was staged, since; then the changes come back
   unstaged, and the notice says why;
@@ -526,19 +542,21 @@ Discard** puts things back:
 - untracked items: each one comes back from the Trash; one whose name is taken again stays in
   the Trash, and nothing is overwritten.
 
-Undo is refused rather than forced whenever a file changed since the discard, and the record is
-dropped only when the file is back byte for byte. Whatever Undo cannot do, the copy is still
-there: the `Discarded by Gitter` entry in the Stashes list (Apply it; a line discard's entry
-holds the whole file, so stage that file's other changes first), and Finder's **Put Back** for
-anything in the Trash. Applying or popping that entry yourself ends the notice's Undo.
+Gitter keeps the `Discarded by Gitter` entry after **Undo Discard**. Once a tracked change is
+restored, its Undo action is consumed. For a line discard Gitter checks the restored bytes
+against the record and reports if it could not verify the match. If an undo reports whether
+the record is still listed, it checks the current list, so a copy removed outside Gitter is
+shown as gone. The record can also be applied from Stashes. A line discard's record holds the
+whole file, so stage that file's other changes first. Finder's **Put Back** is also available
+for items in the Trash.
 
 Line and hunk discard are offered only where a patch can take exactly those lines: not for a
 binary, renamed or non-UTF-8 file, a change that covers the whole file, or a file whose line
 endings are not the ones a checkout writes (under `core.autocrlf`, git would rewrite every
-line). There the hunk offers **Discard File…** instead. Nothing is stashed during a merge,
-rebase, cherry-pick, revert, `git am` or pending squash (git's own stash silently ends some of
-them), nor applied, popped or dropped while a file is still conflicted. Discard works during
-one, except for a conflicted file (resolve it instead) and the staged side of a file the
+line). There the hunk offers **Discard File…** instead. Gitter blocks stash creation and apply
+during a merge, rebase, cherry-pick, revert, `git am` or pending squash, and while a file is
+still conflicted. Git's own stash silently ends some of these operations. Discard works during
+an operation, except for a conflicted file (resolve it instead) and the staged side of a file the
 operation itself changed — its commit would lose that change; a whole-file discard's **Undo**
 then waits until the operation has ended (its `stash apply` would disturb it), and the copy
 stays in the Stashes list meanwhile. Nothing is discarded for an intent-to-add (`git add -N`),
@@ -550,8 +568,8 @@ files cannot be discarded before the first commit, since the record needs one.
 When a switch, a checkout, a merge (a squash too) or a pull is refused because of your local
 changes, the error banner offers **Stash and Continue**. It stashes every change — untracked
 files too when git named one in the way — as `Gitter: before switching to b`, `Gitter: before
-merging b` or `Gitter: before pulling`, then runs the same action again from the start. A pull
-does not fetch again — its fetch had already worked; only the merge or rebase was refused — so
+merging b` or `Gitter: before pulling`. Once Gitter confirms the safety copy, it runs the same
+action again from the start. A pull does not fetch again because its fetch already worked, so
 the retry needs no network and a Fetch you start meanwhile does not stand in its way. It decides
 again from what the stash's reload read: still diverged from the same upstream, on the same
 branch, it runs the Merge or Rebase you had answered without asking again; a fast-forward now, or
@@ -560,10 +578,10 @@ A fast-forward checks once more, just before it merges, that your branch has not
 lacks; if a fetch moved the upstream meanwhile, nothing is merged and the banner says to pull
 again and choose Merge or Rebase (the first pull's fast-forward checks the same). A notice,
 `Your changes are in stash "Gitter: before pulling".`, stays with a
-**Pop Stash** button, which pops that entry wherever it has moved in the list. Nothing is
-popped by itself: if the retried merge conflicts, your changes wait in the stash. If there was
-nothing a stash could hold, or the stash failed, the action is not run again and the banner
-says why.
+**Apply and Keep Stash** button. Your changes wait in the stash until you choose to apply
+them. If the push fails, produces an empty entry or leaves Gitter unable to confirm saved
+changes, the action stops and the banner says why. In the empty or unconfirmed case, it adds
+“The action was not retried.”
 
 ### Conflicts: resolve, continue, skip
 
@@ -759,10 +777,9 @@ branch and stay only in git's reflog for a while.
 | `Skipped by Gitter: <sha> <subject>` | Skip This Commit… | the skipped commit's files as they were, half-resolved ones included |
 | `Discarded by Gitter: …` | a discard during the operation | as in "Stash and discard" above |
 
-The notice after each offers **Show Copy**, which selects the entry. Applying or popping a
-stash is refused while an operation is in progress or a file is conflicted, so an entry comes
-back once the operation is over — the notice after a Skip that finished it offers **Pop Stash**
-straight away.
+The notice after each offers **Show Copy**, which selects the entry. Apply becomes available
+after the operation ends and all conflicts are resolved. When Skip finishes the operation, its
+notice offers **Apply and Keep Stash** straight away.
 
 ### Finding commits
 
@@ -852,7 +869,7 @@ The target goes to git as a full commit id, so a tag named like the branch canno
 tracked file has changes, staged or not (untracked files are fine): a sequence that starts clean
 cannot halt half-way on a tracked change of yours. An untracked file that a later commit adds can
 still halt it, and the halted bar then lists what is left. The banner offers **Stash and
-Continue**, which stashes and then asks again — the sheet comes back; nothing runs unasked. The
+Continue**. Once Gitter confirms a safety copy, the sheet comes back for you to confirm. The
 sheet is a snapshot: if the branch moved, you switched to another branch (even at the same
 commit), the target moved or the commits changed while it was open, nothing runs and the banner
 says "The branch changed while this was open … Ask again to see what it would do now." A rebase
@@ -876,7 +893,7 @@ lines and blank lines kept), or lightweight; never signed, whatever `tag.gpgSign
 checked as you type, and refused where git would later read it as something else: a branch's or a
 remote's name (`main`, `origin`, `origin/x` — git takes the tag first in every command that names
 it), git's own names (`HEAD`, `@`, `MERGE_HEAD`, `ORIG_HEAD` and the like, which would make a clean
-repository look mid-merge, and `stash`, after which git refuses to drop any stash entry), seven or
+repository look mid-merge, and `stash`, which Git uses for its stash ref), seven or
 more hex digits (an abbreviated commit id), and an existing tag in any case (`V1` beside `v1`; the
 file system cannot tell them apart). The sidebar's Tags rows show the kind by their icon and the
 tagger, date and message as the tooltip, and the commit list's tag pills come from the tag list
@@ -1156,7 +1173,7 @@ during the wait leaves the same panel up. Finish or cancel Quit before starting 
   for an affected repository to see the error, conflicts, follow-up confirmation or recovery
   action. If the operation stopped part-way or Gitter could not verify the result, inspect the
   repository before retrying because Git may already have changed it. Use the operation bar or an
-  offered **Undo Discard** or **Pop Stash** to recover as needed.
+  offered **Undo Discard** or **Apply and Keep Stash** to recover as needed.
 
 **Quit with a sheet up.** A confirmed clipboard patch still being applied, a hosted review write,
 an open hosted draft editor or a pending **Review Summary** edit stops Quit. Let the write finish,

@@ -12,7 +12,8 @@ How Gitter is built, packaged and tested, how the code is laid out, and the debu
 | Project | xcodegen `project.yml` -> `Gitter.xcodeproj`; `GitCore` local SwiftPM package | Xcode workflow for the app; `swift test` for the core, capped by `scripts/test-gitcore.sh` |
 | Staging | Patches built in-process (`PatchBuilder`) and applied with `git apply --cached`, never a hand-rolled index writer | The same command a user would run themselves; hunk- and line-level staging fall out of the same code path as whole-file staging |
 | Dirty switch | git's default — carry non-conflicting changes, refuse otherwise. No force; the refusal offers Stash and Continue, never an automatic stash | A refusal that changes nothing is a better answer than a stash the user did not ask for |
-| Discard | Record first (a stash entry built from plumbing in a temporary index), then `git restore` or a reverse `git apply`; untracked items to the Trash | Every discard can be undone, and the copy is in a place git and the user already know |
+| Stash retention | Apply by full object ID after checking fresh list membership. Keep entries, including empty entries and discard records. Disable Drop Stash and explain why in its menu | Git drops by reflog position. Another Git process can change that position between the check and the delete |
+| Discard | Record tracked changes first in a temporary index, then use `git restore` or a reverse `git apply`. Move untracked items to the Trash | The copy lives in the ordinary Stashes list and survives a recorded refusal, a failed write and a successful Undo Discard |
 | Clipboard diffs | Copy a file, hunk, or all changes in the selected diff view. Check the pasted patch and clean target files, preview, recheck the destination, and apply to the worktree | Users can transfer changes between worktrees and stage them after reviewing the result |
 | Delete | `git branch -d` first, then `-D` only from the warning its refusal opened, and only if the tip is still the one that warning named | `-d` is git's own authority on "is this merged", and it changes nothing when it refuses |
 | Remotes | git's own transports and credentials; `fetch`, then merge or rebase, instead of `git pull`; an explicit-sha lease on every force; no prune on fetch; one tag at a time, never replaced, the remote delete leased | Nothing to store or ask for; every step of a pull is one Gitter can explain and stop; the lease the automatic fetch cannot arm |
@@ -176,9 +177,9 @@ are not read, no ssh agent or askpass, only the `file` transport): `makeTestStor
 repository. `ScratchRepo` makes a temporary repository (with an optional local bare remote) and
 removes only its own directory. `waitUntilIdle` waits for a store's lane, mutation, worktree read,
 scheduled refresh and last commit search to settle, bounded by a ten-minute `.timeLimit` through `CallUnderTest`.
-Store-level flows run on that real git:
-a stash pop that conflicts, applies partly or is kept after a failed drop, Stash and Continue after
-a refused `track`, `detach` and create-and-switch, and a Continue refusal, its sheet and the retry
+Store-level flows run on that real git. They cover stash applies that conflict or apply partly,
+Stash and Continue after a refused `track`, `detach` and create-and-switch, and a Continue
+refusal, its sheet and the retry
 (including the index changing between the sheet and Continue, and everything unstaged). Two
 windows' stores, `WindowRegistry` routing and the reopen list, `QuitFlow` and `QuitGuard` over
 several stores, the quit Apple Event's replies (over a recording fake of the reply seam) and a
@@ -190,17 +191,19 @@ remote failures and pull integration during the wait, confirmed housekeeping, wr
 drafts, and held Apple Event replies. `LocalQuitPresentationTests` checks the panel's controls,
 including Keep Open as the default after success and Show Repository for affected repositories.
 
-**A test backend over real git.** `TestBackend` (GitterTests) forwards every one of the twelve
-backend protocols' 112 calls to a real `CLIGitBackend` on the test's scratch repository, and lets a
+**A test backend over real git.** `TestBackend` (GitterTests) forwards all 113 calls from the twelve
+backend protocols to a real `CLIGitBackend` on the test's scratch repository, and lets a
 test act at any one call: run code before or after it (`hook`), make the next one throw without
 running git (`fail`), park the next one until the test lets it go (`hold`, on a `StuckCall`),
-replace the stash pop with one that changes the repository between its apply and its drop
-(`replacePop`), and read the calls in order (`calls`); `releaseAll()` ends every hold at teardown.
+replace a history row lookup (`replaceHistoryRow`), and read the calls in order (`calls`).
+`releaseAll()` ends every hold at teardown.
 A call is named by a typed `TestBackend.Call` whose raw value is the method's own `#function`
 spelling, so a misspelt name does not compile; the forwarder hands in its own key, which is checked
-at run time and, for every forwarder, by a test that reads the source. On it run the stash list
-moved before a pop's drop (`StashDropRaceTests`), a reload that fails after a commit
-(`InjectedFailureTests`), a window closed during a held commit or push (`HiddenWindowTests`) and
+at run time and, for every forwarder, by a test that reads the source. `StashRetentionTests`
+changes the stash list across apply, checks the observed list state and covers Undo messaging
+after external removal. `StashNoticeApplyTests` checks recovery actions matched by SHA, including
+the Trash-only remainder of a Discard All notice. Other cases include a reload that fails after
+a commit (`InjectedFailureTests`), a window closed during a held commit or push (`HiddenWindowTests`) and
 every request made while a change is held (`RequestsDuringChangeTests`).
 
 `GitCoreTests` has 1 805 tests in 152 suites. Most of them run real `git` against a temporary
@@ -503,7 +506,7 @@ GitCore/                  SwiftPM package, no SwiftUI dependency
     GitWorkingCopyBackend.swift Staging/commit/amend protocol and its contract
     GitBranchBackend.swift      Branch/merge/abort protocol and its contract
     GitRemoteBackend.swift      Fetch/push/lease/rebase protocol and its contract
-    GitStashBackend.swift       Stash list/push/apply/pop/drop protocol, its outcomes and refusals
+    GitStashBackend.swift       Stash list, push and apply protocol, its outcomes and refusals
     GitConflictBackend.swift    Read a conflict, resolve/take/delete/keep, Mark Resolved, Reopen;
                                 ConflictError, ConflictReceipt, ReopenedFile
     GitOperationBackend.swift   Progress, the pending message, the operation's paths, Continue,
@@ -533,7 +536,7 @@ GitCore/                  SwiftPM package, no SwiftUI dependency
       +WorkingCopy.swift          staging (and its preimage check), commit, amend (and the
                                   amend-mid-operation refusal)
       +Environment.swift          rerere turned off through the environment, for every apply
-      +Stash.swift                the stash list, an entry's contents, push, apply, pop, drop
+      +Stash.swift                the stash list, an entry's contents, push, apply by object ID
       +StashRecord.swift          the path-limited record in a temporary index, and stashPaths
       +ClipboardPatch.swift      checks a clipboard patch and applies it to the worktree
       +ClipboardDiffExport.swift exports the whole patch for the selected diff view
@@ -621,7 +624,7 @@ Gitter/                   macOS app (SwiftUI)
   RepositoryStore+Remotes.swift   The network lane: fetch, pull, push, cancel, blocked reasons
   RepositoryStore+RemoteSheets.swift  Pull, publish, force push and delete-on-remote sheets
   RepositoryStore+Notices.swift   The transient and the sticky notice, and their buttons
-  RepositoryStore+Stash.swift     Stash, apply, pop and drop; the Pop Stash notice by sha
+  RepositoryStore+Stash.swift     Stash, Apply and Keep Stash, post-apply list check and recovery by SHA
   RepositoryStore+Discard.swift   The discard sheet's model, the gates, discard and Undo
   RepositoryStore+StashAndContinue.swift  Which refusals a stash answers, and the retry
   RepositoryStore+Conflicts.swift The resolver: its document, the whole-file writes, Reopen
@@ -758,9 +761,9 @@ Gitter/                   macOS app (SwiftUI)
                               ResolverColumnsView (the columns, the whole-file sides),
                               ResolverKeyMonitor (Escape, ⌘Z and ⇧⌘Z in focus mode), OperationBar (with the
                               halted bar), KeepBranchList (with RefIDList, the ref and id list
-                              both sheets share) and the thirty-six sheets (NewBranch,
+                              both sheets share) and the sheets (NewBranch,
                               Rename, Merge, DeleteBranch, Abort, LeaveDetached, Pull, Publish,
-                              ForcePush, DeleteRemoteBranch, Stash, DropStash, Discard,
+                              ForcePush, DeleteRemoteBranch, Stash, Discard,
                               ReplaceHandEdited, MarkResolved, TakeForFiles, DiscardDrafts,
                               ReopenConflict, ContinueEmpty,
                               Skip, StageAll, HistoryAction, RebaseOnto, NewTag, DeleteTag,
@@ -786,7 +789,7 @@ GitterTests/              The app's tests (Swift Testing, hosted by Gitter.app):
                           store is built on (`TestStoreSupport`, `DefaultsIsolationTests`);
                           and on isolated real git (`TestGitEnvironment` from the support
                           library, `ScratchRepo`, `StoreIdle`, `HeldTransport`, `TestBackend`):
-                          the stash and continue flows, the stash drop race and an injected
+                          stash retention, the stash and continue flows and an injected
                           failure, the window registry, open routing and the reopen list,
                           closing and hiding a window, requests during a change, `QuitFlow`,
                           `QuitGuard` and the quit event's replies, local write outcomes and
@@ -913,9 +916,8 @@ The branch steps run in order, each waiting for the mutation the one before it s
 | `stash:<msg>[:u]` / `stashpaths:<p,p>:<msg>` | **acts**: Stash Changes… with every change (`:u` ticks "Include untracked files"), or as if those files were selected with "Selected files" — the sheet, then its Stash. An empty `<msg>` is git's default (all changes) or the files' names (selected) |
 | `stashes` | log the list: `stash@{n} <sha> <kind> branch: … untracked: … message: …` |
 | `selectstash:<n>[:<path>]` | show the entry at position n in the detail pane, and that file's diff; logs its tracked and untracked files |
-| `apply:<n>` / `pop:<n>` | **act**: the row menu's Apply / Pop on the entry at position n |
-| `dropstash:<n>` / `confirmdropstash` | open Drop Stash… for the entry at position n, and answer it for the entry the sheet names |
-| `noticepop` | press the sticky notice's **Pop Stash** through the store's own call; logs the entry it holds |
+| `apply:<n>` | **acts**: the row menu's **Apply and Keep Stash** for the entry at position n, which the store applies by SHA |
+| `noticeapply` | press the sticky notice's **Apply and Keep Stash** through the store's own call. Logs the offered SHA and its captured position, or `noticeapply: no Apply and Keep Stash` |
 | `discard:<path>` / `discardstaged:<path>` / `discardall` | open the unstaged row's "Discard Changes…" (or "Move to Trash…" for an untracked path), the staged row's "Discard Staged and Unstaged Changes…", or the header's "Discard All…" — the sheet only |
 | `discardhunk:<n>` | open the discard sheet for hunk n of the diff on screen: "Discard Hunk…", with `GITTER_DEBUG_SELECT_LINES` "Discard N Lines…", or "Discard File…" where that is what the hunk offers; logs the offer first |
 | `confirmdiscard` | **acts**: the discard sheet's destructive button, for the model the sheet shows |
@@ -1036,11 +1038,11 @@ the current branch, publishes and re-publishes it, force-pushes behind a lease a
 confirmation, deletes a branch on a remote, and keeps ahead/behind current with a quiet
 automatic fetch.
 
-Stashes (all changes or selected files, with or without untracked files), applies, pops and
-drops them behind a confirmation; discards files, hunks and lines on either side and untracked
-files into the Trash, every discard recorded first and undoable; offers Stash and Continue
-when a switch, merge or pull is refused over local changes; and keeps a pushed branch's
-pull-request link on screen until it is used.
+Stashes all changes or selected files, with optional untracked files. Applies stashed changes
+while keeping the entry. Records tracked files, hunks and lines before discarding them, moves
+untracked files to the Trash, and offers Undo Discard when it can restore the changes. Offers
+Stash and Continue when a switch, merge or pull is refused over local changes. Keeps a pushed
+branch's pull-request link on screen until it is used.
 
 Resolves conflicts in the app (milestone A2) — by whole file, or in your editor and then Mark
 Resolved, with Reopen Conflict… while the operation lasts — and continues a stopped rebase,
@@ -1187,3 +1189,23 @@ Quit Gitter before the existing quit checks continue. A result that needs attent
 and offers Show Repository with the operation's confirmation or recovery action still available
 there. While Quit is pending, stores refuse new writes. Already authorized work can finish,
 including local integration from a pull that was fetching when the local wait began.
+
+Keeps stash and discard records (0.8.3). **Apply and Keep Stash** checks freshly listed SHA
+membership after write admission, then applies the captured object ID once. A reordering or
+duplicate SHA cannot redirect the apply to different content. A missing entry before apply
+refreshes the list and reports the stale selection. A successful apply reports whether a
+fresh read still saw that SHA, saw it gone, or could not check. Matching recovery actions are
+consumed, with any valid Trash-only undo still available. **Drop Stash** is disabled because
+another Git process can change which entry a reflog position names. Git accepts a full object
+ID for apply and requires a reflog position for drop. A tip check, including a check that sees
+the same top SHA despite a changed reflog, cannot make an ordinal drop conditional.
+
+A confirmed empty entry is retained and reported. The push check distinguishes saveable work
+from a nested untracked repository alone, so a concurrent entry cannot count as that push's
+safety copy. **Stash and Continue** retries only after a confirmed save. Undo Discard keeps
+the record and consumes a restored receipt. The line undo checks the worktree, index and HEAD
+before applying its patch, then verifies the restored bytes. A staged-side undo preserves any
+new staging, and Trash restore leaves colliding items in the Trash. A refusal or failure after
+the record was filed retains the record. The refusal says the files stayed as they were only
+when that condition is established. Undo checks current list membership when reporting whether
+the record is still listed.
