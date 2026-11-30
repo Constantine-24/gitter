@@ -50,8 +50,8 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   display change) from wider than the line needs to narrower than 1,280 can still leave the
   running item in » until it finishes
 - Pull fast-forwards when it can and says so in a notice (`Fast-forwarded to
-  "origin/main".`); when both sides have moved on it asks, Merge or Rebase, with the counts —
-  the last answer is remembered
+  "origin/main".`). When both sides have moved on, it shows the branch, upstream and commit
+  counts and asks you to choose Merge or Rebase. The last choice Git accepted is remembered
 - Publish a branch that has no upstream (`push -u`), choosing the remote when there is more
   than one (`origin` preselected); Re-publish one whose upstream was deleted on the server
 - A hosting service's pull-request link after a push stays on screen, with **Open** and
@@ -378,12 +378,19 @@ the remote-tracking ref, which Gitter's own automatic fetch rewrites — measure
 situation where the explicit lease answers `stale info`, the bare one force-pushed and took
 a colleague's newest commit off the branch.
 
-Pull with **Rebase** rewrites your local commits, and it is asked for by name: the pull
-sheet says how many commits it rewrites, that it needs a clean working copy, and that a
-merge commit among them is flattened rather than kept. It is never a default you did not
-choose; the old tip stays in `ORIG_HEAD` and the reflog. A rebase that stops on a conflict
-lands in the operation bar: resolve there and Continue, Skip the commit, or Abort, which puts
-everything back.
+The Pull sheet keeps the reviewed branch, upstream and commit counts on screen. Your choice
+applies to the commits behind those counts. If Gitter sees a branch switch, a detached HEAD,
+a change to the configured upstream or a change to either tip, the sheet explains why and
+disables Merge or Rebase until you close it. Cancel, Return and Escape close the sheet. Run
+Pull again to review the current branch. If Gitter discovers a change after you click Merge
+or Rebase, it stops before integrating and explains why in the repository banner. A failed
+verification has its own message, and either refusal leaves your remembered choice alone.
+
+Pull with **Rebase** rewrites your local commits. The sheet says how many commits it
+rewrites, that it needs a clean working copy, and that it flattens merge commits among them.
+With no remembered choice, the sheet preselects Merge. The old tip stays in `ORIG_HEAD`
+and the reflog. A rebase that stops on a conflict lands in the operation bar, where you can
+resolve and Continue, Skip the commit, or Abort to put everything back.
 
 Amending is an additional action with its own confirmation: it rewrites HEAD and leaves
 the commit it replaces reachable from no branch, tag or remote. What stands in for the sheet
@@ -573,19 +580,22 @@ files too when git named one in the way — as `Gitter: before switching to b`, 
 merging b` or `Gitter: before pulling`. When the push reports a saved entry, Gitter runs the same action
 again from the start. It identifies the entry by reading Git’s shared stash tip.
 If two worktrees stash changes at the same time, the entry it observes can belong to the other
-worktree. Check the entry’s contents before applying it in that case. A pull does not fetch again because its fetch already worked, so
-the retry needs no network and a Fetch you start meanwhile does not stand in its way. It decides
-again from what the stash's reload read: still diverged from the same upstream, on the same
-branch, it runs the Merge or Rebase you had answered without asking again; a fast-forward now, or
-nothing to do, it does what a fresh pull would; on another branch or another upstream it asks.
-A fast-forward checks once more, just before it merges, that your branch has nothing the upstream
-lacks; if a fetch moved the upstream meanwhile, nothing is merged and the banner says to pull
-again and choose Merge or Rebase (the first pull's fast-forward checks the same). A notice,
-`Your changes are in stash "Gitter: before pulling".`, stays with an
-**Apply and Keep Stash** button. Your changes wait in the stash until you choose to apply
-them. If the push fails, produces an empty entry or leaves Gitter unable to confirm saved
-changes, the action stops and the banner says why. In the empty or unconfirmed case, it adds
-“The action was not retried.”
+worktree. Check the entry’s contents before applying it in that case.
+
+A Pull retry needs no second fetch. For a confirmed Merge or Rebase, Gitter checks the same
+branch, upstream and tips before stashing and again before retrying the chosen action. If the
+review is stale or Git cannot verify it, the banner asks you to run Pull again. If the stash
+was already saved, it stays in the Stashes list and the notice still offers **Apply and Keep
+Stash**.
+
+An automatic fast-forward retry decides from the reload after stashing. If the branches have
+diverged, it asks for a fresh Merge or Rebase confirmation. Just before a fast-forward
+merges, Gitter checks that your branch has no commits of its own relative to the upstream.
+If it finds divergence at that check, it stops and asks you to run Pull again.
+
+Your changes wait in the stash until you choose to apply them. If the push fails, produces
+an empty entry or leaves Gitter unable to confirm saved changes, the action stops and the
+banner says why. In the empty or unconfirmed case, it adds “The action was not retried.”
 
 ### Conflicts: resolve, continue, skip
 
