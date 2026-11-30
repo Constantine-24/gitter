@@ -439,7 +439,7 @@ struct GitLabReviewClient: HostedReviewClient {
     private func threadActions(_ threads: [Discussion], project: HostedProject, number: Int)
         -> [String: HostedThreadActions] {
         let threadCounts = Dictionary(threads.compactMap { thread in
-            thread.notes.first.map { (thread.id ?? String($0.id), 1) }
+            (thread.id ?? thread.notes.first.map { String($0.id) }).map { ($0, 1) }
         }, uniquingKeysWith: +)
         let noteCounts = Dictionary(threads.flatMap(\.notes).map { ($0.id, 1) }, uniquingKeysWith: +)
         return Dictionary(uniqueKeysWithValues: threads.compactMap { thread in

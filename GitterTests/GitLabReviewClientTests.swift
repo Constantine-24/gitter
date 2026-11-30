@@ -136,7 +136,9 @@ import Testing
                  {"id":"system","individual_note":false,"notes":[
                      {"id":50,"body":"System","system":true,"author":{"username":"bot"}},
                      \(Self.publishedNote(id: 51, body: "Reply after system"))
-                 ]}]
+                 ]},
+                 {"id":"duplicate","individual_note":false,"notes":[\(Self.publishedNote(id: 52, body: "Duplicate ID"))]},
+                 {"id":"duplicate","individual_note":false,"notes":[]}]
                 """),
             response(.metadata, Self.currentVersion), response(.approvals, Self.canApprove),
             response(.request, Self.requestJSON)
@@ -150,7 +152,7 @@ import Testing
                                                      id: .gitLab(discussionID: "thread", rootNoteID: 45)))
         #expect(actions.resolution == .init(gitHubThreadID: nil, isResolved: false, canResolve: true, canReopen: false))
         #expect(snapshot.threadActions["unresolved"]?.resolution == nil)
-        #expect(snapshot.discussions.map(\.id) == ["45", "46", "47", "48", "49", "51"])
+        #expect(snapshot.discussions.map(\.id) == ["45", "46", "47", "48", "49", "51", "52"])
     }
 
     @Test func postsExactlyOneDiscussionNoteAndRefusesQuickActions() async throws {

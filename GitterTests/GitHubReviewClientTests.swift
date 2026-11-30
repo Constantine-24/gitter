@@ -82,11 +82,60 @@ import Testing
 
         #expect(snapshot.discussions.map(\.id) == ["24", "20", "25"])
         let actions = try #require(snapshot.threadActions["20"])
+        let inline = HostedReviewInlineFeedback(snapshot: snapshot, drafts: [], provider: .gitHub)
+        #expect(inline.unavailableThreads.first(where: { $0.id == "20" })?.actions == actions)
+        #expect(inline.unavailableThreads.first(where: { $0.id == "99" })?.actions == nil)
         #expect(actions.target == HostedThreadTarget(project: project, number: 7, id: .gitHub(rootCommentID: 20)))
         #expect(snapshot.threadActions["99"] == nil)
         if status == 200 {
             #expect(actions.resolution == .init(gitHubThreadID: "thread-root", isResolved: false,
                                                 canResolve: true, canReopen: false))
+        } else {
+            #expect(actions.resolution == nil)
+        }
+    }
+
+    @Test(arguments: ["duplicate-thread", "duplicate-root", "missing-id", "no-permission", "rest-node-collision"])
+    func incompleteOrAmbiguousResolutionMetadataDoesNotAffectRestReply(mode: String) async throws {
+        let restRoot = comment.replacingOccurrences(of: #""id":20"#, with: #""id":20,"node_id":"rest-root""#)
+        let replyNode = mode == "rest-node-collision" ? "rest-root" : "rest-reply"
+        let restReply = #"{"id":24,"node_id":"\#(replyNode)","body":"Reply","path":"new.swift","commit_id":"\#(headSHA)","in_reply_to_id":20}"#
+        let thread = #"{"id":"thread-A","isResolved":false,"viewerCanResolve":true,"comments":{"nodes":[{"id":"rest-root"}]}}"#
+        let nodes: String
+        switch mode {
+        case "duplicate-thread":
+            nodes = thread + "," + thread.replacingOccurrences(of: "rest-root", with: "other-root")
+        case "duplicate-root":
+            nodes = thread + "," + thread.replacingOccurrences(of: "thread-A", with: "thread-B")
+        case "missing-id":
+            nodes = thread.replacingOccurrences(of: #""id":"thread-A","#, with: "")
+        case "no-permission":
+            nodes = thread.replacingOccurrences(of: #""viewerCanResolve":true,"#, with: "")
+        default:
+            nodes = thread
+        }
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: reviewer),
+            .init(path: "pulls/7", json: pull()),
+            .init(path: "pulls/7/files", page: 1, json: "[]"),
+            .init(path: "pulls/7/comments", page: 1, json: "[\(restRoot),\(restReply)]"),
+            .init(path: "pulls/7/reviews", page: 1, json: "[]"),
+            .init(method: "POST", path: "graphql", json: """
+                {"data":{"viewer":{"databaseId":42},"repository":{"nameWithOwner":"upstream/project","pullRequest":{
+                    "number":7,"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[\(nodes)]}
+                }}}}
+                """),
+            .init(path: "pulls/7", json: pull()),
+        ])
+
+        let snapshot = try await fixture.client.snapshot(in: project, number: 7)
+        let actions = try #require(snapshot.threadActions["20"])
+
+        #expect(actions.target.id == .gitHub(rootCommentID: 20))
+        #expect(!actions.canSetResolved(true))
+        #expect(!actions.canSetResolved(false))
+        if mode == "no-permission" {
+            #expect(actions.resolution?.isResolved == false)
         } else {
             #expect(actions.resolution == nil)
         }

@@ -47,7 +47,7 @@ struct GitHubReviewClient: HostedReviewClient {
         }
         var threadActions: [String: HostedThreadActions] = [:]
         if after.isOpen, after.base.repo?.permissions?.pull != false {
-            let nodeCounts = Dictionary(roots.compactMap(\.nodeID).map { ($0, 1) }, uniquingKeysWith: +)
+            let nodeCounts = Dictionary(comments.compactMap(\.nodeID).map { ($0, 1) }, uniquingKeysWith: +)
             for root in roots {
                 let resolution = root.nodeID.flatMap { nodeCounts[$0] == 1 ? metadata[$0] : nil }
                 threadActions[String(root.id)] = HostedThreadActions(
