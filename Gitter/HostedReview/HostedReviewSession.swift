@@ -110,7 +110,7 @@ final class HostedReviewSession {
     var snapshot: HostedReviewSnapshot? { loaded?.snapshot }
     var drafts: [HostedDraft] { project?.provider == .gitHub ? local.drafts : loaded?.remoteDrafts ?? [] }
     var recoveryDrafts: [HostedDraft] { local.recoveryDrafts ?? [] }
-    var replyRecovery: HostedReplyRecovery? { local.replyRecovery }
+    var replyRecoveries: [HostedReplyRecovery] { local.replyRecoveries ?? [] }
     var selectedFile: HostedFile? {
         snapshot?.files.first { Data($0.displayPath.utf8) == selectedPath }
     }
@@ -357,12 +357,15 @@ final class HostedReviewSession {
         }
     }
 
-    func clearReplyRecovery() {
-        guard allowsWrite(), !isReading, canNavigate, let target, let displayed = replyRecovery else { return }
+    func clearReplyRecovery(_ id: UUID) {
+        guard allowsWrite(), !isReading, canNavigate, let target,
+              let displayed = replyRecoveries.first(where: { $0.id == id }) else { return }
         updateLocal(for: target) { record in
-            guard let current = record.replyRecovery, current.target == displayed.target,
-                  sameText(current.body, displayed.body) else { throw HostedReviewError.threadChanged }
-            record.replyRecovery = nil
+            guard var copies = record.replyRecoveries, let index = copies.firstIndex(where: { $0.id == id }),
+                  copies[index].target == displayed.target, sameText(copies[index].body, displayed.body)
+            else { throw HostedReviewError.threadChanged }
+            copies.remove(at: index)
+            record.replyRecoveries = copies.isEmpty ? nil : copies
         }
     }
 
@@ -646,11 +649,15 @@ final class HostedReviewSession {
         reply: HostedReplyRecovery? = nil
     ) throws {
         var marked = record
-        let attempt = UUID()
+        let attempt = reply?.id ?? UUID()
         marked.uncertainty = attempt
         marked.writeGeneration = attempt
         recordRecovery(drafts, in: &marked)
-        if let reply { marked.replyRecovery = reply }
+        if let reply {
+            var copies = marked.replyRecoveries ?? []
+            copies.append(reply)
+            marked.replyRecoveries = copies
+        }
         try saveLocal(marked, for: target)
         reconciledUncertainty = nil
     }
@@ -729,7 +736,7 @@ final class HostedReviewSession {
             let outcome: ThreadOutcome
             switch operation {
             case let .reply(text):
-                recovery = HostedReplyRecovery(target: actions.target, body: text)
+                recovery = HostedReplyRecovery(id: UUID(), target: actions.target, body: text)
                 outcome = .replyPosted
             case let .setResolved(desired):
                 guard actions.resolution == displayed.resolution, actions.canSetResolved(desired) else {

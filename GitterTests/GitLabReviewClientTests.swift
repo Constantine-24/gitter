@@ -199,6 +199,59 @@ import Testing
         #expect(body.count == 1)
     }
 
+    @Test(arguments: ["legacy", "current", "inconsistent", "unknown"])
+    func derivesGitLabDiscussionStateFromAllResolvableNotes(mode: String) async throws {
+        let root = Self.resolvableNote(id: 45, resolved: true)
+        let reply = Self.resolvableNote(id: 46, resolved: mode == "unknown" ? nil : false)
+        let individual = Self.publishedNote(id: 47, body: "Non-resolvable note")
+            .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":false"#)
+        let system = Self.publishedNote(id: 48, body: "System note")
+            .replacingOccurrences(of: #""system":false"#, with: #""system":true"#)
+        let metadata = switch mode {
+        case "current": #","resolvable":true,"resolved":false"#
+        case "inconsistent": #","resolvable":true,"resolved":true"#
+        default: ""
+        }
+        let fixture = GitLabFixture([
+            response(.request, Self.requestJSON), response(.diffs, Self.diffJSON.array),
+            response(.discussions, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(reply),\#(individual),\#(system)]\#(metadata)}"#.array),
+            response(.metadata, Self.currentVersion), response(.approvals, Self.canApprove),
+            response(.request, Self.requestJSON)
+        ])
+
+        let actions = try #require(try await fixture.client.snapshot(in: Self.project, number: 4).threadActions["thread"])
+        if mode == "legacy" || mode == "current" {
+            #expect(actions.resolution?.isResolved == false)
+            #expect(actions.canSetResolved(true))
+            #expect(!actions.canSetResolved(false))
+        } else {
+            #expect(actions.resolution == nil)
+        }
+    }
+
+    @Test(arguments: [false, true]) func refusesPartialGitLabResolutionEvenWhenRootMatches(desired: Bool) async throws {
+        let actions = HostedThreadActions(
+            target: .init(project: Self.project, number: 4, id: .gitLab(discussionID: "thread", rootNoteID: 45)),
+            resolution: .init(gitHubThreadID: nil, isResolved: !desired, canResolve: desired, canReopen: !desired))
+        let root = Self.resolvableNote(id: 45, resolved: desired)
+        let partial = Self.resolvableNote(id: 46, resolved: !desired)
+        let complete = Self.resolvableNote(id: 46, resolved: desired)
+        let fixture = GitLabFixture([
+            response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(partial)]}"#),
+            response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(complete)],"resolved":\#(!desired)}"#),
+            response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(complete)],"resolved":\#(desired)}"#),
+        ])
+
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        }
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        }
+        try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        #expect(await fixture.mutations().map(\.method) == ["PUT", "PUT", "PUT"])
+    }
+
     @Test func rejectsSnapshotWhenTargetRevisionChangesWithSameHead() async throws {
         let moved = Self.requestJSON.replacingOccurrences(of: Self.start, with: String(repeating: "d", count: 40))
         let fixture = GitLabFixture([
@@ -634,6 +687,12 @@ import Testing
             response(.approvals, canApprove), response(.user, #"{"id":12,"username":"reviewer"}"#),
             response(.drafts, serverDrafts), response(.request, requestJSON), discussion(previousNotes)
         ]
+    }
+
+    private static func resolvableNote(id: Int, resolved: Bool?) -> String {
+        let state = resolved.map { #","resolved":\#($0)"# } ?? ""
+        return publishedNote(id: id, body: "Discussion note")
+            .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":true\#(state)"#)
     }
 
     private static func publishedNote(id: Int, body: String, inline: Bool = false, authorID: Int = 12) -> String {

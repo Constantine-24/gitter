@@ -65,7 +65,7 @@ struct GitLabReviewClient: HostedReviewClient {
             guard response.status == 200, let discussion = try? decode(Discussion.self, response.data),
                   discussion.id == discussionID, discussion.individualNote == false,
                   let root = discussion.notes.first, root.id == rootNoteID, root.system == false,
-                  root.resolvable == true, root.resolved == desired
+                  discussion.resolvableNoteStates?.allSatisfy({ $0 == desired }) == true
             else { throw HostedReviewError.ambiguous }
         }
     }
@@ -446,10 +446,11 @@ struct GitLabReviewClient: HostedReviewClient {
             guard let id = thread.id, Discussion.validID(id), threadCounts[id] == 1,
                   thread.individualNote == false, let root = thread.notes.first,
                   root.id > 0, noteCounts[root.id] == 1, root.system == false else { return nil }
-            let resolution = root.resolvable == true ? root.resolved.map { isResolved in
-                HostedThreadActions.Resolution(gitHubThreadID: nil, isResolved: isResolved,
+            let resolution = thread.resolvableNoteStates.map { states in
+                let isResolved = states.allSatisfy { $0 }
+                return HostedThreadActions.Resolution(gitHubThreadID: nil, isResolved: isResolved,
                                                canResolve: !isResolved, canReopen: isResolved)
-            } : nil
+            }
             return (id, HostedThreadActions(
                 target: .init(project: project, number: number, id: .gitLab(discussionID: id, rootNoteID: root.id)),
                 resolution: resolution))
@@ -696,6 +697,26 @@ private extension GitLabReviewClient {
         let id: String?
         let individualNote: Bool?
         let notes: [Note]
+        let resolvable: Bool?
+        let resolved: Bool?
+
+        var resolvableNoteStates: [Bool]? {
+            var states: [Bool] = []
+            var seen = Set<Int>()
+            for note in notes where note.system != true {
+                guard note.system == false, note.id > 0, seen.insert(note.id).inserted,
+                      let isResolvable = note.resolvable else { return nil }
+                if isResolvable {
+                    guard let state = note.resolved else { return nil }
+                    states.append(state)
+                } else if note.resolved == true {
+                    return nil
+                }
+            }
+            guard !states.isEmpty, resolvable != false else { return nil }
+            if let resolved, resolved != states.allSatisfy({ $0 }) { return nil }
+            return states
+        }
 
         static func validID(_ id: String) -> Bool { id.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil }
     }

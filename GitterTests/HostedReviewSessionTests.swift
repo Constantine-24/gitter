@@ -28,7 +28,7 @@ struct HostedReviewSessionTests {
         #expect(await client.threadWrites == [.reply(reply)])
         #expect(first.needsReconciliation)
         #expect(first.threadReply == nil)
-        #expect(first.replyRecovery?.body.utf8.elementsEqual(reply.utf8) == true)
+        #expect(first.replyRecoveries.first?.body.utf8.elementsEqual(reply.utf8) == true)
         #expect(first.verdict == .approve)
 
         let restarted = try makeSession(client: client, services: services)
@@ -36,7 +36,7 @@ struct HostedReviewSessionTests {
         await client.failNextSnapshot()
         restarted.selectRequest(1)
         await restarted.readTask?.value
-        #expect(restarted.replyRecovery?.body.utf8.elementsEqual(reply.utf8) == true)
+        #expect(restarted.replyRecoveries.first?.body.utf8.elementsEqual(reply.utf8) == true)
         #expect(restarted.needsReconciliation)
         #expect(!restarted.reconciled)
         restarted.acknowledgeReconciliation()
@@ -52,7 +52,7 @@ struct HostedReviewSessionTests {
         #expect(await client.threadWrites == [.reply(reply)])
         restarted.acknowledgeReconciliation()
         #expect(!restarted.needsReconciliation)
-        #expect(restarted.replyRecovery?.body.utf8.elementsEqual(reply.utf8) == true)
+        #expect(restarted.replyRecoveries.first?.body.utf8.elementsEqual(reply.utf8) == true)
         #expect(restarted.summary == "Existing summary")
         #expect(restarted.drafts.map(\.body) == ["Existing draft"])
         #expect(await client.threadWrites == [.reply(reply)])
@@ -61,6 +61,68 @@ struct HostedReviewSessionTests {
         let newComposer = try #require(restarted.threadReply)
         #expect(await restarted.postThreadReply("Deliberate new reply", presented: newComposer))
         #expect(await client.threadWrites == [.reply(reply), .reply("Deliberate new reply")])
+    }
+
+    @Test func keepsEachUncertainReplyInOrderAndClearsOnlyTheChosenCopy() async throws {
+        let client = SessionReviewClient()
+        let services = makeServices(client: client)
+        let first = try makeSession(client: client, services: services)
+        await first.readTask?.value
+        first.selectRequest(1)
+        await first.readTask?.value
+
+        let firstThread = try #require(first.snapshot?.threadActions["17"])
+        let secondThread = try #require(first.snapshot?.threadActions["25"])
+        first.beginThreadReply(to: firstThread)
+        let firstEditor = try #require(first.threadReply)
+        await client.completeThreadWrite(with: .ambiguous)
+        #expect(!(await first.postThreadReply("First copy", presented: firstEditor)))
+        let firstID = try #require(first.replyRecoveries.first?.id)
+
+        first.refresh()
+        await first.readTask?.value
+        try #require(first.reconciled)
+        first.acknowledgeReconciliation()
+        first.beginThreadReply(to: secondThread)
+        let secondEditor = try #require(first.threadReply)
+        await client.completeThreadWrite(with: .ambiguous)
+        #expect(!(await first.postThreadReply("Second copy", presented: secondEditor)))
+        let secondID = try #require(first.replyRecoveries.last?.id)
+        #expect(firstID != secondID)
+        #expect(await client.threadWrites == [.reply("First copy"), .reply("Second copy")])
+
+        let restarted = try makeSession(client: client, services: services)
+        await restarted.readTask?.value
+        restarted.selectRequest(1)
+        await restarted.readTask?.value
+        #expect(restarted.replyRecoveries.map(\.id) == [firstID, secondID])
+        #expect(restarted.replyRecoveries.map(\.target) == [firstThread.target, secondThread.target])
+        #expect(restarted.replyRecoveries.map(\.body) == ["First copy", "Second copy"])
+        try #require(restarted.reconciled)
+        restarted.clearReplyRecovery(firstID)
+        #expect(restarted.replyRecoveries.map(\.id) == [firstID, secondID])
+        restarted.acknowledgeReconciliation()
+
+        restarted.beginThreadReply(to: secondThread)
+        let thirdEditor = try #require(restarted.threadReply)
+        #expect(await restarted.postThreadReply("Successful new post", presented: thirdEditor))
+        #expect(restarted.replyRecoveries.map(\.id) == [firstID, secondID])
+        restarted.beginThreadReply(to: firstThread)
+        let fourthEditor = try #require(restarted.threadReply)
+        await client.completeThreadWrite(with: .permissionDenied)
+        #expect(!(await restarted.postThreadReply("Refused new post", presented: fourthEditor)))
+        #expect(restarted.replyRecoveries.map(\.id) == [firstID, secondID])
+        restarted.cancelThreadReply(fourthEditor)
+
+        restarted.clearReplyRecovery(firstID)
+        #expect(restarted.replyRecoveries.map(\.id) == [secondID])
+        #expect(restarted.replyRecoveries.map(\.body) == ["Second copy"])
+        #expect(await client.threadWrites == [
+            .reply("First copy"), .reply("Second copy"), .reply("Successful new post"), .reply("Refused new post"),
+        ])
+        restarted.refresh()
+        await restarted.readTask?.value
+        #expect(restarted.replyRecoveries.map(\.id) == [secondID])
     }
 
     @Test func threadWriteSharesGateAndConfirmedOutcomeSurvivesFailedRefresh() async throws {
@@ -166,7 +228,7 @@ struct HostedReviewSessionTests {
         let record = try JSONDecoder().decode(HostedDraftRecord.self, from: data)
         #expect(record.drafts.first?.body.utf8.elementsEqual("Existing **draft** e\u{301}".utf8) == true)
         #expect(record.summary.utf8.elementsEqual("Existing e\u{301} summary".utf8))
-        #expect(record.replyRecovery == nil)
+        #expect(record.replyRecoveries == nil)
     }
 
     @Test func unsettledSummaryKeepsItsRequestUntilResolved() async throws {
@@ -1172,7 +1234,10 @@ private actor SessionReviewClient: HostedReviewClient {
             threadActions: ["17": HostedThreadActions(
                 target: .init(project: project, number: number, id: .gitHub(rootCommentID: threadRoot)),
                 resolution: .init(gitHubThreadID: "graph-thread", isResolved: threadResolved,
-                                  canResolve: !threadResolved, canReopen: threadResolved))])
+                                  canResolve: !threadResolved, canReopen: threadResolved)),
+                "25": HostedThreadActions(
+                    target: .init(project: project, number: number, id: .gitHub(rootCommentID: 25)),
+                    resolution: nil)])
     }
 
     func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {
