@@ -355,6 +355,45 @@ import Testing
         #expect(DiagnosticRedaction.address("https://u:p@", preservingSSHLogin: true) == nil)
     }
 
+    @Test func explicitTransportUsesTheInnerURLForBothAddressPolicies() {
+        let raw = "https::https://alice:synthetic-marker@example.invalid/r"
+        let kept = "https::https://example.invalid/r"
+        #expect(DiagnosticRedaction.address(raw) == kept)
+        #expect(DiagnosticRedaction.address(raw, preservingSSHLogin: true) == kept)
+        #expect(DiagnosticRedaction.address("ssh::ssh://git@example.invalid/r", preservingSSHLogin: true)
+                == "ssh::ssh://git@example.invalid/r")
+        #expect(DiagnosticRedaction.prose("fatal: '\(raw)'") == "fatal: '\(kept)'")
+    }
+
+    @Test func diagnosticLabelsWithoutSpaceKeepTheirPrefix() {
+        #expect(DiagnosticRedaction.prose("see URL:https://u:synthetic-marker@example.invalid/r next")
+                == "see URL:https://example.invalid/r next")
+        #expect(DiagnosticRedaction.prose("see URL:https://example.invalid/r?notify=a@b next")
+                == "see URL:https://example.invalid/r?notify=a@b next")
+    }
+
+    @Test func anApparentPortMayBePartOfMalformedUserinfo() {
+        let raw = "https://alice:1234/secret-part@example.invalid/repo"
+        #expect(DiagnosticRedaction.address(raw) == nil)
+        #expect(DiagnosticRedaction.address(raw, preservingSSHLogin: true) == nil)
+        #expect(DiagnosticRedaction.prose("fatal: \(raw)") == "fatal: [redacted address]")
+        for unambiguous in [
+            "https://localhost:1234/team@2024/repo",
+            "https://example.invalid:1234/part/icon@2x.png",
+            "https://localhost:1234/r?notify=person@example.invalid",
+        ] {
+            #expect(DiagnosticRedaction.address(unambiguous) == unambiguous)
+        }
+    }
+
+    @Test func unmatchedDelimitersAndTransparentRunsKeepExactProse() {
+        let prefix = String(repeating: "<", count: 4_096) + String(repeating: "'x", count: 4_096) + " "
+        let suffix = " " + String(repeating: "\u{301}", count: 8_192)
+        let raw = prefix + "https://u:synthetic-marker@example.invalid/r" + suffix
+        let expected = prefix + "https://example.invalid/r" + suffix
+        #expect(DiagnosticRedaction.prose(raw).unicodeScalars.elementsEqual(expected.unicodeScalars))
+    }
+
     @Test func boundedProseRedactsMultipleAddressesAndKeepsSeparators() {
         let words = "from 'https://u:p ss@example.invalid/r';  to https://u:p(ss)@other.invalid/r?notify=a@b\tand 'https://u:p/ss@example.invalid/r'\n"
         #expect(RemoteFailureParser.redactingCredentials(words) ==

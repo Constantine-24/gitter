@@ -307,6 +307,24 @@ final class RecordingLog: CommandLog {
         #expect(entry(stderr: stderr).stderr == stderr)
     }
 
+    @Test func failingStderrKeepsSGRBoundariesWithoutKeepingUserinfo() {
+        let red = "\u{1B}[38;5;196m"
+        let reset = "\u{1B}[0m"
+        let words = "fatal: \(red)https://u:synthetic-marker@example.invalid\(reset) refused"
+        #expect(entry(stderr: words).stderr == "fatal: \(red)https://example.invalid\(reset) refused")
+        #expect(entry(stderr: "fatal:\(red)https://u:synthetic-marker@example.invalid/r\(reset)").stderr
+                == "fatal:\(red)https://example.invalid/r\(reset)")
+        #expect(entry(stderr: "fatal: https://synthetic-marker\(red),part@example.invalid/r").stderr
+                == "fatal: https://example.invalid/r")
+    }
+
+    @Test func aTransportWrapperKeepsItsTransportAndDropsInnerUserinfo() {
+        let raw = "https::https://alice:synthetic-marker@example.invalid/r"
+        let kept = "https::https://example.invalid/r"
+        #expect(entry(arguments: ["remote", "add", "origin", raw]).arguments.last == kept)
+        #expect(entry(stderr: "fatal: \(raw)").stderr == "fatal: \(kept)")
+    }
+
     @Test func gitsPathspecMessageKeepsTheAddressLikePath() {
         let words = "error: pathspec 'a:b@c.txt' did not match any file(s) known to git"
         #expect(entry(stderr: words).stderr == words)

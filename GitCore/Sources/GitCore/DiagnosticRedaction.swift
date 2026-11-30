@@ -11,19 +11,20 @@ public enum DiagnosticRedaction {
               let start = scalars.firstIndex(where: { !$0.properties.isWhitespace && !isTransparent($0) }),
               scalars[start] != "/"
         else { return value }
-        if let end = schemeEnd(in: scalars, startingAt: start) {
-            return url(scalars, authorityStart: end, preservingSSHLogin: preservingSSHLogin)
+        if let remote = remoteURL(in: scalars, startingAt: start) {
+            return url(scalars, schemeStart: remote.scheme, authorityStart: remote.authority,
+                       preservingSSHLogin: preservingSSHLogin)
         }
         guard !"./~".unicodeScalars.contains(scalars[start]) else { return value }
         return scp(scalars, preservingSSHLogin: preservingSSHLogin)
     }
 
-    private static func url(_ scalars: [Unicode.Scalar], authorityStart: Int,
+    private static func url(_ scalars: [Unicode.Scalar], schemeStart: Int, authorityStart: Int,
                             preservingSSHLogin: Bool) -> String? {
         let start = skipMarks(in: scalars, at: authorityStart)
         let end = scalars[start...].firstIndex { "/?\u{23}".unicodeScalars.contains($0) } ?? scalars.count
         let authority = scalars[start..<end]
-        let scheme = string(scalars[..<authorityStart].filter {
+        let scheme = string(scalars[schemeStart..<authorityStart].filter {
             !isTransparent($0) && !$0.properties.isWhitespace
         }.dropLast(3)).lowercased()
         if authority.isEmpty, scheme == "file" { return string(scalars) }
@@ -34,8 +35,10 @@ public enum DiagnosticRedaction {
 
         // A later @domain can mark the end of malformed userinfo when the apparent host
         // has no domain of its own. Look through the path, stopping before a query or fragment.
-        if let at, !host.contains("."), !host.contains("["), end < scalars.count,
-           scalars[start..<at].contains(":"), hasAnotherHost(in: scalars, after: end) {
+        let possiblePassword = at.map { scalars[start..<$0].contains(":") }
+            ?? (host.contains(":") && end < scalars.count && scalars[end] == "/")
+        if possiblePassword, !host.contains("."), !host.contains("["), end < scalars.count,
+           hasAnotherHost(in: scalars, after: end) {
             return nil
         }
 
@@ -152,16 +155,22 @@ public enum DiagnosticRedaction {
     }
 
     private static func redactedText(_ line: [Unicode.Scalar]) -> String {
+        let closers = QuoteClosers(line)
         var result = String.UnicodeScalarView()
         var index = 0
         while index < line.count {
             let start = skipMarks(in: line, at: index)
+            if let end = sgrEnd(in: line, startingAt: start) {
+                result.append(contentsOf: line[index..<end])
+                index = end
+                continue
+            }
             if start < line.count, "'\"<".unicodeScalars.contains(line[start]) {
                 let opener = line[start]
                 let body = skipMarks(in: line, at: start + 1)
-                if let end = quoteEnd(in: line, startingAt: body, closing: opener == "<" ? ">" : opener) {
+                if let end = quoteEnd(in: line, startingAt: body, closing: opener == "<" ? ">" : opener, using: closers) {
                     let raw = line[body..<end]
-                    let pathField = schemeEnd(in: line, startingAt: body) == nil && isPathField(line[..<start])
+                    let pathField = proseURL(in: line, startingAt: body) == nil && isPathField(line[..<start])
                     let kept = pathField ? string(raw) : redactedQuote(in: line, startingAt: body, endingAt: end)
                     if pathField || kept != string(raw) {
                         result.append(contentsOf: line[index..<body])
@@ -172,13 +181,15 @@ public enum DiagnosticRedaction {
                     }
                 }
             }
-            if let authority = schemeEnd(in: line, startingAt: start) {
-                let end = urlEnd(in: line, startingAt: authority)
-                result.append(contentsOf: line[index..<start])
-                result.append(contentsOf: (address(string(line[start..<end])) ?? redactedAddress).unicodeScalars)
+            if let url = proseURL(in: line, startingAt: start) {
+                let end = urlEnd(in: line, startingAt: url.authority)
+                result.append(contentsOf: line[index..<url.start])
+                result.append(contentsOf: (address(string(line[url.start..<end])) ?? redactedAddress).unicodeScalars)
                 index = end
             } else if start < line.count, !proseDelimiter(line[start]), !controlPrecedesScheme(in: line, at: start) {
-                let plainEnd = line[start...].firstIndex(where: proseDelimiter) ?? line.count
+                let plainEnd = line[start...].indices.first {
+                    proseDelimiter(line[$0]) || sgrEnd(in: line, startingAt: $0) != nil
+                } ?? line.count
                 let end = scpEnd(in: line, start: start, plainEnd: plainEnd)
                 let word = string(line[start..<end])
                 let kept = address(word) ?? redactedAddress
@@ -186,8 +197,9 @@ public enum DiagnosticRedaction {
                 result.append(contentsOf: kept.unicodeScalars)
                 index = end
             } else {
-                result.append(line[index])
-                index += 1
+                let end = min(start + 1, line.count)
+                result.append(contentsOf: line[index..<end])
+                index = end
             }
         }
         return String(result)
@@ -217,16 +229,42 @@ public enum DiagnosticRedaction {
         }
     }
 
-    private static func quoteEnd(in scalars: [Unicode.Scalar], startingAt start: Int, closing: Unicode.Scalar) -> Int? {
+    // Index literal closing candidates once so an unmatched opener does not rescan the line.
+    private struct QuoteClosers {
+        private var offsets: [Unicode.Scalar: [Int]] = [:]
+
+        init(_ scalars: [Unicode.Scalar]) {
+            for index in scalars.indices where "'\">".unicodeScalars.contains(scalars[index]) {
+                let next = skipMarks(in: scalars, at: index + 1)
+                if next == scalars.count || proseDelimiter(scalars[next])
+                    || ",;.:!?".unicodeScalars.contains(scalars[next])
+                    || sgrEnd(in: scalars, startingAt: next) != nil {
+                    offsets[scalars[index], default: []].append(index)
+                }
+            }
+        }
+
+        func candidates(for closing: Unicode.Scalar, startingAt start: Int) -> ArraySlice<Int> {
+            let positions = offsets[closing, default: []]
+            var lower = positions.startIndex
+            var upper = positions.endIndex
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2
+                if positions[middle] < start { lower = middle + 1 } else { upper = middle }
+            }
+            return positions[lower...]
+        }
+    }
+
+    private static func quoteEnd(in scalars: [Unicode.Scalar], startingAt start: Int,
+                                 closing: Unicode.Scalar, using closers: QuoteClosers) -> Int? {
+        let candidates = closers.candidates(for: closing, startingAt: start)
+        guard !candidates.isEmpty else { return nil }
         let body = afterQuotePadding(in: scalars[start...])
-        let authority = schemeEnd(in: scalars, startingAt: body)
-        return scalars[start...].indices.first { index in
-            guard scalars[index] == closing else { return false }
+        let authority = remoteURL(in: scalars, startingAt: body)?.authority
+        return candidates.first { index in
             let next = skipMarks(in: scalars, at: index + 1)
             guard next < scalars.count else { return true }
-            guard proseDelimiter(scalars[next]) || ",;.:!?".unicodeScalars.contains(scalars[next]) else {
-                return false
-            }
             guard let authority, index >= authority else { return true }
             let hasHost = urlHasHost(in: scalars, startingAt: authority, endingAt: index)
             if hasHost, scalars[authority..<index].contains(where: { "/?\u{23}".unicodeScalars.contains($0) }) {
@@ -240,7 +278,7 @@ public enum DiagnosticRedaction {
             if hasHost, tail.endIndex == scalars.count || scalars[tail.endIndex] != closing { return true }
             let candidate = tail.drop(while: { ",;.:!?".unicodeScalars.contains($0) })
             guard let first = candidate.first, !"'\"<".unicodeScalars.contains(first),
-                  schemeEnd(in: scalars, startingAt: candidate.startIndex) == nil
+                  proseURL(in: scalars, startingAt: candidate.startIndex) == nil
             else { return true }
             // A slash can be part of malformed userinfo before any host is visible.
             let userinfo = hasHost ? candidate.prefix { !"/?\u{23}".unicodeScalars.contains($0) } : candidate
@@ -251,7 +289,8 @@ public enum DiagnosticRedaction {
     static func quotedAddress(in text: Substring) -> String? {
         let scalars = Array(text.unicodeScalars)
         guard let open = scalars.firstIndex(of: "'"),
-              let close = quoteEnd(in: scalars, startingAt: open + 1, closing: "'") else { return nil }
+              let close = quoteEnd(in: scalars, startingAt: open + 1, closing: "'", using: QuoteClosers(scalars))
+        else { return nil }
         let start = open + 1
         let end = quotedURLBoundary(in: scalars, startingAt: start, endingAt: close)?.end ?? close
         return address(string(scalars[start..<end])) ?? redactedAddress
@@ -275,13 +314,14 @@ public enum DiagnosticRedaction {
     private static func quotedURLBoundary(in scalars: [Unicode.Scalar], startingAt start: Int,
                                           endingAt end: Int) -> (end: Int, next: Int)? {
         let body = afterQuotePadding(in: scalars[start..<end])
-        guard let authority = schemeEnd(in: scalars, startingAt: body), authority < end else { return nil }
+        guard let authority = remoteURL(in: scalars, startingAt: body)?.authority,
+              authority < end else { return nil }
         var firstSeparator: Int?
         var cursor = authority
         while cursor < end {
             if scalars[cursor].properties.isWhitespace || ",;".unicodeScalars.contains(scalars[cursor]) {
                 let next = afterQuotePadding(in: scalars[(cursor + 1)..<end])
-                if next < end, schemeEnd(in: scalars, startingAt: next) != nil {
+                if next < end, proseURL(in: scalars, startingAt: next) != nil {
                     return (firstSeparator ?? cursor, next)
                 }
                 if firstSeparator == nil, urlHasHost(in: scalars, startingAt: authority, endingAt: cursor) {
@@ -322,7 +362,16 @@ public enum DiagnosticRedaction {
         var end = start
         while end < scalars.count, !scalars[end].properties.isWhitespace {
             if ",;)]'\">".unicodeScalars.contains(scalars[end]),
-               schemeEnd(in: scalars, startingAt: end + 1) != nil { break }
+               proseURL(in: scalars, startingAt: end + 1) != nil { break }
+            if var afterSGR = sgrEnd(in: scalars, startingAt: end) {
+                while let next = sgrEnd(in: scalars, startingAt: afterSGR) { afterSGR = next }
+                let afterClosing = scalars[afterSGR...].drop(while: { "')\">]".unicodeScalars.contains($0) }).startIndex
+                let endsAddress = afterClosing == scalars.count || scalars[afterClosing].properties.isWhitespace
+                    || proseURL(in: scalars, startingAt: afterSGR) != nil
+                if endsAddress, urlHasHost(in: scalars, startingAt: start, endingAt: end) { break }
+                end = afterSGR
+                continue
+            }
             // Keep embedded controls inside userinfo unless the prefix already has a host
             // and another scheme starts immediately after the control.
             if controlPrecedesScheme(in: scalars, at: end),
@@ -337,14 +386,49 @@ public enum DiagnosticRedaction {
 
     private static func controlPrecedesScheme(in scalars: [Unicode.Scalar], at index: Int) -> Bool {
         scalars[index].properties.generalCategory == .control
-            && schemeEnd(in: scalars, startingAt: index + 1) != nil
+            && proseURL(in: scalars, startingAt: index + 1) != nil
     }
 
     private static func proseDelimiter(_ scalar: Unicode.Scalar) -> Bool {
         scalar.properties.isWhitespace || "=;'\"<>()[],\u{60}".unicodeScalars.contains(scalar)
     }
 
-    private static func schemeEnd(in scalars: [Unicode.Scalar], startingAt start: Int) -> Int? {
+    // An explicit Git transport can wrap a URL, as in https::https://host/repo.
+    private static func remoteURL(in scalars: [Unicode.Scalar], startingAt start: Int)
+        -> (scheme: Int, authority: Int)? {
+        var scheme = start
+        while let afterSGR = sgrEnd(in: scalars, startingAt: scheme) { scheme = afterSGR }
+        if let authority = schemeEnd(in: scalars, startingAt: scheme) { return (scheme, authority) }
+        guard let colon = schemeColon(in: scalars, startingAt: scheme) else { return nil }
+        let second = skipMarks(in: scalars, at: colon + 1)
+        guard second < scalars.count, scalars[second] == ":" else { return nil }
+        let inner = skipMarks(in: scalars, at: second + 1)
+        guard let authority = schemeEnd(in: scalars, startingAt: inner) else { return nil }
+        return (inner, authority)
+    }
+
+    private static func proseURL(in scalars: [Unicode.Scalar], startingAt start: Int)
+        -> (start: Int, authority: Int)? {
+        if let remote = remoteURL(in: scalars, startingAt: start) { return (start, remote.authority) }
+        guard let colon = schemeColon(in: scalars, startingAt: start) else { return nil }
+        let afterLabel = skipMarks(in: scalars, at: colon + 1)
+        guard let remote = remoteURL(in: scalars, startingAt: afterLabel) else { return nil }
+        return (afterLabel, remote.authority)
+    }
+
+    // Keep a full ANSI Select Graphic Rendition sequence together as a prose boundary.
+    private static func sgrEnd(in scalars: [Unicode.Scalar], startingAt start: Int) -> Int? {
+        guard start < scalars.count else { return nil }
+        var index = start + 1
+        if scalars[start] != "\u{9B}" {
+            guard scalars[start] == "\u{1B}", index < scalars.count, scalars[index] == "[" else { return nil }
+            index += 1
+        }
+        while index < scalars.count, (0x30...0x3F).contains(scalars[index].value) { index += 1 }
+        return index < scalars.count && scalars[index] == "m" ? index + 1 : nil
+    }
+
+    private static func schemeColon(in scalars: [Unicode.Scalar], startingAt start: Int) -> Int? {
         guard start < scalars.count, isASCIILetter(scalars[start]) else { return nil }
         var index = start + 1
         while index < scalars.count,
@@ -352,6 +436,11 @@ public enum DiagnosticRedaction {
                 || "+.-".unicodeScalars.contains(scalars[index]) || isTransparent(scalars[index]) {
             index += 1
         }
+        return index < scalars.count && scalars[index] == ":" ? index : nil
+    }
+
+    private static func schemeEnd(in scalars: [Unicode.Scalar], startingAt start: Int) -> Int? {
+        guard var index = schemeColon(in: scalars, startingAt: start) else { return nil }
         for (offset, separator) in "://".unicodeScalars.enumerated() {
             guard index < scalars.count, scalars[index] == separator else { return nil }
             index += 1
