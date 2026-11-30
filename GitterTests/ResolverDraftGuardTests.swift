@@ -566,7 +566,8 @@ import Testing
         let repo = try Fixture.stoppedMerge()
         defer { repo.remove() }
         let recorder = HiddenWindowRecorder()
-        let test = TestRegistry(hiddenWindows: recorder.environment)
+        let events = RecordingEventLog()
+        let test = TestRegistry(hiddenWindows: recorder.environment, eventLog: events.eventLog)
         defer { test.remove() }
         let (store, backend, window) = await HiddenWindowTests.attachedStore(repo, in: test)
         defer { await releaseAndSettle([backend], [store]) }
@@ -589,7 +590,10 @@ import Testing
         let gate = try await hideWhileStaging("c.txt")
         #expect(recorder.closeQuestions.isEmpty, "a hide asks nothing")
         gate.release()
-        await waitUntil("the final close's question") { !recorder.closeQuestions.isEmpty || !recorder.closed.isEmpty }
+        await waitUntil("the final close's disposition") {
+            !recorder.closeQuestions.isEmpty || !recorder.closed.isEmpty
+                || events.lines.contains { $0.hasPrefix("hidden window kept for pending quit:") }
+        }
         try #require(recorder.closeQuestions.count == 1)
         #expect(recorder.closeQuestions.first?.window == nil, "app-modal: the window is out of sight")
         #expect(recorder.closeQuestions.first?.count == 1)
@@ -639,18 +643,24 @@ extension QuitFlowTests {
 
         @MainActor final class Questions {
             var titles: [String] = []
+            var details: [String] = []
             var buttons: [[String]] = []
             var answers: [@MainActor (NSApplication.ModalResponse) -> Void] = []
             var replies: [Bool] = []
+            var onReply: ((Bool) -> Void)?
 
             var environment: QuitGuard.Environment {
                 QuitGuard.Environment(
                     present: { alert, _, answer in
                         self.titles.append(alert.messageText)
+                        self.details.append(alert.informativeText)
                         self.buttons.append(alert.buttons.map(\.title))
                         self.answers.append(answer)
                     },
-                    reply: { self.replies.append($0) })
+                    reply: { reply in
+                        self.replies.append(reply)
+                        self.onReply?(reply)
+                    })
             }
         }
 
@@ -665,6 +675,148 @@ extension QuitFlowTests {
                     QuitGuard.environment = .live
                 }
             )
+        }
+
+        @Test(.timeLimit(.minutes(10)), arguments: [false, true])
+        func cancelingDeferredQuitKeepsTheHiddenDraftAfterItsTagPush(finishesUnderDraftQuestion: Bool) async throws {
+            let pushing = try ScratchRepo("pushing")
+            defer { pushing.remove() }
+            try HeldTransport.remoteOneCommitBehind(pushing)
+            let conflicted = try ResolverStoreTests.stoppedMerge()
+            defer { conflicted.remove() }
+            let bare = try conflicted.makeBareRemote()
+            try conflicted.git("remote", "add", "origin", bare.path)
+            try conflicted.git("tag", "review")
+            let tip = try conflicted.git("rev-parse", "HEAD").trimmingCharacters(in: .newlines)
+            let bytes = try ResolverStoreTests.file(conflicted, "a.txt")
+            let windows = HiddenWindowRecorder()
+            let events = RecordingEventLog()
+            let test = TestRegistry(hiddenWindows: windows.environment, eventLog: events.eventLog)
+            defer { test.remove() }
+            let (b, pushBackend, windowB) = await HiddenWindowTests.attachedStore(pushing, in: test)
+            let (a, tagBackend, windowA) = await HiddenWindowTests.attachedStore(conflicted, in: test)
+            defer { await releaseAndSettle([pushBackend, tagBackend], [a, b]) }
+            let draft = try #require(await ResolverDraftGuardTests.changedDraft(a))
+            let hiddenPath = try #require(a.root?.path)
+
+            let push = pushBackend.hold(.push)
+            b.push()
+            try #require(await waitUntil("the visible window's push") { push.waiting })
+            let activity = try #require(b.remoteActivity)
+            let tag = tagBackend.hold(.pushTag)
+            a.pushTag("review", to: "origin")
+            try #require(await waitUntil("the hidden draft owner's tag push") { tag.waiting })
+            try #require(a.activeLocalMutationID == nil && b.activeLocalMutationID == nil)
+            #expect(windowA.delegate?.windowShouldClose?(windowA) == false)
+            try #require(a.isHidden && !b.isHidden && test.registry.window(of: b) === windowB)
+
+            let (questions, restore) = install()
+            defer { restore() }
+            let environment = QuitFlow.Environment(
+                stores: { test.registry.stores }, sheetsAttached: { false },
+                terminate: {}, beep: {}, registry: test.registry)
+            #expect(QuitFlow.applicationShouldTerminate(environment: environment) == .terminateLater)
+            try #require(questions.buttons == [["Cancel", "Discard and Quit"]])
+            let discard = try #require(questions.answers.first)
+            if !finishesUnderDraftQuestion {
+                discard(.alertSecondButtonReturn)
+                try #require(questions.titles.last == RemoteWording.quitDuringWriteTitle(activity))
+            }
+
+            tag.release()
+            let retained = "hidden window kept for pending quit: \(hiddenPath)"
+            try #require(await waitUntil("the hidden tag push's final close disposition") {
+                events.lines.contains(retained) || !windows.closed.isEmpty || !windows.closeQuestions.isEmpty
+            })
+            #expect(try conflicted.git("ls-remote", "origin", "refs/tags/review") == "\(tip)\trefs/tags/review\n")
+            #expect(try conflicted.git("--git-dir", bare.path, "rev-parse", "refs/tags/review") == "\(tip)\n")
+            #expect(windows.closeQuestions.isEmpty, "Quit already owns the draft question")
+            #expect(windows.closed.isEmpty && a.isHidden && !a.isClosed, "the actual hidden-window finalizer kept the window")
+            if finishesUnderDraftQuestion {
+                discard(.alertSecondButtonReturn)
+                try #require(questions.titles.last == RemoteWording.quitDuringWriteTitle(activity))
+            }
+
+            let keepOpen = try #require(questions.answers.dropFirst().first)
+            keepOpen(.alertThirdButtonReturn)
+            #expect(questions.replies == [false])
+            #expect(windows.fronted.isEmpty && a.isHidden, "Don't Quit leaves the draft owner hidden")
+            #expect(test.registry.open(conflicted.url, kind: .recentOrFinder, front: b) == .front(a))
+            #expect(test.registry.window(of: a) === windowA && windows.fronted == [windowA])
+            #expect(a.resolverDrafts["a.txt"] == draft)
+            #expect(try ResolverStoreTests.file(conflicted, "a.txt") == bytes)
+            #expect(!a.isHidden && !a.isClosed && !QuitFlow.isUnderWay)
+        }
+
+        enum ReceiptTiming: CaseIterable { case draftAnswer, waitAnswer, duringWait }
+
+        @Test(.timeLimit(.minutes(10)), arguments: ReceiptTiming.allCases)
+        func aDeferredQuitPreservesTheOriginalWriteAndItsVerificationFetch(_ timing: ReceiptTiming) async throws {
+            let remote = try ScratchRepo("writing")
+            defer { remote.remove() }
+            try HeldTransport.remoteOneCommitBehind(remote)
+            let conflicted = try ResolverStoreTests.stoppedMerge()
+            defer { conflicted.remove() }
+            let windows = HiddenWindowRecorder()
+            let test = TestRegistry(hiddenWindows: windows.environment)
+            defer { test.remove() }
+            let (store, backend, window) = await HiddenWindowTests.attachedStore(remote, in: test)
+            let draftOwner = await test.opened(conflicted)
+            if timing == .draftAnswer { _ = try #require(await ResolverDraftGuardTests.changedDraft(draftOwner)) }
+            let (events, restoreEvents) = RecordingReplies.install()
+            defer { restoreEvents() }
+            let (questions, restore) = install()
+            defer { restore() }
+            defer { await releaseAndSettle([backend], [store, draftOwner]) }
+            let push = backend.hold(.push)
+            let fetch = backend.hold(.fetch)
+            let fetched = Recorded(false)
+            backend.hook(.fetch, .after) { fetched.set(true) }
+            store.push()
+            try #require(await waitUntil("the original push") { push.waiting })
+            let original = store.laneToken
+            let detail = "Stopped pushing \"main\" to \"origin\". The remote may or may not have been updated; fetching to find out."
+            var laneAtReply: RemoteActivity.Kind?
+            questions.onReply = { reply in
+                events.events.append("reply(\(reply))")
+                laneAtReply = store.remoteActivity?.kind
+            }
+            let environment = QuitFlow.Environment(
+                stores: { test.registry.stores }, sheetsAttached: { false },
+                terminate: {}, beep: {}, registry: test.registry)
+            QuitFlow.holdCurrentQuitEvent()
+            #expect(QuitFlow.applicationShouldTerminate(environment: environment) == .terminateLater)
+            QuitFlow.holdCurrentQuitEvent()
+            let buttons = timing == .draftAnswer ? ["Cancel", "Discard and Quit"] : ["Wait", "Stop and Quit", "Don't Quit"]
+            try #require(questions.buttons == [buttons])
+            let answer = try #require(questions.answers.first)
+            if timing == .duringWait { answer(.alertFirstButtonReturn) }
+
+            store.cancelRemoteActivity()
+            push.release()
+            if timing == .duringWait {
+                try #require(await waitUntil("the deferred Wait reply") { !questions.replies.isEmpty })
+            } else {
+                try #require(await waitUntil("the verification fetch took over the lane") { fetch.waiting })
+                try #require(store.remoteActivity?.kind == .fetch && store.laneToken != original)
+                answer(timing == .draftAnswer ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+            }
+            #expect(questions.replies == [false], "the write's result calls off the deferred Quit")
+            #expect(events.events == ["answer(1, -128)", "answer(2, -128)", "reply(false)"])
+            #expect(questions.details.dropFirst() == ["writing: \(detail)"])
+            #expect(laneAtReply == .fetch, "the successor fetch is running by the time AppKit is answered")
+            #expect(store.remoteActivity?.kind == .fetch && store.laneToken != original)
+            #expect(!store.isLocalQuitPending && !QuitFlow.isUnderWay)
+
+            fetch.release()
+            await waitUntilSettled(store)
+            #expect(fetched.value, "the successor fetch actually completed its Git call")
+            if questions.replies.isEmpty {
+                await waitUntil("the baseline's pending read-stop reply") { !questions.replies.isEmpty }
+            }
+            #expect(questions.replies == [false])
+            #expect(events.answers == [.init(1, -128), .init(2, -128)])
+            #expect(test.registry.window(of: store) === window)
         }
 
         /// Two windows' stores, three files with changes: one question with the sum; Cancel ends
@@ -748,7 +900,6 @@ extension QuitFlowTests {
             #expect(questions.replies == [false])
             #expect(!QuitFlow.isUnderWay)
             #expect([a.resolverDrafts, c.resolverDrafts] == drafts, "Don't Quit keeps every draft")
-            #expect(!QuitGuard.quitTakesTheDrafts)
         }
 
         /// The lanes are judged as they were when the quit was asked (fix round 1, I3): a push
@@ -801,7 +952,7 @@ extension QuitFlowTests {
             defer { repo.remove() }
             let (store, cleanup) = await openedTestStore(repo)
             defer { cleanup() }
-            _ = try #require(await ResolverDraftGuardTests.changedDraft(store))
+            let draft = try #require(await ResolverDraftGuardTests.changedDraft(store))
             let (questions, restore) = install()
             defer { restore() }
 
@@ -812,7 +963,7 @@ extension QuitFlowTests {
             answer(.alertSecondButtonReturn)
             #expect(questions.replies == [true])
             #expect(AppModel.windows.isTerminating)
-            #expect(QuitGuard.quitTakesTheDrafts)
+            #expect(store.resolverDrafts["a.txt"] == draft)
         }
 
         /// No draft with changes, no question: the lanes decide as before.
@@ -823,5 +974,101 @@ extension QuitFlowTests {
             #expect(QuitGuard.shouldTerminate([]) == .terminateNow)
             #expect(questions.titles.isEmpty)
         }
+
+        @Test(.timeLimit(.minutes(10))) func stopAndQuitStillStopsVerificationAfterAWriteResult() async throws {
+            let repo = try ScratchRepo("stopping")
+            defer { repo.remove() }
+            try HeldTransport.remoteOneCommitBehind(repo)
+            let test = TestRegistry(hiddenWindows: HiddenWindowRecorder().environment)
+            defer { test.remove() }
+            let (store, backend, window) = await HiddenWindowTests.attachedStore(repo, in: test)
+            let (events, restoreEvents) = RecordingReplies.install()
+            defer { restoreEvents() }
+            let (questions, restore) = install()
+            defer { restore() }
+            defer { await releaseAndSettle([backend], [store]) }
+
+            let push = backend.hold(.push)
+            let fetch = backend.hold(.fetch)
+            let fetched = Recorded(false)
+            backend.hook(.fetch, .after) { fetched.set(true) }
+            store.push()
+            try #require(await waitUntil("the original push") { push.waiting })
+            let environment = QuitFlow.Environment(
+                stores: { test.registry.stores }, sheetsAttached: { false },
+                terminate: {}, beep: {}, registry: test.registry)
+            questions.onReply = { events.events.append("reply(\($0))") }
+            QuitFlow.holdCurrentQuitEvent()
+            #expect(QuitFlow.applicationShouldTerminate(environment: environment) == .terminateLater)
+            try #require(questions.buttons == [["Wait", "Stop and Quit", "Don't Quit"]])
+
+            store.cancelRemoteActivity()
+            push.release()
+            try #require(await waitUntil("verification after the canceled write") { fetch.waiting })
+            let stopAndQuit = try #require(questions.answers.first)
+            stopAndQuit(.alertSecondButtonReturn)
+            fetch.release()
+            try #require(await waitUntil("the deferred Stop and Quit reply") { !questions.replies.isEmpty })
+            #expect(questions.replies == [true])
+            #expect(events.events == ["answer(1, 0)", "reply(true)"])
+            #expect(questions.answers.count == 1)
+            #expect(!fetched.value)
+            #expect(test.registry.window(of: store) === window)
+        }
+    }
+}
+
+extension ResolverDraftGuardTests {
+    @Test(.timeLimit(.minutes(10)), arguments: [false, true])
+    func anEarlierHiddenCloseAnswerCannotCloseTheWindowAfterItIsHiddenAgain(hasResultAlert: Bool) async throws {
+        let repo = try Fixture.stoppedMerge()
+        defer { repo.remove() }
+        let bare = try repo.makeBareRemote()
+        try repo.git("remote", "add", "origin", bare.path)
+        try repo.git("tag", "review")
+        if hasResultAlert {
+            let hook = bare.appending(path: "hooks/pre-receive")
+            try "#!/bin/sh\nexit 1\n".write(to: hook, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        }
+        let recorder = HiddenWindowRecorder()
+        let test = TestRegistry(hiddenWindows: recorder.environment)
+        defer { test.remove() }
+        let (store, backend, window) = await HiddenWindowTests.attachedStore(repo, in: test)
+        defer { await releaseAndSettle([backend], [store]) }
+        let draft = try #require(await Self.changedDraft(store))
+
+        func hideUntilTagPushFinishes() async throws {
+            let count = recorder.alerts.count + recorder.closeQuestions.count
+            let tag = backend.hold(.pushTag)
+            store.pushTag("review", to: "origin")
+            try #require(await waitUntil("the tag push") { tag.waiting })
+            #expect(window.delegate?.windowShouldClose?(window) == false)
+            tag.release()
+            try #require(await waitUntil("the hidden close response") {
+                recorder.alerts.count + recorder.closeQuestions.count > count
+            })
+        }
+
+        try await hideUntilTagPushFinishes()
+        let oldAlert = recorder.answer
+        let oldDraftQuestion = recorder.closeAnswer
+        #expect(test.registry.open(repo.url, kind: .recentOrFinder, front: nil) == .front(store))
+        try await hideUntilTagPushFinishes()
+        if hasResultAlert {
+            let oldClose = try #require(oldAlert)
+            oldClose(.close)
+            #expect(recorder.closeQuestions.isEmpty, "the earlier alert cannot start a second hide's draft question")
+            let current = try #require(recorder.answer)
+            current(.show)
+        } else {
+            let oldDiscard = try #require(oldDraftQuestion)
+            oldDiscard(true)
+            #expect(recorder.closed.isEmpty && store.isHidden, "the earlier discard cannot close the second hide")
+            let current = try #require(recorder.closeAnswer)
+            current(false)
+        }
+        #expect(recorder.fronted == [window, window])
+        #expect(!store.isHidden && !store.isClosed && store.resolverDrafts["a.txt"] == draft)
     }
 }
