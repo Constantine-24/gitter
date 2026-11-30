@@ -33,6 +33,18 @@ import Testing
         #expect(!shown.contains("u:p"))
     }
 
+    @Test(arguments: [
+        ("https://u:p/auth-marker@example.invalid/r.git", "[redacted address]"),
+        ("https://u:auth-marker with-space@example.invalid/r.git", "https://example.invalid/r.git"),
+    ])
+    func authenticationWordingTreatsItsPayloadAsOneAddress(address: String, shown: String) {
+        let message = RemoteWording.failure(RemoteOperationError.authenticationFailed(url: address), attempt: "fetch", isWrite: false)
+
+        #expect(message.hasPrefix("\(shown) refused the login git offered."))
+        #expect(!message.contains("auth-marker"))
+        #expect(message.contains("git fetch in a terminal"))
+    }
+
     @Test func plainCapsALineAt200Characters() {
         let shown = RemoteWording.plain(String(repeating: "a", count: 250))
         #expect(shown.count == 200)

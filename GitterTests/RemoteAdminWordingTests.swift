@@ -8,6 +8,13 @@ import Testing
 /// upstream put on screen (`RemoteAdminWording`) — above all the partial and unknown outcomes,
 /// which must never read as "nothing happened". Pure: no store, no git.
 @Suite struct RemoteAdminWordingTests {
+    @Test func anAmbiguousConfiguredAddressIsHiddenInTheAddRemoteSuccessNotice() {
+        let address = "https://u:p/notice-marker@example.invalid/r.git"
+
+        #expect(RemoteAdminWording.displayURL(address) == "[redacted address]")
+        #expect(RemoteAdminWording.remoteAdded("origin", url: address) == "Added the remote \"origin\" ([redacted address]).")
+        #expect(RemoteAdminWording.displayURL("git@example.invalid:team@2024/r.git") == "git@example.invalid:team@2024/r.git")
+    }
     static let id1 = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     static let id2 = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
     static let id3 = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"

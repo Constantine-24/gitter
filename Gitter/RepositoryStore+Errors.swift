@@ -24,7 +24,7 @@ extension RepositoryStore {
             switch gitError {
             case .commandFailed(let exitCode, let stderr):
                 let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? "git exited with code \(exitCode)" : stderr
+                return trimmed.isEmpty ? "git exited with code \(exitCode)" : DiagnosticRedaction.prose(stderr)
             case .launchFailed(let path):
                 return "Failed to launch: \(path)"
             case .emptyCommitMessage:
@@ -59,7 +59,7 @@ extension RepositoryStore {
         if let refusal = error as? BranchOperationError {
             return refusal.sentence(refusing: "do that")
         }
-        return error.localizedDescription
+        return DiagnosticRedaction.prose(error.localizedDescription)
     }
 }
 

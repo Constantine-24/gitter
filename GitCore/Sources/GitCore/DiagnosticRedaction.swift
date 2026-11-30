@@ -177,7 +177,7 @@ public enum DiagnosticRedaction {
                 result.append(contentsOf: line[index..<start])
                 result.append(contentsOf: (address(string(line[start..<end])) ?? redactedAddress).unicodeScalars)
                 index = end
-            } else if start < line.count, !proseDelimiter(line[start]) {
+            } else if start < line.count, !proseDelimiter(line[start]), !controlPrecedesScheme(in: line, at: start) {
                 let plainEnd = line[start...].firstIndex(where: proseDelimiter) ?? line.count
                 let end = scpEnd(in: line, start: start, plainEnd: plainEnd)
                 let word = string(line[start..<end])
@@ -320,12 +320,21 @@ public enum DiagnosticRedaction {
         while end < scalars.count, !scalars[end].properties.isWhitespace {
             if ",;)]'\">".unicodeScalars.contains(scalars[end]),
                schemeEnd(in: scalars, startingAt: end + 1) != nil { break }
+            // Keep embedded controls inside userinfo unless the prefix already has a host
+            // and another scheme starts immediately after the control.
+            if controlPrecedesScheme(in: scalars, at: end),
+               urlHasHost(in: scalars, startingAt: start, endingAt: end) { break }
             end += 1
         }
         while end > start, ",;.)'\"<>".unicodeScalars.contains(scalars[end - 1]) { end -= 1 }
         // A ] closing a prose bracket stays outside the address. Keep a matching IPv6 bracket.
         if end > start, scalars[end - 1] == "]", !scalars[start..<end].contains("[") { end -= 1 }
         return end
+    }
+
+    private static func controlPrecedesScheme(in scalars: [Unicode.Scalar], at index: Int) -> Bool {
+        scalars[index].properties.generalCategory == .control
+            && schemeEnd(in: scalars, startingAt: index + 1) != nil
     }
 
     private static func proseDelimiter(_ scalar: Unicode.Scalar) -> Bool {

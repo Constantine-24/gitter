@@ -12,6 +12,12 @@ struct FileCommandLog: CommandLog {
 struct EventLog: Sendable {
     let write: @Sendable (String) -> Void
     static let none = EventLog { _ in }
+
+    /// Redact the diagnostic detail before formatting it beside the repository's path.
+    func writeDetail(_ detail: String, kind: String, repositoryPath: String?) {
+        let whereText = repositoryPath.map { " \($0)" } ?? ""
+        write("\(kind)\(whereText): \(DiagnosticRedaction.prose(detail))")
+    }
 }
 
 /// The app's diagnostics log (spec §3): `~/Library/Logs/Gitter/gitter.log`, one file writer behind

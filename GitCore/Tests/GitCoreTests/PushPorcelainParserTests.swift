@@ -325,6 +325,16 @@ import Testing
         ])
     }
 
+    @Test func aControlSeparatesTwoAddressesAfterACompleteHostButStaysWithinUserinfo() {
+        let stderr = "remote: x://y\u{1B}https://u:tok@h/p\n"
+            + "remote: https://u:tok\u{1B}en@h/p\n"
+            + "remote: https://u:tok\u{1B}https://other@h/p\n"
+
+        #expect(PushPorcelainParser.remoteMessages(stderr: stderr) == [
+            "x://y\u{1B}https://h/p", "https://h/p", "[redacted address]",
+        ])
+    }
+
     /// The `pre-receive` fixture, in git's exact bytes: one message, eight spaces of padding.
     @Test func readsADecliningHooksOneLine() {
         let stderr = """

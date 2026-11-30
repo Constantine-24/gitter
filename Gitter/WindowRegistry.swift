@@ -461,6 +461,7 @@ final class WindowRegistry {
             // `laneMessagesToRead`, which is all the call-off compares, so it never tells one.)
             store.noteLaneMessagesTold()
             let eventLog = store.eventLog
+            // `repositoryResult` redacts the detail before adding the repository name.
             hiddenWindows.alert(text) { [weak self, weak store] choice in
                 let button = choice == .show ? RemoteWording.closedWindowShow : RemoteWording.closedWindowClose
                 eventLog.write("alert \"\(RemoteWording.closedWindowFailedTitle)\": \(text) → \(button)")

@@ -724,17 +724,11 @@ enum RemoteAdminWording {
 
     // MARK: - URLs on screen (carried note 1)
 
-    /// A remote's URL as a sheet, a notice or a banner shows it: controls taken out first, then
-    /// its userinfo taken out **by the URL's structure** (`RemoteWording.redactingUserinfo`, which
-    /// Copy URL uses too) — but an ssh login kept: it is no secret, and without it the address
-    /// names another account. Display only: what is written is what the configuration holds or
-    /// what the user typed.
-    ///
-    /// Fix round 1, I4: not the prose redactor (`RemoteFailureParser.redactingCredentials`), which
-    /// walks runs of URL-ish characters and stops at RFC 3986's sub-delims — `'`, `(`, `)` are
-    /// legal in a password, and `https://u:p(ss)@host/x` came back whole.
+    /// Configured addresses on screen keep usable SSH logins. Ambiguous addresses show a
+    /// placeholder, and the original stays in the configuration until a replacement is saved.
     static func displayURL(_ url: String) -> String {
-        RemoteWording.redactingUserinfo(RemoteWording.stripped(url))
+        DiagnosticRedaction.address(RemoteWording.stripped(url), preservingSSHLogin: true)
+            ?? DiagnosticRedaction.redactedAddress
     }
 
     /// Whether showing `url` as written would show something `displayURL` hides — a credential.

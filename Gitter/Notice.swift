@@ -6,8 +6,8 @@ import GitCore
 /// is dismissed or replaced. Which one is the notice's to say (`NoticeSlot.choose`), and
 /// `RepositoryStore.show(_:)` puts it there (`RepositoryStore+Notices`).
 struct Notice: Equatable {
-    /// What the banner says. Built from outside text only through `RemoteWording.plain`, so
-    /// each line of it is capped; the `links` are not.
+    /// What the banner says. Its wording sanitizes Git-derived text, with server lines capped
+    /// by `RemoteWording.plain`.
     let text: String
     /// Whole addresses (`NoticeLinks`), never capped: what Open and Copy Link act on.
     var links: [URL] = []
@@ -108,12 +108,9 @@ enum NoticeLinks {
     static func extract(fromRemoteLines lines: [String]) -> [URL] {
         var found: [URL] = []
         for line in lines {
-            // Redacted once more: cheap, and this function must not depend on its caller for
-            // the one thing that would put a token on the pasteboard. Not enough on its own —
-            // the redactor looks at the first `://` of a run and does not cut at an escape, so
-            // `ftp://x/https://u:t@h/p` passes it whole — which is why `link(in:)` also drops
-            // the userinfo `URLComponents` finds.
-            let redacted = RemoteFailureParser.redactingCredentials(line)
+            // Redact the prose and let `link(in:)` check the extracted address's own authority.
+            // An HTTP link can start inside another scheme's path.
+            let redacted = DiagnosticRedaction.prose(line)
             for run in runs(in: redacted) {
                 guard let url = link(in: run), !found.contains(url) else { continue }
                 found.append(url)

@@ -93,6 +93,46 @@ final class RecordingEventLog: Sendable {
         #expect(recorder.lines.count == 2)
     }
 
+    @Test(.timeLimit(.minutes(10))) func aGitErrorBannerRedactsStderrWithoutLosingEitherLine() {
+        let recorder = RecordingEventLog()
+        let (store, _, cleanup) = makeTestStore(eventLog: recorder.eventLog)
+        defer { cleanup() }
+        let failure = GitError.commandFailed(
+            exitCode: 1, stderr: "fatal: unable to access 'https://u:p/banner-marker@example.invalid/r.git'\nhint: check origin")
+        let banner = "fatal: unable to access '[redacted address]'\nhint: check origin"
+
+        let described = RepositoryStore.describe(failure)
+        #expect(described == banner)
+        store.setError(described)
+
+        #expect(store.lastError == banner)
+        #expect(recorder.lines == ["banner: \(banner)"])
+    }
+
+    @Test(.timeLimit(.minutes(10))) func aRemoteSuccessNoticeKeepsItsSSHLoginOnScreenAndOutOfTheSavedEvent() async throws {
+        let repo = try ScratchRepo("repo 'metadata@example.invalid:worktree'")
+        defer { repo.remove() }
+        let folder = LogTestFolder()
+        defer { folder.remove() }
+        let writer = LogFileWriter(folder: folder.url)
+        let events = EventLog { writer.append(LogLine.event($0, at: Date())) }
+        let test = TestRegistry(eventLog: events)
+        defer { test.remove() }
+        let store = await test.opened(repo)
+        let path = try #require(store.root?.path)
+        let address = "ssh://event-marker@example.invalid/r.git"
+
+        store.requestAddRemote()
+        store.confirmAddRemote(name: "origin", url: address, fetchAfter: false)
+        await waitUntilIdle(store)
+        await settle(writer)
+
+        #expect(store.notice?.text == "Added the remote \"origin\" (\(address)).")
+        let lines = try folder.lines()
+        #expect(lines.contains { $0.hasSuffix("notice \(path): Added the remote \"origin\" (ssh://example.invalid/r.git).") })
+        #expect(!lines.joined().contains("event-marker"))
+    }
+
     /// The control for the store's checks: a store made with `.none` writes to no log, so a
     /// recorder beside it — not given to it — never holds the banner.
     @Test(.timeLimit(.minutes(10))) func theBannerCheckCanFail() {
@@ -347,5 +387,54 @@ final class RecordingEventLog: Sendable {
         #expect(banner < told)
         #expect(events.lines.first == "open \(path)")
         #expect(events.lines.last == "close \(path)")
+    }
+
+    @Test(.timeLimit(.minutes(10))) func aHiddenWindowsFailureIsRedactedInTheAlertAndSavedEvent() async throws {
+        let name = "repo 'metadata@example.invalid:worktree'"
+        let repo = try ScratchRepo(name)
+        defer { repo.remove() }
+        try repo.commit("a.txt", "one\n", "first")
+        let recorder = HiddenWindowRecorder()
+        let folder = LogTestFolder()
+        defer { folder.remove() }
+        let writer = LogFileWriter(folder: folder.url)
+        let events = EventLog { writer.append(LogLine.event($0, at: Date())) }
+        let test = TestRegistry(hiddenWindows: recorder.environment, eventLog: events)
+        defer { test.remove() }
+        let (store, backend, window) = await HiddenWindowTests.attachedStore(repo, in: test)
+        defer { await releaseAndSettle([backend], [store]) }
+        let path = try #require(store.root?.path)
+        let gate = StuckCall()
+        defer { gate.release() }
+        let failure = "Push rejected: 'https://u:p/hidden-marker@example.invalid/r.git' — check origin."
+        store.runOnLane(.push, remote: "origin", holdingMutation: true) { _, _, _, _ in
+            await gate.wait()
+            return LaneEnding(
+                failure: failure,
+                rejected: RejectedPush(
+                    branch: "main", remote: "origin", remoteRef: "refs/heads/main", rejection: .nonFastForward, banner: failure))
+        }
+        #expect(await waitUntil("the push parked") { gate.waiting })
+        #expect(window.delegate?.windowShouldClose?(window) == false)
+        gate.release()
+        await waitUntil("the alert") { !recorder.alerts.isEmpty }
+
+        let message = "Push rejected: '[redacted address]' — check origin."
+        let alert = try #require(recorder.alerts.first)
+        #expect(store.lastError == message)
+        #expect(store.bannerOffersForcePush)
+        #expect(alert == "\(name): \(message)")
+        #expect(!alert.contains("hidden-marker"))
+        let answer = try #require(recorder.answer)
+        answer(.close)
+        await settle(writer)
+
+        let lines = try folder.lines()
+        #expect(!lines.joined().contains("hidden-marker"))
+        #expect(lines.contains { $0.hasSuffix("banner \(path): \(message)") })
+        #expect(lines.contains {
+            $0.hasSuffix("alert \"\(RemoteWording.closedWindowFailedTitle)\": \(name): \(message) → \(RemoteWording.closedWindowClose)")
+        })
+        #expect(lines.last?.hasSuffix("close \(path)") == true)
     }
 }

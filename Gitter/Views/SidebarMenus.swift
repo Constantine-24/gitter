@@ -226,8 +226,8 @@ struct RemoteMenu: View {
 
     @Environment(RepositoryStore.self) private var store
 
-    /// One "Copy …" item: its title and the text it copies, or nil text for the disabled item
-    /// of a remote with no address.
+    /// One "Copy …" item: its title and the text it copies. An absent or ambiguous address
+    /// leaves its item disabled.
     struct CopyItem: Hashable {
         let title: String
         let text: String?

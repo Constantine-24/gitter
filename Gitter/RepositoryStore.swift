@@ -640,7 +640,7 @@ final class RepositoryStore {
     /// was there before (`changed`, for a notice compared whole).
     private func tell(_ kind: String, _ text: String?, was old: String?, changed: Bool? = nil) {
         guard let text, changed ?? (text != old) else { return }
-        eventLog.write("\(kind)\(root.map { " \($0.path)" } ?? ""): \(text)")
+        eventLog.writeDetail(text, kind: kind, repositoryPath: root?.path)
     }
 
     // MARK: - Opening
@@ -1023,7 +1023,7 @@ final class RepositoryStore {
     /// comparison's own. internal (not private(set) write): used by +Compare.swift
     func showCompareFailure(_ message: String) {
         showStickyError(message)
-        compareFailureBanner = message
+        compareFailureBanner = lastError
     }
 
     /// A comparison was read: the refusal of an earlier attempt is out of date, and comes down —
@@ -1099,7 +1099,7 @@ final class RepositoryStore {
     /// internal (not private(set) write): used by +Refresh.swift, +Detail.swift, +Errors.swift
     /// and +Opening.swift
     func setError(_ message: String?) {
-        lastError = message
+        lastError = message.map(DiagnosticRedaction.prose)
     }
 
     /// Clears `errorIsSticky` without touching `lastError`: what the original, unsplit code
@@ -1523,7 +1523,7 @@ final class RepositoryStore {
     /// `mutate` (a fetch holds only the lane) or for a refusal made before anything ran.
     // internal (not private): used by +Remotes.swift and +RemoteSheets.swift
     func showStickyError(_ message: String) {
-        lastError = message
+        setError(message)
         errorIsSticky = true
         // Another banner: the refusal Stash and Continue (or Ask Again) answered is off the screen.
         clearStashAndContinueOffer()
@@ -1534,7 +1534,7 @@ final class RepositoryStore {
     /// that the lane's end takes it down (`finishRemote`).
     func showQuitWaitGaveUp(_ message: String) {
         showStickyError(message)
-        quitWaitGaveUpBanner = message
+        quitWaitGaveUpBanner = lastError
     }
 
     /// The offer, while the banner on screen is still the refusal it was made for — never
@@ -1610,7 +1610,10 @@ final class RepositoryStore {
     // internal (not private(set) write): used by +Remotes.swift, right after the banner it
     // belongs to has been put up
     func setRejectedPush(_ value: RejectedPush?) {
-        rejectedPush = value
+        rejectedPush = value.map {
+            RejectedPush(branch: $0.branch, remote: $0.remote, remoteRef: $0.remoteRef,
+                rejection: $0.rejection, banner: DiagnosticRedaction.prose($0.banner))
+        }
     }
 
     /// The one place the resolver's document is written.

@@ -81,8 +81,7 @@ import Testing
         #expect(found.map(\.absoluteString) == ["https://host/o/r/pull/1"])
     }
 
-    /// Userinfo the redactor passes through: it strips only the first `://` of a run, and it
-    /// does not cut at control characters, where `extract` does. The link must lose it anyway.
+    /// The link starts in the path of a different scheme. Its own authority still needs redaction.
     @Test func userinfoAfterAnotherSchemeInTheSameRunIsRemoved() {
         #expect(
             RemoteFailureParser.redactingCredentials("ftp://x/https://user:tok@host/p")
@@ -92,9 +91,8 @@ import Testing
     }
 
     @Test func userinfoAfterAnEscapeInTheSameRunIsRemoved() {
-        let line = "x://y\u{1B}https://u:tok@h/p"
-        #expect(RemoteFailureParser.redactingCredentials(line) == line)
-        let found = NoticeLinks.extract(fromRemoteLines: [line])
+        let lines = PushPorcelainParser.remoteMessages(stderr: "remote: x://y\u{1B}https://u:tok@h/p\n")
+        let found = NoticeLinks.extract(fromRemoteLines: lines)
         #expect(found.map(\.absoluteString) == ["https://h/p"])
     }
 

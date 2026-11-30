@@ -13,7 +13,7 @@ import GitCore
 ///   and a server hook can print anything at all — measured, an ANSI colour escape, a tab and a
 ///   BEL all arrive intact in `PushResult.remoteMessages`. So every string built from git's
 ///   stderr or a server's output goes through `plain(_:)`: credentials redacted
-///   (`RemoteFailureParser.redactingCredentials`), escape sequences and control characters
+///   (`DiagnosticRedaction`), escape sequences and control characters
 ///   stripped, length capped.
 /// - **A cancelled or failed write never says "nothing changed".** Only a rejection read from
 ///   `--porcelain` stdout — the server considered the update and said no — may say that
@@ -396,11 +396,12 @@ enum RemoteWording {
 
     static func quitCalledOffInClosedWindow(repository: String?, told: String) -> String {
         let whose = repository.map { "The work in the closed window of \"\($0)\"" } ?? "The work in a closed window"
-        return "\(whose) ended with something to read:\n\n\(told)"
+        return "\(whose) ended with something to read:\n\n\(DiagnosticRedaction.prose(told))"
     }
 
     static func repositoryResult(_ message: String, repository: String?) -> String {
-        repository.map { "\($0): \(message)" } ?? message
+        let detail = DiagnosticRedaction.prose(message)
+        return repository.map { "\($0): \(detail)" } ?? detail
     }
 
     /// The alert for a hidden window whose work ended with something to read (E3 Task 5,
@@ -947,64 +948,10 @@ enum RemoteWording {
     static let copyURLTitle = "Copy URL"
     static let copyPushURLTitle = "Copy Push URL"
 
-    /// What "Copy URL" / "Copy Push URL" put on the pasteboard: the remote's address with any
-    /// **credential** taken out. The general pasteboard is readable by every app and travels to
-    /// the user's other devices through Universal Clipboard, so `https://user:token@host/…`
-    /// must not reach it whole.
-    ///
-    /// Taken out by the address's **structure** (`redactingUserinfo`, B2 Task 5 fix round 2) —
-    /// the one function the Edit URL sheet, its notices and banners show a configured URL
-    /// through. Not `RemoteFailureParser.redactingCredentials`, which reads prose: it walks runs
-    /// of URL-ish characters and stops at RFC 3986's sub-delims, so `https://u:p(ss)@host/x` —
-    /// `'`, `(`, `)` are legal in a password — reached the pasteboard whole.
-    ///
-    /// An ssh login — a lone name, no `:`, `@` or blank, on an `ssh://` (`git+ssh://`,
-    /// `ssh+git://`) URL or an scp-style `user@host:path` address — is kept: ssh never takes a
-    /// password from the address, and without the login a pasted `git clone` logs in as the
-    /// local user and fails. Everything else with a userinfo loses it, including a lone name on
-    /// `https://`, where it is how a token is usually written (`https://ghp_…@github.com/…`).
-    ///
-    /// Left alone: a query string or anything else past the authority, and a local path.
-    static func copyableURL(_ url: String) -> String {
-        redactingUserinfo(url)
-    }
-
-    /// One configured URL without its userinfo, read by structure:
-    /// - `scheme://authority…`: the authority runs to the first `/`, `?` or `#`; everything in it
-    ///   up to its **last** `@` goes (a password may hold `@`, `%40`, `(`, a space…). An ssh
-    ///   login (`ssh://git@host/…`, `git+ssh://`, `ssh+git://`: no `:`, `@` or blank in it) stays.
-    /// - no scheme, and not a local path (`/`, `.`, `~`): git reads `[user@]host:path` when a colon
-    ///   comes before any slash. An `@` in the part before that colon ends the userinfo there
-    ///   (`git@host:team@2024/x` keeps its login and its path); otherwise a `user:password@host:path`
-    ///   puts the password after the first colon, so everything up to the last `@` before the
-    ///   first `/` goes.
-    /// Anything else — a path, `file://`, a URL with no `@` in its authority — is returned as it is.
-    static func redactingUserinfo(_ url: String) -> String {
-        if let separator = url.range(of: "://") {
-            let scheme = url[..<separator.lowerBound].lowercased()
-            let rest = url[separator.upperBound...]
-            let authority = rest[..<(rest.firstIndex { "/?#".contains($0) } ?? rest.endIndex)]
-            guard let at = authority.lastIndex(of: "@") else { return url }
-            if ["ssh", "git+ssh", "ssh+git"].contains(scheme), isLogin(authority[..<at]) { return url }
-            return String(url[..<separator.upperBound] + rest[rest.index(after: at)...])
-        }
-        if url.hasPrefix("/") || url.hasPrefix(".") || url.hasPrefix("~") { return url }
-        guard let colon = url.firstIndex(of: ":"), !url[..<colon].contains("/") else { return url }
-        let hostPart = url[..<colon]
-        if let at = hostPart.lastIndex(of: "@") {
-            return isLogin(hostPart[..<at]) ? url : String(url[url.index(after: at)...])
-        }
-        let afterColon = url[url.index(after: colon)...]
-        let segment = afterColon[..<(afterColon.firstIndex(of: "/") ?? afterColon.endIndex)]
-        guard let at = segment.lastIndex(of: "@") else { return url }
-        return String(url[url.index(after: at)...])
-    }
-
-    /// A lone ssh user name: no password, no second `@`, no blank — what ssh logs in as, never a
-    /// secret (ssh takes no password from the address).
-    private static func isLogin(_ userinfo: Substring) -> Bool {
-        !userinfo.isEmpty && !userinfo.contains(":") && !userinfo.contains("@")
-            && !userinfo.contains(where: \.isWhitespace)
+    /// The pasteboard gets the address with credentials removed and a usable SSH login kept.
+    /// An ambiguous address disables its copy item.
+    static func copyableURL(_ url: String) -> String? {
+        DiagnosticRedaction.address(url, preservingSSHLogin: true)
     }
 
     static func remoteHasNoURL(_ remote: String) -> String {
@@ -1073,10 +1020,10 @@ enum RemoteWording {
     private static func sentence(_ error: RemoteOperationError, attempt: String) -> String {
         switch error {
         case .authenticationNeeded(let url):
-            "\(plain(url)) needs a login that git doesn't have. Run git fetch once in a "
+            "\(authenticationAddress(url)) needs a login that git doesn't have. Run git fetch once in a "
                 + "terminal to sign in; Gitter will use it afterwards."
         case .authenticationFailed(let url):
-            "\(plain(url)) refused the login git offered. Run git fetch in a terminal to sign "
+            "\(authenticationAddress(url)) refused the login git offered. Run git fetch in a terminal to sign "
                 + "in again."
         case .hostKeyNotTrusted:
             "The server's host key isn't trusted yet. Connect once from a terminal (git fetch) "
@@ -1114,6 +1061,10 @@ enum RemoteWording {
             + "remote.\(name).fetch '+refs/heads/*:refs/remotes/\(name)/*'"
     }
 
+    private static func authenticationAddress(_ url: String) -> String {
+        cappedLine(DiagnosticRedaction.address(stripped(url)) ?? DiagnosticRedaction.redactedAddress)
+    }
+
     // MARK: - Somebody else's text
 
     /// At most this many server lines reach a banner or a notice.
@@ -1142,8 +1093,11 @@ enum RemoteWording {
     /// are **kept**: stripping every Mn would take the accents off decomposed text (`e` +
     /// U+0301 is how a macOS path spells `é`) and the vowel signs off whole scripts.
     static func plain(_ text: String) -> String {
-        let redacted = RemoteFailureParser.redactingCredentials(stripped(text))
-        let line = redacted.trimmingCharacters(in: .whitespaces)
+        cappedLine(DiagnosticRedaction.prose(stripped(text)))
+    }
+
+    private static func cappedLine(_ text: String) -> String {
+        let line = text.trimmingCharacters(in: .whitespaces)
         guard line.count > maxLineLength else { return line }
         return String(line.prefix(maxLineLength - 1)) + "…"
     }
