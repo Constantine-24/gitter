@@ -347,6 +347,14 @@ import Testing
         #expect(!lines.joined().contains("quoted-marker"))
     }
 
+    @Test func quotedUserinfoWithWhitespaceIsRedactedUpToTheControlSeparator() {
+        let stderr = "remote: 'https://first-marker suffix@first.invalid/p\u{1B}https://second.invalid/p'\n"
+        let lines = PushPorcelainParser.remoteMessages(stderr: stderr)
+
+        #expect(lines == ["'https://first.invalid/p\u{1B}https://second.invalid/p'"])
+        #expect(!lines.joined().contains("first-marker"))
+    }
+
     /// The `pre-receive` fixture, in git's exact bytes: one message, eight spaces of padding.
     @Test func readsADecliningHooksOneLine() {
         let stderr = """
