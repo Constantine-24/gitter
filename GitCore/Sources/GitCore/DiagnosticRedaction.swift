@@ -321,8 +321,8 @@ public enum DiagnosticRedaction {
         while cursor < end {
             if scalars[cursor].properties.isWhitespace || ",;".unicodeScalars.contains(scalars[cursor]) {
                 let next = afterQuotePadding(in: scalars[(cursor + 1)..<end])
-                if next < end, proseURL(in: scalars, startingAt: next) != nil {
-                    return (firstSeparator ?? cursor, next)
+                if next < end, let url = proseURL(in: scalars, startingAt: next) {
+                    return (firstSeparator ?? cursor, url.start)
                 }
                 if firstSeparator == nil, urlHasHost(in: scalars, startingAt: authority, endingAt: cursor) {
                     firstSeparator = cursor

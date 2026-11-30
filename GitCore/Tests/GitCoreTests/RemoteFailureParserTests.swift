@@ -447,6 +447,17 @@ import Testing
         #expect(DiagnosticRedaction.prose(line) == "fatal: Authentication failed for 'https://one.invalid/r' (redirected from 'https://two.invalid/s')")
     }
 
+    @Test func aLabelBetweenTwoQuotedAddressesRemainsOutsideTheSecondAddress() {
+        let first = "https://alice:first-marker@one.invalid"
+        let second = "https://bob:second-marker@two.invalid"
+        #expect(DiagnosticRedaction.prose("'\(first) URL:\(second)'")
+                == "'https://one.invalid URL:https://two.invalid'")
+        #expect(DiagnosticRedaction.prose("'\(first) URL:https::\(second)'")
+                == "'https://one.invalid URL:https::https://two.invalid'")
+        #expect(DiagnosticRedaction.prose("URL:\(second)") == "URL:https://two.invalid")
+        #expect(DiagnosticRedaction.prose("'https::\(second)'") == "'https::https://two.invalid'")
+    }
+
     @Test func twoAddressesWithinOneQuoteAreBothRedacted() {
         let line = "'https://a:x@one.invalid/r https://b:synthetic-marker@two.invalid/s'"
         #expect(DiagnosticRedaction.prose(line) == "'https://one.invalid/r https://two.invalid/s'")
