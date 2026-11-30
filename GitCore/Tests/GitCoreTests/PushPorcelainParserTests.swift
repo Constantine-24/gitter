@@ -264,12 +264,18 @@ import Testing
                 == .rejected(.other(line)))
     }
 
+    @Test func redactsAnUnknownRefusalsFullPorcelainLine() {
+        let line = "!\trefs/heads/main:refs/heads/main\t[rejected] (see 'https://u:p synthetic@example.invalid/r')"
+        #expect(PushPorcelainParser.parse(stdout: line, destinationRef: "refs/heads/main") ==
+                .rejected(.other("!\trefs/heads/main:refs/heads/main\t[rejected] (see 'https://example.invalid/r')")))
+    }
+
     /// A `[remote rejected]` whose reason is whatever the server chose to send. It is carried
     /// through, and a credential written into it is taken out on the way.
     @Test func redactsTheServersReason() {
         let stdout = """
             To ../origin.git
-            !\trefs/heads/main:refs/heads/main\t[remote rejected] (see https://alice:ghp_s3cr3t@example.invalid/p)
+            !\trefs/heads/main:refs/heads/main\t[remote rejected] (see https://alice:p(ss)@example.invalid/p)
             Done
 
             """
@@ -357,7 +363,7 @@ import Testing
     /// A credential written into a remote URL reaches the banner through these messages as
     /// readily as through an error, so they go through the same redaction.
     @Test func redactsTheServersMessages() {
-        let stderr = "remote: pushed to https://alice:ghp_s3cr3t@example.invalid/acme/p.git\n"
+        let stderr = "remote: pushed to https://alice:p(ss)@example.invalid/acme/p.git\n"
         #expect(PushPorcelainParser.remoteMessages(stderr: stderr)
                 == ["pushed to https://example.invalid/acme/p.git"])
     }
@@ -422,7 +428,7 @@ import Testing
     /// git quotes the remote's URL in these lines, and a URL can carry a token, so they go
     /// through the same redaction as everything else. The trailing padding goes too.
     @Test func redactsAndTrimsGitsOwnErrorLines() {
-        let stderr = "error: failed to push some refs to 'https://alice:ghp_s3cr3t@x.invalid/p.git'  \n"
+        let stderr = "error: failed to push some refs to 'https://alice:p'ss@x.invalid/p.git'  \n"
         #expect(PushPorcelainParser.errorLines(stderr: stderr)
                 == ["error: failed to push some refs to 'https://x.invalid/p.git'"])
     }

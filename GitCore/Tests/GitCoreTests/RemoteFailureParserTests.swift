@@ -316,6 +316,58 @@ import Testing
         #expect(!"\(String(describing: parsed))".contains("hunter2"))
     }
 
+    @Test(arguments: [
+        ("fatal: Authentication failed for 'https://u:p'ss@[::1]:443/r'", "https://[::1]:443/r"),
+        ("fatal: Authentication failed for 'https://u:p ss@example.invalid/r'", "https://example.invalid/r"),
+        ("fatal: Authentication failed for 'https://u:p/ss@example.invalid/r'", "[redacted address]"),
+        ("u:p(ss)@example.invalid: Permission denied (publickey).", "example.invalid"),
+        ("u:p'ss@example.invalid: Permission denied (publickey).", "example.invalid"),
+        ("u:p ss@example.invalid: Permission denied (publickey).", "example.invalid"),
+    ])
+    func malformedOrPunctuatedAuthenticationAddressKeepsItsClassification(line: String, address: String) {
+        #expect(RemoteFailureParser.parse(stderr: line) == .authenticationFailed(url: address))
+    }
+
+    @Test func onlyAddressDisplayAndCopyPreserveAnSSHLogin() {
+        for (raw, withoutLogin) in [
+            ("ssh://git@[::1]:22/acme/r", "ssh://[::1]:22/acme/r"),
+            ("git+ssh://git@example.invalid/acme/r", "git+ssh://example.invalid/acme/r"),
+            ("ssh+git://git@example.invalid/acme/r", "ssh+git://example.invalid/acme/r"),
+            ("git@example.invalid:team@2024/r", "example.invalid:team@2024/r"),
+            ("git@[::1]:acme/r", "[::1]:acme/r"),
+        ] {
+            #expect(DiagnosticRedaction.address(raw) == withoutLogin)
+            #expect(DiagnosticRedaction.address(raw, preservingSSHLogin: true) == raw)
+        }
+        for (raw, expected) in [
+            ("https://token@example.invalid/r", "https://example.invalid/r"),
+            ("ssh://git:synthetic@example.invalid/r", "ssh://example.invalid/r"),
+            ("git:synthetic@example.invalid:r", "example.invalid:r"),
+            ("https://example.invalid/team@acme/r?notify=a@b", "https://example.invalid/team@acme/r?notify=a@b"),
+            ("/tmp/team:acme@other/repo", "/tmp/team:acme@other/repo"),
+        ] {
+            #expect(DiagnosticRedaction.address(raw) == expected)
+            #expect(DiagnosticRedaction.address(raw, preservingSSHLogin: true) == expected)
+        }
+        #expect(DiagnosticRedaction.address("https://u:p/ss@example.invalid/r", preservingSSHLogin: true) == nil)
+        #expect(DiagnosticRedaction.address("https://u:p@", preservingSSHLogin: true) == nil)
+    }
+
+    @Test func boundedProseRedactsMultipleAddressesAndKeepsSeparators() {
+        let words = "from 'https://u:p ss@example.invalid/r';  to https://u:p(ss)@other.invalid/r?notify=a@b\tand 'https://u:p/ss@example.invalid/r'\n"
+        #expect(RemoteFailureParser.redactingCredentials(words) ==
+                "from 'https://example.invalid/r';  to https://other.invalid/r?notify=a@b\tand '[redacted address]'\n")
+        #expect(RemoteFailureParser.redactingCredentials("see https://example.invalid/r?notify=a@b#ping@team  and mail a@b")
+                == "see https://example.invalid/r?notify=a@b#ping@team  and mail a@b")
+        #expect(RemoteFailureParser.redactingCredentials("see https://u:p@one.invalid/r,https://a:b@two.invalid/s")
+                == "see https://one.invalid/r,https://two.invalid/s")
+    }
+
+    @Test func boundedProseKeepsSCPPathAndRemovesSCPPunctuation() {
+        let text = "try u:p(ss)@[::1]:repo and 'u:p ss@example.invalid:team@2024/repo'"
+        #expect(DiagnosticRedaction.prose(text) == "try [::1]:repo and 'example.invalid:team@2024/repo'")
+    }
+
     /// The `.unreachable` fallback carries git's *whole line* when it can name no host, which
     /// is the one payload that is not a URL — and it is exactly where a URL with a credential
     /// in it rides along. The line survives; the secret does not.

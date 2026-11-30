@@ -1,0 +1,382 @@
+/// Removes remote userinfo at diagnostic boundaries. Git commands and stored remote configuration
+/// still use the original strings.
+public enum DiagnosticRedaction {
+    public static let redactedAddress = "[redacted address]"
+
+    /// One complete remote address. Nil means its address boundary is ambiguous or malformed,
+    /// so callers can show the placeholder or withhold copying.
+    public static func address(_ value: String, preservingSSHLogin: Bool = false) -> String? {
+        let scalars = Array(value.unicodeScalars)
+        guard scalars.contains("@"),
+              let start = scalars.firstIndex(where: { !$0.properties.isWhitespace && !isTransparent($0) }),
+              scalars[start] != "/"
+        else { return value }
+        if let end = schemeEnd(in: scalars, startingAt: start) {
+            return url(scalars, authorityStart: end, preservingSSHLogin: preservingSSHLogin)
+        }
+        guard !"./~".unicodeScalars.contains(scalars[start]) else { return value }
+        return scp(scalars, preservingSSHLogin: preservingSSHLogin)
+    }
+
+    private static func url(_ scalars: [Unicode.Scalar], authorityStart: Int,
+                            preservingSSHLogin: Bool) -> String? {
+        let start = skipMarks(in: scalars, at: authorityStart)
+        let end = scalars[start...].firstIndex { "/?\u{23}".unicodeScalars.contains($0) } ?? scalars.count
+        let authority = scalars[start..<end]
+        let scheme = string(scalars[..<authorityStart].filter {
+            !isTransparent($0) && !$0.properties.isWhitespace
+        }.dropLast(3)).lowercased()
+        if authority.isEmpty, scheme == "file" { return string(scalars) }
+        let at = authority.lastIndex(of: "@")
+        let hostStart = at.map { skipMarks(in: scalars, at: $0 + 1) } ?? start
+        let host = scalars[hostStart..<end]
+        guard validHost(host, permitsPort: true) else { return nil }
+
+        // A single-label host followed by an @domain can also be read as an
+        // unescaped authority separator inside a password.
+        if let at, !host.contains("."), !host.contains("["), end < scalars.count,
+           scalars[start..<at].contains(":") {
+            let tail = scalars[(end + 1)...].prefix { !"/?\u{23}".unicodeScalars.contains($0) }
+            if let tailAt = tail.lastIndex(of: "@"), !tail[..<tailAt].contains("="),
+               tail[(tailAt + 1)...].contains("."),
+               validHost(tail[(tailAt + 1)...], permitsPort: true) {
+                return nil
+            }
+        }
+
+        guard let at else { return string(scalars) }
+        if preservingSSHLogin, ["ssh", "git+ssh", "ssh+git"].contains(scheme),
+           login(scalars[start..<at]) {
+            return string(scalars)
+        }
+        return string(scalars[..<start] + scalars[hostStart...])
+    }
+
+    private static func scp(_ scalars: [Unicode.Scalar], preservingSSHLogin: Bool) -> String? {
+        let segment = scalars.prefix { $0 != "/" }
+        guard let firstAt = segment.firstIndex(of: "@") else { return string(scalars) }
+        let beforeAt = scalars[..<firstAt]
+        guard !beforeAt.isEmpty, beforeAt.count != 1 || beforeAt.first != ":",
+              !scalars[skipMarks(in: scalars, at: firstAt + 1)...].starts(with: "{".unicodeScalars)
+        else {
+            return string(scalars)
+        }
+
+        // Find the SSH host before looking at any @ in the remote path.
+        let hostStart = skipMarks(in: scalars, at: firstAt + 1)
+        if let colon = scpPathSeparator(in: scalars, hostStart: hostStart),
+           validHost(scalars[hostStart..<colon], permitsPort: false), colon + 1 < scalars.count {
+            return preservingSSHLogin && login(beforeAt) ? string(scalars) : string(scalars[hostStart...])
+        }
+
+        guard let at = segment.lastIndex(of: "@") else { return string(scalars) }
+        let userinfo = scalars[..<at]
+        guard userinfo.contains(":") || at != firstAt else { return string(scalars) }
+        let endpoint = skipMarks(in: scalars, at: at + 1)
+        let colon = scpPathSeparator(in: scalars, hostStart: endpoint)
+        let end = colon ?? scalars.count
+        guard validHost(scalars[endpoint..<end], permitsPort: false) else { return nil }
+        return string(scalars[endpoint...])
+    }
+
+    private static func scpPathSeparator(in scalars: [Unicode.Scalar], hostStart: Int) -> Int? {
+        let host = scalars[hostStart...]
+        if host.first == "[", let close = host.firstIndex(of: "]") {
+            let next = skipMarks(in: scalars, at: close + 1)
+            return next < scalars.count && scalars[next] == ":" ? next : nil
+        }
+        return host.firstIndex(of: ":")
+    }
+
+    private static func validHost(_ host: ArraySlice<Unicode.Scalar>, permitsPort: Bool) -> Bool {
+        guard !host.isEmpty else { return false }
+        let name: ArraySlice<Unicode.Scalar>
+        let suffix: ArraySlice<Unicode.Scalar>
+        if host.first == "[" {
+            guard let close = host.firstIndex(of: "]"), host[..<close].contains(":") else { return false }
+            name = host.dropFirst().prefix(upTo: close)
+            suffix = host[(close + 1)...]
+        } else {
+            let colon = host.firstIndex(of: ":") ?? host.endIndex
+            name = host[..<colon]
+            suffix = host[colon...]
+        }
+        guard !name.isEmpty, !name.contains(where: {
+            $0.properties.isWhitespace || "@/?\u{23}[]'\"<>()\\\u{60}".unicodeScalars.contains($0)
+        }) else { return false }
+        return suffix.isEmpty || (permitsPort && suffix.first == ":" && suffix.count > 1
+            && suffix.dropFirst().allSatisfy { ("0"..."9").contains($0) })
+    }
+
+    private static func login(_ userinfo: ArraySlice<Unicode.Scalar>) -> Bool {
+        !userinfo.isEmpty && userinfo.allSatisfy {
+            !$0.properties.isWhitespace && !isTransparent($0)
+                && !"@:/?\u{23}[]'\"<>()\\\u{60}".unicodeScalars.contains($0)
+                && $0.properties.generalCategory != .control
+        }
+    }
+
+    /// Redacts URLs inside quotes as complete addresses. Unquoted candidates stop at
+    /// whitespace, keeping the words and separators between independent addresses intact.
+    public static func prose(_ text: String) -> String {
+        guard text.unicodeScalars.contains("@") else { return text }
+        var result = String.UnicodeScalarView()
+        var line: [Unicode.Scalar] = []
+        for scalar in text.unicodeScalars {
+            if scalar == "\n" || scalar == "\r" {
+                result.append(contentsOf: redactedLine(line).unicodeScalars)
+                result.append(scalar)
+                line.removeAll(keepingCapacity: true)
+            } else {
+                line.append(scalar)
+            }
+        }
+        result.append(contentsOf: redactedLine(line).unicodeScalars)
+        return String(result)
+    }
+
+    private static func redactedLine(_ line: [Unicode.Scalar]) -> String {
+        var result = String.UnicodeScalarView()
+        var index = 0
+        if let denial = sshDenialAddress(in: string(line)) {
+            return string(line.prefix { $0.properties.isWhitespace }) + denial.address + denial.suffix
+        }
+        while index < line.count {
+            let start = skipMarks(in: line, at: index)
+            if start < line.count, "'\"<".unicodeScalars.contains(line[start]) {
+                let opener = line[start]
+                let body = skipMarks(in: line, at: start + 1)
+                if let end = quoteEnd(in: line, startingAt: body, closing: opener == "<" ? ">" : opener) {
+                    let raw = string(line[body..<end])
+                    let kept = address(raw) ?? redactedAddress
+                    let pathField = schemeEnd(in: line, startingAt: body) == nil && isPathField(line[..<start])
+                    if pathField || kept != raw {
+                        result.append(contentsOf: line[index..<body])
+                        result.append(contentsOf: (pathField ? raw : kept).unicodeScalars)
+                        result.append(line[end])
+                        index = end + 1
+                        continue
+                    }
+                }
+            }
+            if let authority = schemeEnd(in: line, startingAt: start) {
+                let end = urlEnd(in: line, startingAt: authority)
+                result.append(contentsOf: line[index..<start])
+                result.append(contentsOf: (address(string(line[start..<end])) ?? redactedAddress).unicodeScalars)
+                index = end
+            } else if start < line.count, !proseDelimiter(line[start]) {
+                let plainEnd = line[start...].firstIndex(where: proseDelimiter) ?? line.count
+                let end = scpEnd(in: line, start: start, plainEnd: plainEnd)
+                let word = string(line[start..<end])
+                let kept = address(word) ?? redactedAddress
+                if kept == word || start == index { result.append(contentsOf: line[index..<start]) }
+                result.append(contentsOf: kept.unicodeScalars)
+                index = end
+            } else {
+                result.append(line[index])
+                index += 1
+            }
+        }
+        return String(result)
+    }
+
+    static func sshDenialAddress(in line: String) -> (address: String, suffix: String)? {
+        guard let marker = line.range(of: ": Permission denied (publickey") else { return nil }
+        let candidate = String(line[..<marker.lowerBound]).trimmingCharacters(in: .whitespaces)
+        let kept = address(candidate) ?? redactedAddress
+        let hasProse = candidate.contains { $0.isWhitespace || $0 == "'" || $0 == "\"" || $0 == "/" }
+        if hasProse {
+            // A prefix with an ordinary word after its colon can be SSH debug prose.
+            // Only permit punctuation or spaces when they belong to bounded userinfo.
+            guard let colon = candidate.firstIndex(of: ":"), let at = candidate.lastIndex(of: "@"),
+                  colon < at, !candidate[..<colon].contains(where: \.isWhitespace),
+                  !candidate[candidate.index(after: colon)].isWhitespace, kept != candidate
+            else { return nil }
+        }
+        guard !candidate.isEmpty else { return nil }
+        return (kept, String(line[marker.lowerBound...]))
+    }
+
+    private static func isPathField(_ prefix: ArraySlice<Unicode.Scalar>) -> Bool {
+        ["error: pathspec ", "fatal: pathspec ", "fatal: invalid reference: ",
+         "error: unable to unlink old ", "error: unable to create file "].contains {
+            prefix.drop(while: { $0.properties.isWhitespace }).elementsEqual($0.unicodeScalars)
+        }
+    }
+
+    private static func quoteEnd(in scalars: [Unicode.Scalar], startingAt start: Int, closing: Unicode.Scalar) -> Int? {
+        scalars[start...].indices.first { index in
+            guard scalars[index] == closing else { return false }
+            let next = skipMarks(in: scalars, at: index + 1)
+            return next == scalars.count || proseDelimiter(scalars[next]) || ",;.:!?".unicodeScalars.contains(scalars[next])
+        }
+    }
+
+    private static func scpEnd(in line: [Unicode.Scalar], start: Int, plainEnd: Int) -> Int {
+        guard let colon = line[start..<plainEnd].firstIndex(of: ":"), colon > start,
+              login(line[start..<colon]), !line[start..<plainEnd].contains("@")
+        else { return plainEnd }
+        let end = urlEnd(in: line, startingAt: colon + 1)
+        guard end > plainEnd, line[plainEnd..<end].contains("@") else { return plainEnd }
+        return end
+    }
+
+    private static func urlEnd(in scalars: [Unicode.Scalar], startingAt start: Int) -> Int {
+        var end = start
+        while end < scalars.count, !scalars[end].properties.isWhitespace {
+            if ",;)]'\">".unicodeScalars.contains(scalars[end]),
+               schemeEnd(in: scalars, startingAt: end + 1) != nil { break }
+            end += 1
+        }
+        while end > start, ",;.)'\"<>".unicodeScalars.contains(scalars[end - 1]) { end -= 1 }
+        // A ] closing a prose bracket stays outside the address. Keep a matching IPv6 bracket.
+        if end > start, scalars[end - 1] == "]", !scalars[start..<end].contains("[") { end -= 1 }
+        return end
+    }
+
+    private static func proseDelimiter(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace || "=;'\"<>()[],\u{60}".unicodeScalars.contains(scalar)
+    }
+
+    private static func schemeEnd(in scalars: [Unicode.Scalar], startingAt start: Int) -> Int? {
+        guard start < scalars.count, isASCIILetter(scalars[start]) else { return nil }
+        var index = start + 1
+        while index < scalars.count,
+              isASCIILetter(scalars[index]) || ("0"..."9").contains(scalars[index])
+                || "+.-".unicodeScalars.contains(scalars[index]) || isTransparent(scalars[index]) {
+            index += 1
+        }
+        for (offset, separator) in "://".unicodeScalars.enumerated() {
+            guard index < scalars.count, scalars[index] == separator else { return nil }
+            index += 1
+            if offset < 2 { index = skipMarks(in: scalars, at: index) }
+        }
+        return index
+    }
+
+    private static func isASCIILetter(_ scalar: Unicode.Scalar) -> Bool {
+        ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar)
+    }
+
+    private static func skipMarks(in scalars: [Unicode.Scalar], at start: Int) -> Int {
+        scalars[start...].firstIndex { !isTransparent($0) } ?? scalars.count
+    }
+
+    private static func isTransparent(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .enclosingMark, .spacingMark, .format: true
+        default: scalar.properties.isEmojiModifier
+        }
+    }
+
+    private static func string(_ scalars: some Sequence<Unicode.Scalar>) -> String {
+        var value = String.UnicodeScalarView()
+        value.append(contentsOf: scalars)
+        return String(value)
+    }
+}
+
+extension DiagnosticRedaction {
+    private enum ArgumentRole {
+        case literal, address, prose, configAssignment
+    }
+
+    static func arguments(_ arguments: [String], showing count: Int) -> [String] {
+        let roles = argumentRoles(arguments)
+        return arguments.prefix(count).enumerated().map { index, value in
+            switch roles[index, default: .prose] {
+            case .literal: value
+            case .address: address(value) ?? redactedAddress
+            case .prose: prose(value)
+            case .configAssignment: configAssignment(value)
+            }
+        }
+    }
+
+    private static func argumentRoles(_ arguments: [String]) -> [Int: ArgumentRole] {
+        var roles: [Int: ArgumentRole] = [:]
+        var start = 0
+        while start < arguments.endIndex, arguments[start].hasPrefix("-") {
+            switch arguments[start] {
+            case "-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env":
+                if start + 1 < arguments.endIndex {
+                    roles[start + 1] = arguments[start] == "-c" ? .configAssignment : .literal
+                }
+                start += 2
+            default:
+                start += 1
+            }
+        }
+        guard start < arguments.endIndex else { return roles }
+        let command = arguments[start]
+        roles[start] = .literal
+        let operands = arguments[(start + 1)...]
+        switch command {
+        case "cat-file":
+            for index in operands.indices { roles[index] = .literal }
+        case "fetch", "push", "ls-remote", "clone":
+            let positions = positionalArguments(command, operands)
+            for index in positions.dropFirst() { roles[index] = .literal }
+            if command == "fetch" && operands.contains("--multiple") {
+                for remote in positions { roles[remote] = .address }
+            } else if let remote = positions.first, command != "fetch" || !operands.contains("--all") {
+                roles[remote] = .address
+            }
+        case "remote":
+            let positions = positionalArguments(command, operands)
+            if let subcommand = positions.first, ["add", "set-url"].contains(arguments[subcommand]) {
+                for index in positions.dropFirst(2) { roles[index] = .address }
+            }
+        case "config":
+            let positions = positionalArguments(command, operands)
+            if let key = positions.first, isRemoteURLKey(arguments[key]),
+               !operands.contains(where: { $0.hasPrefix("--get") || $0.hasPrefix("--unset") }),
+               let value = positions.dropFirst().first {
+                roles[value] = .address
+            }
+        default:
+            if let pathSeparator = operands.firstIndex(of: "--") {
+                for index in pathSeparator..<arguments.endIndex { roles[index] = .literal }
+            }
+        }
+        return roles
+    }
+
+    private static func positionalArguments(_ command: String, _ arguments: ArraySlice<String>) -> [Int] {
+        let takesValue: [String] = switch command {
+        case "remote": ["-t", "-m"]
+        case "fetch": ["--upload-pack", "--depth", "--deepen", "--shallow-since", "--shallow-exclude",
+                       "--server-option", "-o", "--filter"]
+        case "push": ["--receive-pack", "--exec", "--push-option", "-o"]
+        case "ls-remote": ["--upload-pack", "--exec", "--server-option", "-o"]
+        case "clone": ["-b", "-o", "-u", "--branch", "--origin", "--upload-pack", "--depth",
+                       "--shallow-since", "--shallow-exclude", "--filter", "--server-option",
+                       "--reference", "--reference-if-able", "--separate-git-dir", "--template", "-c", "--config"]
+        default: ["--default", "--type"]
+        }
+        var result: [Int] = []
+        var index = arguments.startIndex
+        while index < arguments.endIndex {
+            let argument = arguments[index]
+            if argument == "--end-of-options" || argument == "--" {
+                result.append(contentsOf: (index + 1)..<arguments.endIndex)
+                break
+            }
+            if !argument.hasPrefix("-") { result.append(index) }
+            index += takesValue.contains(argument) ? 2 : 1
+        }
+        return result
+    }
+
+    private static func configAssignment(_ argument: String) -> String {
+        guard let equals = argument.firstIndex(of: "="),
+              isRemoteURLKey(String(argument[..<equals])) else { return prose(argument) }
+        let value = String(argument[argument.index(after: equals)...])
+        return String(argument[...equals]) + (address(value) ?? redactedAddress)
+    }
+
+    private static func isRemoteURLKey(_ key: String) -> Bool {
+        let key = key.lowercased()
+        return key.hasPrefix("remote.") && (key.hasSuffix(".url") || key.hasSuffix(".pushurl"))
+    }
+}
