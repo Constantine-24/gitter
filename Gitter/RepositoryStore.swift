@@ -207,7 +207,7 @@ final class RepositoryStore {
     var activeSheet: BranchSheet? {
         didSet {
             defer {
-                if activeSheet != oldValue {
+                if activeSheet?.pullQuestion?.id != oldValue?.pullQuestion?.id {
                     pullReviewFailure = nil
                     observePullReview(in: snapshot)
                 }
@@ -962,6 +962,7 @@ final class RepositoryStore {
     func setSnapshot(_ newSnapshot: RepoSnapshot?) {
         snapshot = newSnapshot
         observePullReview(in: newSnapshot)
+        dismissStalePullOffer(in: newSnapshot)
         // The rows once per snapshot (H1). The width before is this repository's: `open()` set
         // `historyRows` back to `.empty`, so the graph column only grows while the root stays.
         historyRows = HistoryRows.build(newSnapshot, previousWidth: historyRows.graphWidth)
@@ -1280,6 +1281,7 @@ final class RepositoryStore {
             if let offered = failure as? RefusalWithStashOffer {
                 stashAndContinueOffer = offered.offer
                 stashAndContinueBanner = lastError
+                dismissStalePullOffer(in: snapshot)
             }
             // A refusal that means "look again": the banner and its Ask Again, the same way.
             if let refused = failure as? HistoryActionRefused, let retry = refused.retry {
@@ -1541,6 +1543,12 @@ final class RepositoryStore {
         guard let offer = stashAndContinueOffer, let lastError, lastError == stashAndContinueBanner
         else { return nil }
         return offer
+    }
+
+    private func dismissStalePullOffer(in latest: RepoSnapshot?) {
+        guard let latest, case .confirmedPull(let review, _) = offeredStashAndContinue?.action,
+            let mismatch = review.mismatch(in: latest) else { return }
+        showStickyError(RemoteWording.pullReviewFailure(mismatch))
     }
 
     // internal (not private(set) write): used by +Errors.swift's `dismissError()`

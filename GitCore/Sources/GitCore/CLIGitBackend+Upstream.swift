@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Fast-forward a branch that is not checked out, and set or unset a branch's upstream (B2
@@ -124,14 +125,20 @@ extension CLIGitBackend {
         let names = Set(refs.map { Data($0.utf8) })
         let data = try await run(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)%00%(upstream:short)%00%(HEAD)%00%(worktreepath)%00", "--end-of-options"] + patterns, cwd: root)
         var result: [Data: RefState] = [:]
-        for record in String(decoding: data, as: UTF8.self).components(separatedBy: "\u{0}\n") {
-            let fields = record.split(separator: "\u{0}", omittingEmptySubsequences: false).map(String.init)
-            guard fields.count == 7 else { continue }
-            let name = Data(fields[0].utf8)
-            guard names.contains(name) else { continue }
-            result[name] = RefState(
-                tip: fields[1], isHead: fields[5] == "*", symref: fields[2], upstream: fields[3], upstreamShort: fields[4],
-                worktreePath: fields[6].isEmpty ? nil : fields[6])
+        let delimiter = Data([0, 0x0a])
+        var start = data.startIndex
+        while let end = data.range(of: delimiter, in: start..<data.endIndex) {
+            let fields = data[start..<end.lowerBound].split(separator: 0, omittingEmptySubsequences: false)
+            start = end.upperBound
+            guard fields.count == 7, names.contains(fields[0]) else { continue }
+            guard let upstream = String(data: fields[3], encoding: .utf8) else {
+                throw GitError.commandFailed(exitCode: -1, stderr: "Git returned an unreadable upstream name.")
+            }
+            result[fields[0]] = RefState(
+                tip: String(decoding: fields[1], as: UTF8.self), isHead: fields[5].elementsEqual("*".utf8),
+                symref: String(decoding: fields[2], as: UTF8.self), upstream: upstream,
+                upstreamShort: String(decoding: fields[4], as: UTF8.self),
+                worktreePath: fields[6].isEmpty ? nil : String(decoding: fields[6], as: UTF8.self))
         }
         return result
     }
@@ -148,13 +155,37 @@ extension CLIGitBackend {
         return id
     }
 
-    /// A branch can be checked out in multiple worktrees. Its `%(worktreepath)` describes
-    /// one of those, while `--show-toplevel` identifies the worktree this command is using.
-    func pullWorktreePath(at root: URL) async throws -> String {
-        var bytes = try await run(["rev-parse", "--show-toplevel"], cwd: root)
-        guard bytes.popLast() == UInt8(ascii: "\n"), let path = String(data: bytes, encoding: .utf8),
-            path.hasPrefix("/") else { throw PullReviewError.unreadable }
-        return WorktreePaths.resolved(path)
+    /// A branch can be checked out in multiple worktrees. Ask Git where this command
+    /// discovered the worktree and its own administrative directory. Paths may contain newlines.
+    func pullCheckout(at root: URL) async throws -> PullCheckout {
+        func directory(_ path: String) throws -> PullCheckout.Directory {
+            var info = stat()
+            guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { throw PullReviewError.unreadable }
+            return .init(device: info.st_dev, inode: info.st_ino)
+        }
+        var top = try await run(["rev-parse", "--show-toplevel"], cwd: root)
+        guard top.popLast() == 0x0a, let path = String(data: top, encoding: .utf8), path.hasPrefix("/"),
+            WorktreePaths.resolved(path).utf8.elementsEqual(WorktreePaths.resolved(root.path).utf8)
+        else { throw PullReviewError.unreadable }
+        var admin = try await run(["rev-parse", "--absolute-git-dir"], cwd: root)
+        guard admin.popLast() == 0x0a, let gitDirectory = String(data: admin, encoding: .utf8), gitDirectory.hasPrefix("/")
+        else { throw PullReviewError.unreadable }
+        return try PullCheckout(worktree: directory(path), administrativeDirectory: directory(gitDirectory))
+    }
+
+    /// Git lists the original and substitute IDs in its active replacement namespace.
+    /// An ordinary snapshot already lists every ref and can skip the command when none exist.
+    func pullReplacements(at root: URL, listedRefs: [String: String]? = nil) async throws -> Data {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["GIT_NO_REPLACE_OBJECTS"] == nil else { return Data() }
+        let base = environment["GIT_REPLACE_REF_BASE"] ?? "refs/replace/"
+        if let listedRefs, !listedRefs.keys.contains(where: { $0.utf8.starts(with: base.utf8) }) { return Data() }
+        let mapping = try await run(["replace", "--list", "--format=medium"], cwd: root)
+        guard !mapping.isEmpty else { return mapping }
+        let enabled = try await run(["config", "--type=bool", "--default=true", "--get", "core.useReplaceRefs"], cwd: root)
+        if enabled.elementsEqual("true\n".utf8) { return mapping }
+        guard enabled.elementsEqual("false\n".utf8) else { throw PullReviewError.unreadable }
+        return Data()
     }
 
     /// Count the commits captured by the post-fetch listing. An annotated tag can be stored
@@ -162,22 +193,20 @@ extension CLIGitBackend {
     /// commit is the immutable operand for the count and integration.
     public func pullReview(in snapshot: RepoSnapshot) async throws -> PullReview {
         let root = WorktreePaths.resolved(snapshot.root.path)
-        // This snapshot decodes Git text as UTF-8. A replacement scalar in either
-        // reviewed name cannot prove which bytes Git originally reported.
         guard let head = snapshot.refs.localBranches.first(where: \.isHead),
             snapshot.status.branch?.utf8.elementsEqual(head.name.utf8) == true, snapshot.status.headSha == head.sha,
             let name = head.upstream, let ref = head.fullUpstreamRef,
-            !head.name.unicodeScalars.contains("\u{fffd}"), !ref.unicodeScalars.contains("\u{fffd}"),
             let observed = snapshot.refs.checkedOutTracking, let rawTip = observed.upstreamObject,
-            let commit = observed.upstreamCommit, observed.worktreePath?.utf8.elementsEqual(root.utf8) == true
+            let commit = observed.upstreamCommit, let checkout = observed.checkout, let replacements = observed.replacements
         else { throw PullReviewError.unreadable }
         do {
-            guard try await pullWorktreePath(at: snapshot.root).utf8.elementsEqual(root.utf8)
-            else { throw PullReviewError.unreadable }
+            guard try await pullCheckout(at: snapshot.root) == checkout else { throw PullReviewError.checkoutChanged }
             let branch = RefTip(ref: "refs/heads/" + head.name, id: head.sha)
             let (ahead, behind) = try await sideCounts(branch, RefTip(ref: ref, id: commit), at: snapshot.root)
-            guard ahead > 0, behind > 0 else { throw PullReviewError.tipsChanged }
-            return PullReview(root: URL(fileURLWithPath: root, isDirectory: true), branch: branch, upstream: RefTip(ref: ref, id: rawTip),
+            guard ahead > 0, behind > 0, head.tracking == .counts(ahead: ahead, behind: behind)
+            else { throw PullReviewError.historyChanged }
+            return PullReview(root: URL(fileURLWithPath: root, isDirectory: true), checkout: checkout,
+                replacements: replacements, branch: branch, upstream: RefTip(ref: ref, id: rawTip),
                 upstreamCommit: commit, upstreamName: name, ahead: ahead, behind: behind)
         } catch let error as PullReviewError { throw error }
         catch { throw PullReviewError.unreadable }
@@ -190,8 +219,9 @@ extension CLIGitBackend {
             // read by one Git process. A deleted full ref must not resolve to a same-named
             // tag through revision lookup. Only a refusal needs a second read for its wording.
             let commit = try await commitID(of: review.upstream.id, at: root)
-            guard try await pullWorktreePath(at: root).utf8.elementsEqual(review.root.path.utf8)
-            else { throw PullReviewError.unreadable }
+            let counts = try await sideCounts(review.branch, RefTip(ref: review.upstream.ref, id: review.upstreamCommit), at: root)
+            let replacements = try await pullReplacements(at: root)
+            guard try await pullCheckout(at: root) == review.checkout else { throw PullReviewError.checkoutChanged }
             let names = [review.branch.ref, review.upstream.ref]
             // Process can decompose non-ASCII argv on macOS. In that case this Pull's
             // final read filters Git's output by original bytes instead of passing the names.
@@ -208,6 +238,8 @@ extension CLIGitBackend {
             else { throw PullReviewError.tipsChanged }
             guard let commit else { throw PullReviewError.unreadable }
             guard commit == review.upstreamCommit else { throw PullReviewError.tipsChanged }
+            guard counts == (review.ahead, review.behind), replacements == review.replacements
+            else { throw PullReviewError.historyChanged }
         } catch let error as PullReviewError { throw error }
         catch { throw PullReviewError.unreadable }
     }

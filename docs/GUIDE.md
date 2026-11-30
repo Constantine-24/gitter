@@ -380,7 +380,8 @@ a colleague's newest commit off the branch.
 
 The Pull sheet keeps the reviewed branch, upstream and commit counts on screen. Your choice
 applies to the commits behind those counts. If Gitter sees a branch switch, a detached HEAD,
-a change to the configured upstream or a change to either tip, the sheet explains why and
+a different checkout in the same folder, or a change to the configured upstream, either tip or
+the history behind the displayed counts, the sheet explains why and
 disables Merge or Rebase until you close it. Cancel, Return and Escape close the sheet. Run
 Pull again to review the current branch. If Gitter discovers a change after you click Merge
 or Rebase, it stops before integrating and explains why in the repository banner. A failed
@@ -583,7 +584,7 @@ If two worktrees stash changes at the same time, the entry it observes can belon
 worktree. Check the entry’s contents before applying it in that case.
 
 A Pull retry needs no second fetch. For a confirmed Merge or Rebase, Gitter checks the same
-branch, upstream and tips before stashing and again before retrying the chosen action. If the
+checkout, branch, upstream and reviewed history before stashing and again before retrying the chosen action. If the
 review is stale or Git cannot verify it, the banner asks you to run Pull again. If the stash
 was already saved, it stays in the Stashes list and the notice still offers **Apply and Keep
 Stash**.

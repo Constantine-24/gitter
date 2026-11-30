@@ -211,6 +211,109 @@ import Testing
         #expect(store.defaults.string(forKey: RepositoryStore.pullModeKey) == nil)
     }
 
+    @Test(.timeLimit(.minutes(10)), arguments: [false, true])
+    func divergedAutomaticRetryPreservesRecoveryWhenPreparingItsQuestion(_ failReload: Bool) async throws {
+        let (repo, _) = try PullTestFixture.repoBehindOrigin(diverged: false)
+        defer { repo.remove() }
+        let (store, backend, fetches, cleanup) = await PullTestFixture.countingStore(repo)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+        store.pull()
+        await waitUntilIdle(store)
+        try #require(store.offeredStashAndContinue != nil)
+        backend.hook(.stashAll, .after) { try repo.commit("b.txt", "new local\n", "diverged") }
+        let held = backend.hold(.pullReview)
+        if failReload {
+            backend.hook(.pullReview, .after) {
+                backend.fail(.snapshot, with: GitError.commandFailed(exitCode: 1, stderr: "retry snapshot unavailable"))
+            }
+        }
+        store.stashAndContinue()
+        let id = try #require(store.activeLocalMutationID)
+        try #require(await waitUntil("the diverged retry is preparing its question") { held.waiting })
+        let hidden = HiddenReading(store)
+        if failReload { store.setLocalQuitPending(true) }
+        held.release()
+        await waitUntilIdle(store)
+        let saved = try #require(store.stashes.first)
+        #expect(store.stickyNotice?.actions == [.applyStash(saved)])
+        #expect(fetches.value == 1)
+        if failReload {
+            #expect(store.pullConfirmation == nil)
+            let outcome = try #require(store.localMutationOutcome(for: id))
+            #expect(outcome.disposition == .needsAttention && outcome.recoveryNotice == store.stickyNotice)
+            #expect(outcome.confirmation == nil)
+            let message = try #require(outcome.resultText)
+            #expect(message.contains("retry snapshot unavailable") && message.contains("Run Pull again"))
+        } else {
+            #expect(store.pullConfirmation != nil)
+            #expect(HiddenEnding.decide(repository: nil, atHide: hidden, now: HiddenReading(store)) == .alert(LocalQuitWording.confirmation))
+        }
+    }
+
+    enum OfferObservation: CaseIterable { case detach, gone, unreadable }
+
+    @Test(.timeLimit(.minutes(10)), arguments: OfferObservation.allCases)
+    func observationInvalidatesAConfirmedStashOffer(_ change: OfferObservation) async throws {
+        let (repo, _) = try PullTestFixture.repoBehindOrigin(diverged: true)
+        defer { repo.remove() }
+        let (store, backend, fetches, cleanup) = await PullTestFixture.countingStore(repo)
+        defer { cleanup() }
+        store.defaults.set(PullMode.merge.rawValue, forKey: RepositoryStore.pullModeKey)
+        let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
+        store.confirmPull(.rebase, question: question)
+        await waitUntilIdle(store)
+        try #require(store.offeredStashAndContinue != nil)
+        switch change {
+        case .detach: try repo.git("switch", "--detach")
+        case .gone: try repo.git("update-ref", "-d", question.review.upstream.ref)
+        case .unreadable: backend.fail(.snapshot, with: GitError.commandFailed(exitCode: 1, stderr: "snapshot unavailable"))
+        }
+        await store.refresh()
+        #expect(store.lastError?.contains("Run Pull again") == true)
+        #expect(store.offeredStashAndContinue == nil)
+        #expect(store.defaults.string(forKey: RepositoryStore.pullModeKey) == PullMode.merge.rawValue)
+        #expect(try repo.git("stash", "list").isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(10)))
+    func driftInsideStashPreflightKeepsExistingStashAndDirtyBytes() async throws {
+        let (repo, _) = try PullTestFixture.repoBehindOrigin(diverged: true)
+        defer { repo.remove() }
+        try repo.git("stash", "push", "-m", "existing")
+        let stash = try repo.git("rev-parse", "refs/stash")
+        try repo.write("a.txt", "unsaved\n")
+        let wrapper = repo.url.appending(path: ".git/git-stash-read")
+        try """
+            #!/bin/sh
+            if [ "$*" = 'rev-parse -q --verify refs/stash' ] && [ -f .git/armed ]; then
+                /usr/bin/git branch --unset-upstream || exit 1
+                /bin/mv .git/armed .git/injected
+            fi
+            if [ "$1 $2" = 'stash push' ]; then touch .git/stash-started; fi
+            exec /usr/bin/git "$@"
+
+            """.write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        let backend = TestBackend(real: CLIGitBackend(gitPath: wrapper.path))
+        let (store, _, fetches, cleanup) = await PullTestFixture.countingStore(repo, backend: backend)
+        defer { cleanup() }
+        store.defaults.set(PullMode.merge.rawValue, forKey: RepositoryStore.pullModeKey)
+        let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
+        store.confirmPull(.rebase, question: question)
+        await waitUntilIdle(store)
+        try #require(store.offeredStashAndContinue != nil)
+        try repo.write(".git/armed", "yes")
+        store.stashAndContinue()
+        await waitUntilIdle(store)
+        #expect(FileManager.default.fileExists(atPath: repo.url.appending(path: ".git/injected").path))
+        #expect(!FileManager.default.fileExists(atPath: repo.url.appending(path: ".git/stash-started").path))
+        #expect(store.lastError == RemoteWording.pullReviewFailure(.upstreamChanged))
+        #expect(try repo.git("rev-parse", "refs/stash") == stash)
+        #expect(try String(contentsOf: repo.url.appending(path: "a.txt"), encoding: .utf8) == "unsaved\n")
+        #expect(store.defaults.string(forKey: RepositoryStore.pullModeKey) == PullMode.merge.rawValue)
+    }
+
     @Test(.timeLimit(.minutes(10)))
     func ordinaryFastForwardUsesTheFetchedTipWithoutAnAnswer() async throws {
         let (repo, remote) = try PullTestFixture.repoBehindOrigin(diverged: false)

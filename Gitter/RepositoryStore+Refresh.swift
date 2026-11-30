@@ -209,8 +209,12 @@ extension RepositoryStore {
             observePullReview(in: nil)
             let message = Self.describe(error)
             failure = message
-            setError(message)
-            clearSticky()
+            if case .confirmedPull = offeredStashAndContinue?.action {
+                showStickyError(RemoteWording.pullReviewFailure(.unreadable) + "\n" + message)
+            } else {
+                setError(message)
+                clearSticky()
+            }
         }
 
         if workingCopyReview != nil {

@@ -822,7 +822,9 @@ enum RemoteWording {
             reason = current.map { "You reviewed \(reviewed). \($0) is now checked out." }
                 ?? "You reviewed \(reviewed). HEAD is now detached."
         case .upstreamChanged: reason = "The branch's upstream changed after you reviewed it."
-        case .tipsChanged: reason = "The reviewed branch or upstream now points to a different commit."
+        case .checkoutChanged: reason = "A different Git checkout now occupies this folder."
+        case .historyChanged: reason = "The history of the reviewed commits changed."
+        case .tipsChanged: reason = "The reviewed branch or its upstream reference changed."
         case .unreadable: reason = "Git could not verify the branch and upstream you reviewed."
         }
         return reason + " Run Pull again to review the current branch."

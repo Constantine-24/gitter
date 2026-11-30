@@ -31,7 +31,8 @@ How Gitter is built, packaged and tested, how the code is laid out, and the debu
 
 A diverged Pull captures a `PullReview` after Fetch for a remote upstream, or from the local
 snapshot for a local upstream. It records the worktree root, the full local branch and configured
-upstream refs, and both ref-tip object IDs. The upstream ref can hold an annotated tag object.
+upstream refs, both ref-tip object IDs, and the device and inode of the worktree and its own
+Git administrative directory. The upstream ref can hold an annotated tag object.
 The review keeps that raw object ID so it can detect replacement and records the peeled commit
 ID for the ahead and behind counts and integration. The sheet keeps the captured branch name,
 upstream name and counts. A refresh that finds a mismatch or cannot verify the review latches
@@ -42,7 +43,8 @@ the resolved worktree root against Git's own `rev-parse --show-toplevel`, then c
 checked-out branch, configured upstream ref and both tip IDs in one `for-each-ref` read. Ref
 names are matched by their full UTF-8 bytes. For non-ASCII names, GitCore filters the listing
 by bytes because macOS process arguments can decompose them. GitCore also verifies the effective
-upstream commit by peeling the captured object ID. A mismatch or failed read stops the write and
+upstream commit by peeling the captured object ID. It recounts the reviewed commits and checks
+the active Git replacement mapping, which can affect their content even with identical counts. A mismatch or failed read stops the write and
 reports the reason. A **Stash and Continue** for a confirmed Pull rechecks that review before
 `stash push` and again before retrying the selected integration without fetching. If the second
 check refuses, the saved stash and its **Apply and Keep Stash** recovery action stay available.
@@ -52,8 +54,8 @@ still name the upstream. Git's default merge subject can name the ID, and a conf
 `pre-rebase` hook still runs with that exact ID as its first argument. Git has no way to make
 these commands conditional on the expected checked-out branch and both tips in one atomic
 operation. The fixed operand preserves the reviewed upstream target if its ref moves between
-the final check and the start of Git. That interval still permits an external change to the
-checked-out branch or its tip.
+the final check and the start of Git. An external process can still change the checkout, local
+branch or history during that interval.
 
 ## Build & run
 

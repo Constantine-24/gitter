@@ -75,7 +75,8 @@ public struct CLIGitBackend: GitBackend {
             RefParser.parse(try await refData)
                 .with(remotes: RemoteParser.parse(String(decoding: try await remoteData, as: UTF8.self))))
         if refs.checkedOutTracking != nil {
-            refs.checkedOutTracking?.worktreePath = try? await pullWorktreePath(at: root)
+            refs.checkedOutTracking?.checkout = try? await pullCheckout(at: root)
+            refs.checkedOutTracking?.replacements = try? await pullReplacements(at: root, listedRefs: refs.walkedRefs)
         }
         // A tracking ref may hold an annotated tag. Peel its captured raw ID, including
         // nested and replaced tags, so refreshing the open sheet observes its effective commit.

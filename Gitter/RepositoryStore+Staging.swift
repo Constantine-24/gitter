@@ -156,6 +156,7 @@ extension RepositoryStore {
         actionName: String? = nil,
         preparingOnly: Bool = false,
         acknowledgment: String? = nil,
+        unverifiedResult: ((String) -> Error)? = nil,
         onSuccess: @escaping @MainActor (Result) -> Void
     ) {
         guard let root, let claim = beginLocalCommand(
@@ -172,8 +173,13 @@ extension RepositoryStore {
             }
 
             guard generation == claim.generation else { return }
-            let refreshFailure = await refreshWithFailure()
+            var refreshFailure = await refreshWithFailure()
             guard generation == claim.generation else { return }
+            if failure == nil, let reason = refreshFailure, let unverifiedResult {
+                failure = unverifiedResult(reason)
+                result = nil
+                refreshFailure = nil   // the typed failure includes the reload detail
+            }
             if let id = claim.localID {
                 finishLocalMutation(id, failure: failure, refreshFailure: refreshFailure,
                     acknowledgment: failure == nil ? acknowledgment : nil, onSuccess: {

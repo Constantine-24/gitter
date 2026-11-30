@@ -134,7 +134,8 @@ public struct Tag: Sendable, Hashable, Identifiable {
 
 /// The marked branch's upstream object and the worktree Git actually discovered for the snapshot.
 public struct CheckedOutTracking: Sendable, Hashable {
-    var worktreePath: String?
+    var checkout: PullCheckout?
+    var replacements: Data?
     let upstreamObject: String?
     var upstreamCommit: String?
 }

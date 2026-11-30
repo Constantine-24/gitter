@@ -39,22 +39,24 @@ extension RepositoryStore {
     /// the lane blocks nothing (`blockingRemoteActivity`): the user's action stops it. Every
     /// configured remote, one with no URL included (listed since B2 Task 3): the decisions ask
     /// `Remote.canFetch` / `canPush` themselves (fix round 1, I1).
-    var remoteGate: RemoteWording.Gate {
+    var remoteGate: RemoteWording.Gate { gate(for: currentBranchRef) }
+
+    private func gate(for branch: Branch?) -> RemoteWording.Gate {
         RemoteWording.Gate(
             hasRepository: root != nil && snapshot != nil, activity: blockingRemoteActivity,
             isMutating: isMutating, operation: operationInProgress, isDetached: isDetached,
-            branch: currentBranchRef, remotes: snapshot?.refs.remotes ?? [])
+            branch: branch, remotes: snapshot?.refs.remotes ?? [])
     }
 
     /// Pull follows the ref Git marked as HEAD. Swift name equality alone can select
     /// a canonically equivalent sibling in a reftable repository.
-    var pullGate: RemoteWording.Gate {
-        var gate = remoteGate
-        gate.branch = localBranches.first {
+    var pullBranch: Branch? {
+        localBranches.first {
             $0.isHead && currentBranch?.utf8.elementsEqual($0.name.utf8) == true
         }
-        return gate
     }
+
+    var pullGate: RemoteWording.Gate { gate(for: pullBranch) }
 
     var fetchBlockedReason: String? {
         isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.fetchBlocked(remoteGate)
@@ -103,7 +105,7 @@ extension RepositoryStore {
     /// The behind count the Pull button may draw, or nil (`PullPlan.behindCountToDisplay`):
     /// none when detached, gone, without an upstream, or tracking a local branch.
     var pullBehindCount: Int? {
-        pullGate.branch.flatMap(PullPlan.behindCountToDisplay(for:))
+        pullBranch.flatMap(PullPlan.behindCountToDisplay(for:))
     }
 
     /// The Push item's tooltip while it is enabled: where a push would go.
@@ -176,7 +178,7 @@ extension RepositoryStore {
             showStickyError(reason)
             return
         }
-        guard let branch = pullGate.branch, let upstream = branch.upstream else { return }
+        guard let branch = pullBranch, let upstream = branch.upstream else { return }
         let fetchRemote = branch.upstreamRemote
 
         runOnLane(.pull, remote: fetchRemote, holdingMutation: false) { [self] backend, root, lane, progress in
@@ -203,7 +205,7 @@ extension RepositoryStore {
                     stoppedPull: RemoteWording.pullStoppedAfterFetch(fetchRemote),
                     alreadyRefreshed: true)
             }
-            guard let now = pullGate.branch, now.name.utf8.elementsEqual(branch.name.utf8) else {
+            guard let now = pullBranch, now.name.utf8.elementsEqual(branch.name.utf8) else {
                 return LaneEnding(failure: RemoteWording.pullBranchChanged, alreadyRefreshed: true)
             }
             let upstreamNow = now.upstream ?? upstream
@@ -258,7 +260,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.pullSlotBusy)
             return
         }
-        guard let now = pullGate.branch else {
+        guard let now = pullBranch else {
             // `pullBlocked`'s sentences for no branch to pull into.
             showStickyError(isDetached ? RemoteWording.detachedPull : RemoteWording.noCommitsYet)
             return
@@ -270,12 +272,15 @@ extension RepositoryStore {
         case .fastForward:
             integratePull(upstream: upstreamNow)
         case .askHowToIntegrate:
-            mutate(result: { [self] _, _ in try await capturePullReview() }, onSuccess: { [self] review in
+            mutate(result: { [self] _, _ in try await capturePullReview() }, unverifiedResult: { reason in
+                RemoteBannerText(RemoteWording.pullReviewFailure(.unreadable) + "\n" + LocalMutationWording.refreshFailed(reason))
+            }, onSuccess: { [self] review in
                 let sheet = BranchSheet.pullDiverged(PullConfirmation(review: review))
                 if let open = activeSheet, !open.asksTheSameQuestion(as: sheet) {
                     showStickyError(RemoteWording.sheetNotShown(sheet))
                 } else if activeSheet == nil {
                     activeSheet = sheet
+                    if activeSheet == sheet { noteLaneMessageToRead(LocalQuitWording.confirmation) }
                 }
             })
         case .noUpstream:

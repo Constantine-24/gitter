@@ -160,9 +160,13 @@ enum BranchSheet: Identifiable, Hashable {
         }
     }
 
-    /// Whether `other` is the same question as this one, with possibly different numbers: the
-    /// same case about the same branch or remote branch. A lane that ends with a question may
-    /// replace an open sheet only when it is this — a fresher copy of itself.
+    var pullQuestion: PullConfirmation? {
+        guard case .pullDiverged(let question) = self else { return nil }
+        return question
+    }
+
+    /// A lane may refresh an open question about the same branch or remote. An open Pull
+    /// confirmation keeps its presentation and only matches the complete original review.
     func asksTheSameQuestion(as other: BranchSheet) -> Bool {
         switch (self, other) {
         case (.pullDiverged(let a), .pullDiverged(let b)): a.review == b.review
@@ -217,7 +221,7 @@ enum PendingBranchAction: Hashable {
     case createAndSwitch(name: String, startPoint: String?)
     /// An automatic fast-forward can reconsider tracking after Stash and Continue.
     case pull(upstream: String)
-    /// A user's explicit answer can integrate only the two reviewed tips.
+    /// Recheck the approval just before Git runs and integrate the recorded upstream commit.
     case confirmedPull(PullReview, PullMode)
     /// Cherry-pick or revert of these commits (full object ids, as selected): never parked
     /// behind the detached-HEAD confirmation — both only add commits on top of HEAD. Here for

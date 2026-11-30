@@ -102,7 +102,7 @@ import Testing
         }
     }
 
-    @Test func anAnnotatedTrackingRefUsesItsCommitAndAMissingRefCannotBeShadowed() async throws {
+    @Test(arguments: Mode.allCases) func anAnnotatedTrackingRefUsesItsCommitAndAMissingRefCannotBeShadowed(_ mode: Mode) async throws {
         let repo = try await TestRepo.makeDiverged()
         defer { repo.cleanUp() }
         try await repo.git(["remote", "add", "origin", repo.root.path])
@@ -110,7 +110,8 @@ import Testing
         let ref = "refs/remotes/origin/main"
         try await repo.git(["update-ref", ref, "refs/tags/annotated"])
         try await repo.git(["branch", "--set-upstream-to=origin/main"])
-        let backend = CLIGitBackend()
+        let log = RecordingLog()
+        let backend = CLIGitBackend(commandLog: log)
         let review = try await backend.pullReview(in: backend.snapshot(at: repo.root))
         #expect(review.upstream.id == (try await repo.revParse("annotated")))
         #expect(review.upstreamCommit == (try await repo.revParse("feature")))
@@ -118,9 +119,104 @@ import Testing
         try await repo.git(["tag", ref, "feature"])
         try await repo.git(["update-ref", "-d", ref])
         await #expect(throws: PullReviewError.tipsChanged) { try await backend.mergePull(review, at: repo.root) }
+        try await repo.git(["tag", "-a", "-m", "new annotation", "second", "feature"])
+        try await repo.git(["update-ref", ref, "refs/tags/second"])
+        #expect(try await repo.revParse(ref + "^{commit}") == review.upstreamCommit)
+        #expect(review.mismatch(in: try await backend.snapshot(at: repo.root)) == .tipsChanged)
+        await #expect(throws: PullReviewError.tipsChanged) { try await mode.apply(review, using: backend) }
         try await repo.git(["update-ref", ref, review.upstream.id])
-        _ = try await backend.mergePull(review, at: repo.root)
-        #expect(try await repo.revParse("HEAD^2") == review.upstreamCommit)
+        try await mode.apply(review, using: backend)
+        #expect(log.all.filter { ["merge", "rebase"].contains($0.arguments.first ?? "") }.map { $0.arguments.last } == [review.upstreamCommit])
+        #expect(try await repo.revParse(mode == .merge ? "HEAD^2" : "HEAD^") == review.upstreamCommit)
+    }
+
+    enum CheckoutReplacement: CaseIterable { case entireCheckout, adminOnly }
+
+    @Test(arguments: CheckoutReplacement.allCases)
+    func anotherCheckoutAtTheSamePathCannotUseTheReview(_ change: CheckoutReplacement) async throws {
+        let repo = try await TestRepo.makeDiverged()
+        defer { repo.cleanUp() }
+        let approved = try await review(in: repo)
+        let original = change == .entireCheckout ? repo.root : repo.root.appending(path: ".git")
+        let saved = repo.root.deletingLastPathComponent().appending(path: UUID().uuidString)
+        try FileManager.default.moveItem(at: original, to: saved)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        try FileManager.default.copyItem(at: saved, to: original)
+        let log = RecordingLog()
+        let backend = CLIGitBackend(commandLog: log)
+        #expect(approved.mismatch(in: try await backend.snapshot(at: repo.root)) == .checkoutChanged)
+        await #expect(throws: PullReviewError.checkoutChanged) { try await backend.mergePull(approved, at: repo.root) }
+        #expect(log.all.allSatisfy { $0.arguments.first != "merge" })
+        #expect(try await repo.headSha() == approved.branch.id)
+    }
+
+    @Test func deepeningACloneChangesTheReviewWithItsTipsUnchanged() async throws {
+        let source = try await TestRepo.makeDiverged()
+        defer { source.cleanUp() }
+        try await source.git(["commit", "--allow-empty", "-m", "more local history"])
+        let clone = TestRepo(root: source.root.deletingLastPathComponent().appending(path: UUID().uuidString))
+        defer { clone.cleanUp() }
+        try await source.git(["clone", "--depth=1", "--no-single-branch", source.root.absoluteString, clone.root.path])
+        try await clone.git(["branch", "--set-upstream-to=origin/feature"])
+        let log = RecordingLog()
+        let backend = CLIGitBackend(commandLog: log)
+        let approved = try await backend.pullReview(in: backend.snapshot(at: clone.root))
+        try await clone.git(["fetch", "--unshallow"])
+        let current = try await backend.snapshot(at: clone.root)
+        let fresh = try await backend.pullReview(in: current)
+        #expect(fresh.branch == approved.branch && fresh.upstream == approved.upstream)
+        #expect(fresh.ahead != approved.ahead)
+        #expect(approved.mismatch(in: current) == .historyChanged)
+        await #expect(throws: PullReviewError.historyChanged) { try await backend.rebasePull(approved, at: clone.root) }
+        #expect(log.all.allSatisfy { $0.arguments.first != "rebase" })
+    }
+
+    @Test(arguments: [false, true]) func changedReplacementContentInvalidatesEqualTipsAndCounts(_ enableExisting: Bool) async throws {
+        let repo = try await TestRepo.makeDiverged()
+        defer { repo.cleanUp() }
+        try await repo.git(["branch", "--set-upstream-to=feature"])
+        try await repo.git(["switch", "-c", "alternative", "feature"])
+        try repo.write("a.txt", "replacement contents\n")
+        try await repo.git(["commit", "-am", "substitute", "--amend"])
+        try await repo.git(["switch", "main"])
+        if enableExisting {
+            try await repo.git(["config", "core.useReplaceRefs", "false"])
+            try await repo.git(["replace", "feature", "alternative"])
+        }
+        let approved = try await review(in: repo)
+        if enableExisting { try await repo.git(["config", "core.useReplaceRefs", "true"]) }
+        else { try await repo.git(["replace", "feature", "alternative"]) }
+        let log = RecordingLog()
+        let backend = CLIGitBackend(commandLog: log)
+        let current = try await backend.snapshot(at: repo.root)
+        let fresh = try await backend.pullReview(in: current)
+        #expect(fresh.branch == approved.branch && fresh.upstream == approved.upstream)
+        #expect(fresh.ahead == approved.ahead && fresh.behind == approved.behind)
+        #expect(approved.mismatch(in: current) == .historyChanged)
+        await #expect(throws: PullReviewError.historyChanged) { try await backend.mergePull(approved, at: repo.root) }
+        #expect(log.all.allSatisfy { $0.arguments.first != "merge" })
+    }
+
+    @Test func aLiteralReplacementCharacterCanBeReviewedWithoutAcceptingInvalidRefBytes() async throws {
+        let repo = try await TestRepo.makeDiverged()
+        defer { repo.cleanUp() }
+        // Reftable preserves arbitrary ref bytes on macOS. Loose refs cannot use invalid filesystem bytes.
+        try await repo.git(["refs", "migrate", "--ref-format=reftable"])
+        try await repo.git(["config", "core.precomposeUnicode", "false"])
+        let name = "topic\u{fffd}"
+        try await repo.git(["branch", name, "feature"])
+        try await repo.git(["branch", "--set-upstream-to=" + name])
+        _ = try await ProcessRunner().run("/bin/sh",
+            ["-c", #"/usr/bin/git branch "$(printf 'topic\377')" main"#], cwd: repo.root)
+        let backend = CLIGitBackend()
+        let approved = try await backend.pullReview(in: backend.snapshot(at: repo.root))
+        try await backend.verifyPull(approved, at: repo.root)
+        _ = try await ProcessRunner().run("/bin/sh",
+            ["-c", #"/usr/bin/git branch --set-upstream-to="$(printf 'topic\377')""#], cwd: repo.root)
+        let invalid = try await backend.snapshot(at: repo.root)
+        #expect(approved.mismatch(in: invalid) != nil)
+        await #expect(throws: PullReviewError.self) { try await backend.pullReview(in: invalid) }
+        await #expect(throws: PullReviewError.self) { try await backend.mergePull(approved, at: repo.root) }
     }
 
     // Foundation's Process converts non-ASCII argv to filesystem spelling on macOS.

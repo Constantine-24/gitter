@@ -11,7 +11,8 @@ import Testing
 @MainActor @Suite struct StashAndContinueDecisionTests {
 
     private static let review = PullReview(root: URL(fileURLWithPath: "/repo"),
-        branch: RefTip(ref: "refs/heads/main", id: String(repeating: "a", count: 40)),
+        checkout: PullCheckout(worktree: .init(device: 1, inode: 2), administrativeDirectory: .init(device: 1, inode: 3)),
+        replacements: Data(), branch: RefTip(ref: "refs/heads/main", id: String(repeating: "a", count: 40)),
         upstream: RefTip(ref: "refs/remotes/origin/main", id: String(repeating: "b", count: 40)),
         upstreamCommit: String(repeating: "b", count: 40), upstreamName: "origin/main", ahead: 1, behind: 1)
 

@@ -20,8 +20,7 @@ extension RepositoryStore {
     }
 
     var pullConfirmation: PullConfirmation? {
-        guard case .pullDiverged(let question) = activeSheet else { return nil }
-        return question
+        activeSheet?.pullQuestion
     }
 
     func confirmPull(_ mode: PullMode, question: PullConfirmation) {
@@ -355,7 +354,7 @@ extension RepositoryStore {
         /// `sheet:pull` can honestly mean "open the sheet". Does nothing unless the branch has
         /// diverged, which is the only state the real flow asks in.
         func previewPullSheet() async {
-            guard activeSheet == nil, case .askHowToIntegrate = PullPlan.decide(pullGate.branch?.tracking ?? .none) else { return }
+            guard activeSheet == nil, case .askHowToIntegrate = PullPlan.decide(pullBranch?.tracking ?? .none) else { return }
             let started = generation
             do {
                 let review = try await capturePullReview()

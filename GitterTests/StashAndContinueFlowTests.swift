@@ -253,7 +253,7 @@ import Testing
     @Test(.timeLimit(.minutes(10))) func staleStashContinuationRequiresAttention() async throws {
         let (repo, remoteSha) = try PullTestFixture.repoBehindOrigin(diverged: true)
         defer { repo.remove() }
-        let (store, _, fetches, cleanup) = await PullTestFixture.countingStore(repo)
+        let (store, backend, fetches, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
 
         let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
@@ -261,10 +261,11 @@ import Testing
         await waitUntilIdle(store)
         #expect(store.offeredStashAndContinue?.action == .confirmedPull(question.review, .rebase))
 
-        try repo.git("branch", "other", remoteSha)
-        try repo.git("branch", "--set-upstream-to=other", "main")
-        await store.refresh()
-        await waitUntilIdle(store)
+        // Admit the continuation before its Git read discovers the changed configuration.
+        backend.hook(.stashAll) {
+            try repo.git("branch", "other", remoteSha)
+            try repo.git("branch", "--set-upstream-to=other", "main")
+        }
         let head = try #require(store.headSha)
         store.stashAndContinue()
         let id = try #require(store.activeLocalMutationID)
@@ -374,7 +375,7 @@ import Testing
         try repo.git("branch", "--set-upstream-to=origin/main", "feature")
         await store.refresh()
         await waitUntilIdle(store)
-        #expect(store.offeredStashAndContinue != nil, "the offer outlives the reload")
+        #expect(store.offeredStashAndContinue == nil, "the reload observed a different branch")
         let head = try #require(store.headSha)
         store.stashAndContinue()
         await waitUntilIdle(store)

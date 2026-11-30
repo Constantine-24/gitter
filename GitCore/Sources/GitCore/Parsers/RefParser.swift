@@ -43,8 +43,7 @@ public enum RefParser {
         var tags: [Tag] = []
         var walkedRefs: [String: String] = [:]
 
-        let rows = records(text)
-        for line in rows {
+        for line in records(text) {
             let fields = line.split(separator: "\u{0}", omittingEmptySubsequences: false)
             guard fields.count >= 5 else { continue }
 
@@ -135,13 +134,21 @@ public enum RefParser {
         // String-keyed history refs coalesce Unicode spellings that Git distinguishes.
         // Look up only the checked-out branch's upstream by bytes in this same listing.
         var tracking: CheckedOutTracking?
-        if let upstream = localBranches.first(where: \.isHead)?.fullUpstreamRef {
-            let prefix = (upstream + "\u{0}").utf8
-            let row = rows.first { $0.utf8.starts(with: prefix) }
-            let fields = row?.split(separator: "\u{0}", maxSplits: 5, omittingEmptySubsequences: false) ?? []
-            let object = fields.count >= 5 ? String(fields[1]) : nil
-            let commit = fields.count >= 5 && fields[4] == "commit" ? object : nil
-            tracking = CheckedOutTracking(upstreamObject: object, upstreamCommit: commit)
+        if let head = localBranches.first(where: \.isHead), let upstream = head.fullUpstreamRef {
+            // Match the original bytes for both names. Decoding first would turn an invalid
+            // byte and a literal U+FFFD into the same ref. Worktree-path continuation lines
+            // have no NUL and cannot match either complete ref prefix.
+            let rawRows = data.split(separator: 0x0a)
+            let headPrefix = ("refs/heads/" + head.name + "\u{0}").utf8
+            let headFields = rawRows.first { $0.starts(with: headPrefix) }?.split(separator: 0, omittingEmptySubsequences: false)
+            if let headFields, headFields.count >= 17, headFields[2].elementsEqual("*".utf8),
+                headFields[15].elementsEqual(upstream.utf8) {
+                let prefix = (upstream + "\u{0}").utf8
+                let fields = rawRows.first { $0.starts(with: prefix) }?.split(separator: 0, maxSplits: 5, omittingEmptySubsequences: false) ?? []
+                let object = fields.count >= 5 ? String(decoding: fields[1], as: UTF8.self) : nil
+                let commit = fields.count >= 5 && fields[4].elementsEqual("commit".utf8) ? object : nil
+                tracking = CheckedOutTracking(upstreamObject: object, upstreamCommit: commit)
+            }
         }
         return RefCollection(
             localBranches: localBranches, remoteBranches: remoteBranches, tags: tags, walkedRefs: walkedRefs,

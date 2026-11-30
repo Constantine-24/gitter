@@ -1,8 +1,21 @@
 import Foundation
 
+/// Device and inode distinguish a replacement checkout at the very same path, including
+/// a replaced per-worktree Git administrative directory in a surviving worktree folder.
+struct PullCheckout: Sendable, Hashable {
+    struct Directory: Sendable, Hashable {
+        let device: dev_t
+        let inode: ino_t
+    }
+    let worktree: Directory
+    let administrativeDirectory: Directory
+}
+
 /// A diverged Pull's immutable operands and the counts shown for them.
 public struct PullReview: Sendable, Hashable {
     public let root: URL
+    let checkout: PullCheckout
+    let replacements: Data
     public let branch: RefTip
     /// The exact configured ref and its raw object, including annotated tags.
     public let upstream: RefTip
@@ -15,7 +28,8 @@ public struct PullReview: Sendable, Hashable {
     public var branchName: String { String(branch.ref.dropFirst("refs/heads/".count)) }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.root == rhs.root && lhs.branch.ref.utf8.elementsEqual(rhs.branch.ref.utf8)
+        lhs.root == rhs.root && lhs.checkout == rhs.checkout && lhs.replacements == rhs.replacements
+            && lhs.branch.ref.utf8.elementsEqual(rhs.branch.ref.utf8)
             && lhs.upstream.ref.utf8.elementsEqual(rhs.upstream.ref.utf8)
             && lhs.branch.id == rhs.branch.id && lhs.upstream.id == rhs.upstream.id
             && lhs.upstreamCommit == rhs.upstreamCommit && lhs.upstreamName == rhs.upstreamName
@@ -35,17 +49,23 @@ public struct PullReview: Sendable, Hashable {
         guard let head = snapshot.refs.localBranches.first(where: \.isHead),
             head.name.utf8.elementsEqual(name.utf8), head.sha == snapshot.status.headSha else { return .unreadable }
         guard head.fullUpstreamRef?.utf8.elementsEqual(upstream.ref.utf8) == true else { return .upstreamChanged }
-        guard let observed = snapshot.refs.checkedOutTracking, let path = observed.worktreePath,
-            matchesWorktree(path) else { return .unreadable }
+        guard let observed = snapshot.refs.checkedOutTracking, let checkout = observed.checkout else { return .unreadable }
+        guard self.checkout == checkout else { return .checkoutChanged }
         guard head.sha == branch.id, observed.upstreamObject == upstream.id else { return .tipsChanged }
         guard let commit = observed.upstreamCommit else { return .unreadable }
-        return commit == upstreamCommit ? nil : .tipsChanged
+        guard commit == upstreamCommit else { return .tipsChanged }
+        guard let replacements = observed.replacements else { return .unreadable }
+        guard self.replacements == replacements, head.tracking == .counts(ahead: ahead, behind: behind)
+        else { return .historyChanged }
+        return nil
     }
 }
 
 public enum PullReviewError: Error, Sendable, Equatable {
     case branchChanged(reviewed: String, current: String?)
     case upstreamChanged
+    case checkoutChanged
+    case historyChanged
     case tipsChanged
     case unreadable
 }
