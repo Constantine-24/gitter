@@ -89,7 +89,8 @@ struct StashVisibilitySidebarTests {
             backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let menu = NSHostingView(rootView: VStack { StashMenu(stash: stash) }.environment(store))
+        let visibility = store.sidebarRows.stashVisibilityAction(sha: stash.sha)
+        let menu = NSHostingView(rootView: VStack { StashMenu(stash: stash, visibility: visibility) }.environment(store))
         window.contentView = menu
         menu.layoutSubtreeIfNeeded()
         try #require(Self.accessibleElement(in: menu, named: "Apply and Keep Stash") != nil)

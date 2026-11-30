@@ -66,11 +66,20 @@ enum SidebarFilter {
         /// The stashes that match; all of them, whatever `SidebarLayout.stashLimit` says.
         let stashes: [Stash]
         let hiddenStashes: [Stash]
+        let stashVisibilityContext: StashVisibilityContext?
         let isFiltering: Bool
         let showsBranches: Bool
         let showsRemotes: Bool
         let showsTags: Bool
-        let showsStashes: Bool
+        var showsStashes: Bool { !allVisibleStashes.isEmpty || !hiddenStashes.isEmpty }
+
+        func stashVisibilityAction(sha: String) -> StashVisibilityAction? {
+            guard let stashVisibilityContext else { return nil }
+            let hiddenCount = hiddenStashes.count { $0.sha == sha }
+            let count = hiddenCount > 0 ? hiddenCount : allVisibleStashes.count { $0.sha == sha }
+            guard count > 0 else { return nil }
+            return StashVisibilityAction(context: stashVisibilityContext, sha: sha, hidden: hiddenCount > 0, count: count)
+        }
 
         var branchesHaveNoMatches: Bool { isFiltering && showsBranches && localBranches.isEmpty }
         var remotesHaveNoMatches: Bool {
@@ -88,7 +97,7 @@ enum SidebarFilter {
 
     static func rows(
         _ refs: RefCollection, stashes: [Stash], deletedTags: [TagReceipt], query: String,
-        hiddenStashSHAs: Set<String> = []
+        hiddenStashSHAs: Set<String> = [], stashVisibilityContext: StashVisibilityContext? = nil
     ) -> Rows {
         let filtering = isFiltering(query)
         let visibleStashes = stashes.filter { !hiddenStashSHAs.contains($0.sha) }
@@ -111,11 +120,11 @@ enum SidebarFilter {
                     || stash.branch.map { matches($0, remote: nil, query: query) } == true
             },
             hiddenStashes: stashes.filter { hiddenStashSHAs.contains($0.sha) },
+            stashVisibilityContext: stashVisibilityContext,
             isFiltering: filtering,
             showsBranches: !refs.localBranches.isEmpty,
             showsRemotes: !refs.remotes.isEmpty || !refs.branchesWithoutRemote.isEmpty,
-            showsTags: !refs.tags.isEmpty || !deletedTags.isEmpty,
-            showsStashes: !stashes.isEmpty)
+            showsTags: !refs.tags.isEmpty || !deletedTags.isEmpty)
     }
 
     // MARK: - Words

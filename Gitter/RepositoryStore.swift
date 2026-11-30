@@ -22,6 +22,7 @@ enum Selection: Hashable {
 final class RepositoryStore {
     private(set) var root: URL?
     private(set) var snapshot: RepoSnapshot?
+    private(set) var stashSnapshotVisibilityContext: StashVisibilityContext?
     private(set) var isLoading = false
     private(set) var lastError: String? {
         // Every banner, as it is set — ~13 places assign it — told once (P1 Task 2).
@@ -718,6 +719,7 @@ final class RepositoryStore {
         // Reset all repository-derived state so nothing from the previous repository lingers
         // on screen (or gets raced against) while the new repository's first snapshot loads.
         snapshot = nil
+        stashSnapshotVisibilityContext = nil
         // History opens at one page, with a graph column sized afresh (H1). The load-more's own
         // clearing is generation-guarded and will never run for this repository, as with
         // `isMutating` below.
@@ -968,8 +970,9 @@ final class RepositoryStore {
     }
 
     /// internal (not private(set) write): used by +Refresh.swift
-    func setSnapshot(_ newSnapshot: RepoSnapshot?) {
+    func setSnapshot(_ newSnapshot: RepoSnapshot?, stashVisibilityContext: StashVisibilityContext? = nil) {
         snapshot = newSnapshot
+        stashSnapshotVisibilityContext = stashVisibilityContext
         observePullReview(in: newSnapshot)
         dismissStalePullOffer(in: newSnapshot)
         // The rows once per snapshot (H1). The width before is this repository's: `open()` set

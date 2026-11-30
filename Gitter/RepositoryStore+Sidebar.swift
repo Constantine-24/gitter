@@ -32,9 +32,10 @@ extension RepositoryStore {
 
     /// What the sidebar draws after the filter (`SidebarFilter.rows`).
     var sidebarRows: SidebarFilter.Rows {
-        SidebarFilter.rows(
+        let context = stashVisibilityContext
+        return SidebarFilter.rows(
             snapshot?.refs ?? .empty, stashes: stashes, deletedTags: deletedTags.receipts, query: sidebarFilter,
-            hiddenStashSHAs: hiddenStashSHAs)
+            hiddenStashSHAs: hiddenStashSHAs(in: context), stashVisibilityContext: context)
     }
 
     /// The count a section's header shows once folded (`SidebarLayout.headerCount`).

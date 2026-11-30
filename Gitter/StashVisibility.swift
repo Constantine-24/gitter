@@ -2,6 +2,17 @@ import Darwin
 import Foundation
 import Observation
 
+struct StashVisibilityContext: Hashable {
+    fileprivate let directory: String
+}
+
+struct StashVisibilityAction {
+    let context: StashVisibilityContext
+    let sha: String
+    let hidden: Bool
+    let count: Int
+}
+
 @Observable @MainActor
 final class StashVisibility {
     private static let defaultsKey = "hiddenStashSHAsByCommonDirectory"
@@ -41,24 +52,32 @@ final class StashVisibility {
 extension RepositoryStore {
     /// Visibility is presentation state. The raw Git list in `stashes` remains authoritative.
     var hiddenStashSHAs: Set<String> {
-        guard !stashes.isEmpty, let directory = stashCommonDirectory else { return [] }
-        return stashVisibility.hiddenSHAs(in: directory).intersection(stashes.lazy.map(\.sha))
+        hiddenStashSHAs(in: stashVisibilityContext)
     }
 
-    var canSetStashVisibility: Bool { stashCommonDirectory != nil }
+    func hiddenStashSHAs(in context: StashVisibilityContext?) -> Set<String> {
+        guard let context else { return [] }
+        return stashVisibility.hiddenSHAs(in: context.directory).intersection(stashes.lazy.map(\.sha))
+    }
+
+    /// The current list can use preferences only while its repository is still the live one.
+    var stashVisibilityContext: StashVisibilityContext? {
+        guard let context = stashSnapshotVisibilityContext, context == liveStashVisibilityContext else { return nil }
+        return context
+    }
 
     @discardableResult
-    func setStashHidden(_ hidden: Bool, sha: String) -> Bool {
-        guard stashes.contains(where: { $0.sha == sha }), let directory = stashCommonDirectory else { return false }
-        stashVisibility.setHidden(hidden, sha: sha, in: directory)
+    func setStashHidden(_ hidden: Bool, sha: String, in context: StashVisibilityContext) -> Bool {
+        guard context == stashVisibilityContext, stashes.contains(where: { $0.sha == sha }) else { return false }
+        stashVisibility.setHidden(hidden, sha: sha, in: context.directory)
         if hidden, selection == .stash(sha) { select(.workingCopy) }
         return true
     }
 
-    private var stashCommonDirectory: String? {
+    var liveStashVisibilityContext: StashVisibilityContext? {
         // Git can override the on-disk layout when Gitter inherits these environment variables.
         guard !isClosed, let root, getenv("GIT_DIR") == nil, getenv("GIT_COMMON_DIR") == nil else { return nil }
-        return StashRepositoryIdentity.commonDirectory(at: root)
+        return StashRepositoryIdentity.commonDirectory(at: root).map(StashVisibilityContext.init(directory:))
     }
 }
 

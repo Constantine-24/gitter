@@ -42,14 +42,13 @@ struct StashesSection: View {
 
     private var hiddenStashes: some View {
         let counts = Dictionary(rows.hiddenStashes.map { ($0.sha, 1) }, uniquingKeysWith: +)
-        let canChangeVisibility = store.canSetStashVisibility
         return DisclosureGroup(StashWording.hiddenStashes(count: rows.hiddenStashes.count)) {
             ForEach(rows.hiddenStashes, id: \.index) { stash in
                 HStack(spacing: 4) {
                     rowWithMenu(stash)
-                    if canChangeVisibility {
+                    if let context = rows.stashVisibilityContext {
                         let title = StashWording.visibilityAction(hidden: true, count: counts[stash.sha, default: 1])
-                        Button(title, systemImage: "eye") { store.setStashHidden(false, sha: stash.sha) }
+                        Button(title, systemImage: "eye") { store.setStashHidden(false, sha: stash.sha, in: context) }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
                             .accessibilityLabel(title)
@@ -61,7 +60,7 @@ struct StashesSection: View {
     }
 
     private func rowWithMenu(_ stash: Stash) -> some View {
-        row(stash).contextMenu { StashMenu(stash: stash) }
+        row(stash).contextMenu { StashMenu(stash: stash, visibility: rows.stashVisibilityAction(sha: stash.sha)) }
     }
 
     static func symbol(for kind: StashKind) -> String {
@@ -107,6 +106,7 @@ struct StashesSection: View {
 /// A stash entry’s menu shows a separate reason for keeping Drop disabled.
 struct StashMenu: View {
     let stash: Stash
+    let visibility: StashVisibilityAction?
 
     @Environment(RepositoryStore.self) private var store
 
@@ -126,11 +126,9 @@ struct StashMenu: View {
 
         Divider()
 
-        if store.canSetStashVisibility {
-            let hidden = store.hiddenStashSHAs.contains(stash.sha)
-            let count = store.stashes.count { $0.sha == stash.sha }
-            Button(StashWording.visibilityAction(hidden: hidden, count: count)) {
-                store.setStashHidden(!hidden, sha: stash.sha)
+        if let visibility {
+            Button(StashWording.visibilityAction(hidden: visibility.hidden, count: visibility.count)) {
+                store.setStashHidden(!visibility.hidden, sha: visibility.sha, in: visibility.context)
             }
         }
 

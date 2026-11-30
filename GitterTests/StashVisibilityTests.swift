@@ -172,51 +172,97 @@ struct StashVisibilityTests {
         let main = await windows.opened(repo)
         let other = windows.registry.makeStore()
         await open(other, clone)
-        let current = windows.registry.makeStore()
+        let backend = TestBackend()
+        let current = windows.registry.makeStore(backend: backend)
         await open(current, checkout)
         let first = try #require(main.stashes.first)
         let second = try #require(other.stashes.first)
         #expect(second.sha == first.sha)
         #expect(second.reflogSubject != first.reflogSubject)
         #expect(current.stashes == [first])
-        #expect(current.canSetStashVisibility)
+        #expect(current.stashVisibilityContext != nil)
         #expect(main.setStashHidden(true, sha: first.sha))
         #expect(current.hiddenStashSHAs == [first.sha])
         #expect(other.hiddenStashSHAs.isEmpty)
+        #expect(main.setStashHidden(false, sha: first.sha))
+        let oldRows = current.sidebarRows
+        let oldMenu = try #require(oldRows.stashVisibilityAction(sha: first.sha))
 
         let retargeted = "gitdir: ../clone/.git\n"
+        let beforeRetarget = DefaultsDomainSnapshot.read(windows.scratch.suiteName)
         try retargeted.write(to: gitfile, atomically: true, encoding: .utf8)
+        #expect(current.stashes == [first])
+        #expect(current.hiddenStashSHAs.isEmpty)
+        #expect(current.stashVisibilityContext == nil)
+        #expect(!current.setStashHidden(!oldMenu.hidden, sha: oldMenu.sha, in: oldMenu.context))
+        #expect(main.hiddenStashSHAs.isEmpty)
+        #expect(other.hiddenStashSHAs.isEmpty)
+        expectUnchanged(beforeRetarget, DefaultsDomainSnapshot.read(windows.scratch.suiteName))
+        #expect(other.setStashHidden(false, sha: second.sha))
         await current.refresh()
         await waitUntilIdle(current)
         #expect(current.stashes == [second])
-        #expect(current.canSetStashVisibility)
+        #expect(current.stashVisibilityContext != nil)
         #expect(current.hiddenStashSHAs.isEmpty)
-        #expect(current.setStashHidden(true, sha: second.sha))
+        let beforeOldMenu = DefaultsDomainSnapshot.read(windows.scratch.suiteName)
+        let delayedMenu = try #require(oldRows.stashVisibilityAction(sha: first.sha))
+        #expect(!current.setStashHidden(!delayedMenu.hidden, sha: delayedMenu.sha, in: delayedMenu.context))
+        #expect(main.hiddenStashSHAs.isEmpty)
+        #expect(other.hiddenStashSHAs.isEmpty)
+        expectUnchanged(beforeOldMenu, DefaultsDomainSnapshot.read(windows.scratch.suiteName))
+        let newMenu = try #require(current.sidebarRows.stashVisibilityAction(sha: second.sha))
+        #expect(current.setStashHidden(!newMenu.hidden, sha: newMenu.sha, in: newMenu.context))
         #expect(other.hiddenStashSHAs == [second.sha])
-        #expect(main.hiddenStashSHAs == [first.sha])
-        #expect(main.setStashHidden(false, sha: first.sha))
+        #expect(main.hiddenStashSHAs.isEmpty)
         #expect(current.hiddenStashSHAs == [second.sha])
 
         let before = DefaultsDomainSnapshot.read(windows.scratch.suiteName)
         try "gitdir: ../missing/.git\n".write(to: gitfile, atomically: true, encoding: .utf8)
         #expect(current.stashes == [second])
-        #expect(!current.canSetStashVisibility)
+        #expect(current.stashVisibilityContext == nil)
         #expect(current.hiddenStashSHAs.isEmpty)
         #expect(!current.setStashHidden(true, sha: second.sha))
         #expect(!current.setStashHidden(false, sha: second.sha))
 
         try retargeted.write(to: gitfile, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: gitfile.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: gitfile.path) }
-        #expect(!FileManager.default.isReadableFile(atPath: gitfile.path))
-        #expect(current.stashes == [second])
-        #expect(!current.canSetStashVisibility)
-        #expect(current.hiddenStashSHAs.isEmpty)
-        #expect(!current.setStashHidden(false, sha: second.sha))
-        #expect(!current.setStashHidden(true, sha: second.sha))
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: gitfile.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: gitfile.path) }
+            #expect(!FileManager.default.isReadableFile(atPath: gitfile.path))
+            #expect(current.stashes == [second])
+            #expect(current.stashVisibilityContext == nil)
+            #expect(current.hiddenStashSHAs.isEmpty)
+            #expect(!current.setStashHidden(false, sha: second.sha))
+            #expect(!current.setStashHidden(true, sha: second.sha))
+        }
         #expect(main.hiddenStashSHAs.isEmpty)
         #expect(other.hiddenStashSHAs == [second.sha])
         expectUnchanged(before, DefaultsDomainSnapshot.read(windows.scratch.suiteName))
+
+        let retargetOnNextRead = Recorded(true)
+        backend.hook(.snapshot) {
+            if retargetOnNextRead.value {
+                retargetOnNextRead.set(false)
+                try "gitdir: ../repo/.git\n".write(to: gitfile, atomically: true, encoding: .utf8)
+            }
+        }
+        let holdAfterNextRead = Recorded(true)
+        backend.hook(.snapshot, .after) { [weak backend] in
+            if holdAfterNextRead.value {
+                holdAfterNextRead.set(false)
+                _ = backend?.hold(.snapshot)
+            }
+        }
+        defer {
+            backend.releaseAll()
+            await waitUntilIdle(current)
+        }
+        try #require(await current.refreshWithFailure() == nil)
+        #expect(!retargetOnNextRead.value)
+        #expect(current.stashes == [first])
+        #expect(current.stashVisibilityContext == nil)
+        try retargeted.write(to: gitfile, atomically: true, encoding: .utf8)
+        #expect(current.stashVisibilityContext == nil)
     }
 
     @Test(.timeLimit(.minutes(10)))
@@ -298,11 +344,19 @@ struct StashVisibilityTests {
                 at: commondir, withDestinationURL: gitDirectory.appending(path: "missing"))
         }
         #expect(other.stashes == [original])
-        #expect(!other.canSetStashVisibility)
+        #expect(other.stashVisibilityContext == nil)
         #expect(other.hiddenStashSHAs.isEmpty)
         #expect(!other.setStashHidden(false, sha: original.sha))
         #expect(!other.setStashHidden(true, sha: original.sha))
         #expect(main.hiddenStashSHAs == [original.sha])
         expectUnchanged(before, DefaultsDomainSnapshot.read(windows.scratch.suiteName))
+    }
+}
+
+extension RepositoryStore {
+    @discardableResult
+    func setStashHidden(_ hidden: Bool, sha: String) -> Bool {
+        guard let context = stashVisibilityContext else { return false }
+        return setStashHidden(hidden, sha: sha, in: context)
     }
 }
