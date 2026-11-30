@@ -55,6 +55,43 @@ import Testing
         #expect(snapshot.verdicts == [.comment, .approve, .requestChanges])
     }
 
+    @Test(arguments: [200, 403, 206]) func authorizesReplyFromRestRootAndResolutionFromExactGraphQLRoot(status: Int) async throws {
+        let root = comment.replacingOccurrences(of: #""id":20"#, with: #""id":20,"node_id":"rest-root""#)
+        let reply = #"{"id":24,"body":"First reply","path":"new.swift","commit_id":"\#(headSHA)","in_reply_to_id":20,"node_id":"rest-reply"}"#
+        let orphan = #"{"id":25,"body":"Missing root","path":"new.swift","commit_id":"\#(headSHA)","in_reply_to_id":99}"#
+        let partial = status == 206 ? #","errors":[{"message":"partial"}]"# : ""
+        let fixture = GitHubReviewFixture([
+            .init(path: "user", json: reviewer),
+            .init(path: "pulls/7", json: pull()),
+            .init(path: "pulls/7/files", page: 1, json: "[]"),
+            .init(path: "pulls/7/comments", page: 1, json: "[\(reply),\(root),\(orphan)]"),
+            .init(path: "pulls/7/reviews", page: 1, json: "[]"),
+            .init(method: "POST", path: "graphql", json: """
+                {"data":{"viewer":{"databaseId":42},"repository":{"nameWithOwner":"upstream/project","pullRequest":{"number":7,"reviewThreads":{
+                    "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
+                    {"id":"thread-reply","isResolved":true,"viewerCanResolve":false,"viewerCanUnresolve":true,
+                     "comments":{"nodes":[{"id":"rest-reply"}]}},
+                    {"id":"thread-root","isResolved":false,"viewerCanResolve":true,"viewerCanUnresolve":false,
+                     "comments":{"nodes":[{"id":"rest-root"}]}}
+                ]}}}}\(partial)}
+                """, status: status),
+            .init(path: "pulls/7", json: pull()),
+        ])
+
+        let snapshot = try await fixture.client.snapshot(in: project, number: 7)
+
+        #expect(snapshot.discussions.map(\.id) == ["24", "20", "25"])
+        let actions = try #require(snapshot.threadActions["20"])
+        #expect(actions.target == HostedThreadTarget(project: project, number: 7, id: .gitHub(rootCommentID: 20)))
+        #expect(snapshot.threadActions["99"] == nil)
+        if status == 200 {
+            #expect(actions.resolution == .init(gitHubThreadID: "thread-root", isResolved: false,
+                                                canResolve: true, canReopen: false))
+        } else {
+            #expect(actions.resolution == nil)
+        }
+    }
+
     @Test func flagsGitHubsFileLimitEvenWhenThereIsNoNextLink() async throws {
         var replies: [GitHubReviewFixture.Reply] = [
             .init(path: "user", json: reviewer), .init(path: "pulls/7", json: pull(changedFiles: 3001)),
@@ -380,7 +417,7 @@ private actor GitHubReviewFixture {
     private func send(method: String, path: String, query: [URLQueryItem], body: Data?) throws -> HostedHTTPResponse {
         defer { requests.append(Request(method: method, path: path, query: query, body: body)) }
         guard let reply = replies.dropFirst(requests.count).first else { throw Error.unexpectedRequest }
-        let expectedPath = reply.path == "user" ? "user" : "repos/upstream/project/\(reply.path)"
+        let expectedPath = ["user", "graphql"].contains(reply.path) ? reply.path : "repos/upstream/project/\(reply.path)"
         guard reply.method == method, expectedPath == path,
               reply.page.map(String.init) == query.first(where: { $0.name == "page" })?.value else {
             Issue.record("Unexpected GitHub fixture request \(method) \(path)")

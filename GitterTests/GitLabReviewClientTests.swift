@@ -122,6 +122,37 @@ import Testing
         #expect(firstSecondPage?.query.contains(URLQueryItem(name: "state", value: "opened")) == true)
     }
 
+    @Test func onlyActualDiscussionsCarryActionsAndResolutionMustBeExplicit() async throws {
+        let root = Self.publishedNote(id: 45, body: "A thread", inline: true)
+            .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":true,"resolved":false"#)
+        let fixture = GitLabFixture([
+            response(.request, Self.requestJSON), response(.diffs, Self.diffJSON.array),
+            response(.discussions, """
+                [{"id":"thread","individual_note":false,"notes":[\(root)]},
+                 {"id":"individual","individual_note":true,"notes":[\(Self.publishedNote(id: 46, body: "Individual"))]},
+                 {"individual_note":false,"notes":[\(Self.publishedNote(id: 47, body: "Synthetic ID"))]},
+                 {"id":"unknown","notes":[\(Self.publishedNote(id: 48, body: "Unknown type"))]},
+                 {"id":"unresolved","individual_note":false,"notes":[\(Self.publishedNote(id: 49, body: "No resolution state"))]},
+                 {"id":"system","individual_note":false,"notes":[
+                     {"id":50,"body":"System","system":true,"author":{"username":"bot"}},
+                     \(Self.publishedNote(id: 51, body: "Reply after system"))
+                 ]}]
+                """),
+            response(.metadata, Self.currentVersion), response(.approvals, Self.canApprove),
+            response(.request, Self.requestJSON)
+        ])
+
+        let snapshot = try await fixture.client.snapshot(in: Self.project, number: 4)
+
+        #expect(Set(snapshot.threadActions.keys) == ["thread", "unresolved"])
+        let actions = try #require(snapshot.threadActions["thread"])
+        #expect(actions.target == HostedThreadTarget(project: Self.project, number: 4,
+                                                     id: .gitLab(discussionID: "thread", rootNoteID: 45)))
+        #expect(actions.resolution == .init(gitHubThreadID: nil, isResolved: false, canResolve: true, canReopen: false))
+        #expect(snapshot.threadActions["unresolved"]?.resolution == nil)
+        #expect(snapshot.discussions.map(\.id) == ["45", "46", "47", "48", "49", "51"])
+    }
+
     @Test func rejectsSnapshotWhenTargetRevisionChangesWithSameHead() async throws {
         let moved = Self.requestJSON.replacingOccurrences(of: Self.start, with: String(repeating: "d", count: 40))
         let fixture = GitLabFixture([

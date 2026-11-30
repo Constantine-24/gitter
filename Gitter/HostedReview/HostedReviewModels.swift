@@ -115,6 +115,29 @@ enum HostedVerdict: String, Hashable, Sendable {
     case comment, approve, requestChanges
 }
 
+struct HostedThreadTarget: Codable, Hashable, Sendable {
+    enum ID: Codable, Hashable, Sendable {
+        case gitHub(rootCommentID: Int)
+        case gitLab(discussionID: String, rootNoteID: Int)
+    }
+
+    let project: HostedProject
+    let number: Int
+    let id: ID
+}
+
+struct HostedThreadActions: Hashable, Sendable {
+    struct Resolution: Hashable, Sendable {
+        let gitHubThreadID: String?
+        let isResolved: Bool
+        let canResolve: Bool
+        let canReopen: Bool
+    }
+
+    let target: HostedThreadTarget
+    let resolution: Resolution?
+}
+
 struct HostedReviewSnapshot: Sendable {
     let request: HostedRequest
     let revision: HostedRevision
@@ -123,9 +146,11 @@ struct HostedReviewSnapshot: Sendable {
     let verdicts: Set<HostedVerdict>
     let filesIncomplete: Bool
     let supportsSummary: Bool
+    let threadActions: [String: HostedThreadActions]
 
     init(request: HostedRequest, revision: HostedRevision, files: [HostedFile], discussions: [HostedDiscussion],
-         verdicts: Set<HostedVerdict>, filesIncomplete: Bool, supportsSummary: Bool = true) {
+         verdicts: Set<HostedVerdict>, filesIncomplete: Bool, supportsSummary: Bool = true,
+         threadActions: [String: HostedThreadActions] = [:]) {
         self.request = request
         self.revision = revision
         self.files = files
@@ -133,6 +158,7 @@ struct HostedReviewSnapshot: Sendable {
         self.verdicts = verdicts
         self.filesIncomplete = filesIncomplete
         self.supportsSummary = supportsSummary
+        self.threadActions = threadActions
     }
 }
 

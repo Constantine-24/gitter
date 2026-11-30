@@ -6,6 +6,7 @@ struct HostedReviewInlineFeedback {
     struct Thread: Identifiable {
         let root: HostedDiscussion
         let notes: [HostedDiscussion]
+        let actions: HostedThreadActions?
         var id: String { root.threadID }
     }
 
@@ -38,7 +39,7 @@ struct HostedReviewInlineFeedback {
     init() {}
 
     init(snapshot: HostedReviewSnapshot, drafts: [HostedDraft], provider: HostedProvider) {
-        let threads = Self.threads(in: snapshot.discussions)
+        let threads = Self.threads(in: snapshot)
         let publishedLocations = threads.map { thread -> Location? in
             let root = thread.root
             guard root.hasDiffLocation, !root.isOutdated, root.revision == snapshot.revision else { return nil }
@@ -75,11 +76,13 @@ struct HostedReviewInlineFeedback {
         }
     }
 
-    private static func threads(in discussions: [HostedDiscussion]) -> [Thread] {
-        var byID = Dictionary(grouping: discussions, by: \.threadID)
+    private static func threads(in snapshot: HostedReviewSnapshot) -> [Thread] {
+        var byID = Dictionary(grouping: snapshot.discussions, by: \.threadID)
         // Walking the original sequence retains both the thread order and each thread's note order.
-        return discussions.compactMap { note in
-            byID.removeValue(forKey: note.threadID).map { Thread(root: note, notes: $0) }
+        return snapshot.discussions.compactMap { note in
+            byID.removeValue(forKey: note.threadID).map {
+                Thread(root: note, notes: $0, actions: snapshot.threadActions[note.threadID])
+            }
         }
     }
 

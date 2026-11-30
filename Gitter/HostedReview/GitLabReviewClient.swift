@@ -35,7 +35,8 @@ struct GitLabReviewClient: HostedReviewClient {
             request: latest.summary(in: project), revision: revision, files: loadedFiles,
             discussions: discussions(loadedThreads, revision: revision),
             verdicts: latest.isOpen ? capabilities.verdicts : [],
-            filesIncomplete: latest.filesIncomplete(loadedFiles), supportsSummary: capabilities.supportsSummary)
+            filesIncomplete: latest.filesIncomplete(loadedFiles), supportsSummary: capabilities.supportsSummary,
+            threadActions: latest.isOpen ? threadActions(loadedThreads, project: project, number: number) : [:])
     }
 
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] {
@@ -404,6 +405,26 @@ struct GitLabReviewClient: HostedReviewClient {
         return discussions
     }
 
+    private func threadActions(_ threads: [Discussion], project: HostedProject, number: Int)
+        -> [String: HostedThreadActions] {
+        let threadCounts = Dictionary(threads.compactMap { thread in
+            thread.notes.first.map { (thread.id ?? String($0.id), 1) }
+        }, uniquingKeysWith: +)
+        let noteCounts = Dictionary(threads.flatMap(\.notes).map { ($0.id, 1) }, uniquingKeysWith: +)
+        return Dictionary(uniqueKeysWithValues: threads.compactMap { thread in
+            guard let id = thread.id, Discussion.validID(id), threadCounts[id] == 1,
+                  thread.individualNote == false, let root = thread.notes.first,
+                  root.id > 0, noteCounts[root.id] == 1, root.system == false else { return nil }
+            let resolution = root.resolvable == true ? root.resolved.map { isResolved in
+                HostedThreadActions.Resolution(gitHubThreadID: nil, isResolved: isResolved,
+                                               canResolve: !isResolved, canReopen: isResolved)
+            } : nil
+            return (id, HostedThreadActions(
+                target: .init(project: project, number: number, id: .gitLab(discussionID: id, rootNoteID: root.id)),
+                resolution: resolution))
+        })
+    }
+
     private func mergeRequests(in project: HostedProject) throws -> [String] {
         try http.validateProject(project)
         let parts = project.path.split(separator: "/", omittingEmptySubsequences: false)
@@ -642,7 +663,10 @@ private extension GitLabReviewClient {
 
     struct Discussion: Decodable {
         let id: String?
+        let individualNote: Bool?
         let notes: [Note]
+
+        static func validID(_ id: String) -> Bool { id.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil }
     }
 
     struct Note: Decodable {
@@ -650,6 +674,8 @@ private extension GitLabReviewClient {
         let author: User
         let body: String
         let system: Bool?
+        let resolvable: Bool?
+        let resolved: Bool?
         let type: String?
         let position: Position?
     }

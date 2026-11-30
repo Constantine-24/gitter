@@ -30,6 +30,11 @@ struct GitHubReviewClient: HostedReviewClient {
         let files = try await files(in: target, number: number)
         let comments: [Comment] = try await pages(path: target.path(number) + ["comments"])
         let reviews: [ReviewSummary] = try await pages(path: target.path(number) + ["reviews"])
+        let roots = Self.verifiedRoots(comments)
+        let metadata = before.isOpen && before.base.repo?.permissions?.pull != false
+            ? await GitHubReviewThreads(http: http).resolutions(owner: target.components[0], repo: target.components[1],
+                number: number, accountID: reviewer.id, rootNodeIDs: roots.compactMap(\.nodeID))
+            : [:]
         let after = try await pull(in: target, number: number)
         guard before.matchesReviewState(of: after) else { throw HostedReviewError.revisionChanged }
         let filesIncomplete = after.changedFiles.map { files.count < $0 } ?? (files.count == Self.fileLimit)
@@ -40,9 +45,19 @@ struct GitHubReviewClient: HostedReviewClient {
             guard seenReviews.insert(review.id).inserted else { return nil }
             return review.discussion(revision: after.revision)
         }
+        var threadActions: [String: HostedThreadActions] = [:]
+        if after.isOpen, after.base.repo?.permissions?.pull != false {
+            let nodeCounts = Dictionary(roots.compactMap(\.nodeID).map { ($0, 1) }, uniquingKeysWith: +)
+            for root in roots {
+                let resolution = root.nodeID.flatMap { nodeCounts[$0] == 1 ? metadata[$0] : nil }
+                threadActions[String(root.id)] = HostedThreadActions(
+                    target: .init(project: project, number: number, id: .gitHub(rootCommentID: root.id)),
+                    resolution: resolution)
+            }
+        }
         return HostedReviewSnapshot(request: after.request(in: target), revision: after.revision,
             files: files, discussions: inline + summaries, verdicts: after.verdicts(for: reviewer),
-            filesIncomplete: filesIncomplete)
+            filesIncomplete: filesIncomplete, threadActions: threadActions)
     }
 
     func submit(in project: HostedProject, number: Int, revision: HostedRevision, drafts: [HostedDraft],
@@ -158,6 +173,11 @@ struct GitHubReviewClient: HostedReviewClient {
 
     private static func index(_ files: [HostedFile]) -> [Data: HostedFile] {
         Dictionary(uniqueKeysWithValues: files.map { (Data($0.displayPath.utf8), $0) })
+    }
+
+    private static func verifiedRoots(_ comments: [Comment]) -> [Comment] {
+        let counts = Dictionary(comments.map { ($0.id, 1) }, uniquingKeysWith: +)
+        return comments.filter { $0.inReplyToID == nil && $0.id > 0 && counts[$0.id] == 1 }
     }
 
     private static func discussions(_ comments: [Comment], files: [HostedFile],
@@ -341,6 +361,7 @@ struct GitHubReviewClient: HostedReviewClient {
 
     private struct Comment: Decodable {
         let id: Int
+        let nodeID: String?
         let user: User?
         let body: String
         let path: String
@@ -352,7 +373,7 @@ struct GitHubReviewClient: HostedReviewClient {
         enum CodingKeys: String, CodingKey {
             case id, user, body, path, line, side
             case commitID = "commit_id", subjectType = "subject_type"
-            case inReplyToID = "in_reply_to_id"
+            case inReplyToID = "in_reply_to_id", nodeID = "node_id"
         }
 
         struct Location {
