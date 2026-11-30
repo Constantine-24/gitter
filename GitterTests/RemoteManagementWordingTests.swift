@@ -154,9 +154,7 @@ import Testing
         }
     }
 
-    /// The field starts with the configured URL as written — unless that would show a
-    /// credential: then it starts empty, and an empty field keeps the configured URL.
-    @Test func theURLFieldNeverShowsACredential() {
+    @Test func anEmptyFieldKeepsTheWithheldConfiguredAddress() {
         #expect(RemoteAdminWording.urlFieldStart("https://example.invalid/o/r.git") == "https://example.invalid/o/r.git")
         #expect(RemoteAdminWording.urlFieldStart("git@example.invalid:o/r.git") == "git@example.invalid:o/r.git")
         #expect(RemoteAdminWording.urlFieldStart("https://alice:s3cret@example.invalid/r.git") == "")
@@ -166,12 +164,15 @@ import Testing
         let secret = "https://alice:s3cret@example.invalid/r.git"
         #expect(RemoteAdminWording.urlToWrite(field: "", configured: secret) == secret)
         #expect(RemoteAdminWording.urlToWrite(field: "  /srv/new.git \n", configured: secret) == "/srv/new.git")
-        // No credential to keep: an empty field is an empty URL, which the form refuses.
+        let ambiguous = "https://user:part/part@example.invalid/r.git"
+        #expect(RemoteAdminWording.urlFieldStart(ambiguous) == "")
+        #expect(RemoteAdminWording.urlToWrite(field: "", configured: ambiguous) == ambiguous)
+        // A blank field with no withheld value is an empty URL, which the form refuses.
         #expect(RemoteAdminWording.urlToWrite(field: "", configured: "/srv/o.git") == "")
         #expect(RemoteAdminWording.urlToWrite(field: "", configured: nil) == "")
         #expect(
             RemoteAdminWording.credentialKept
-                == "It holds a credential, which is not shown. Leave the field empty to keep it as it is.")
+                == "The full configured address is withheld. Leave the field blank to keep it.")
     }
 
     /// The push URL is tri-state (`PushURLChange`): left alone, set, or cleared.
@@ -232,7 +233,6 @@ import Testing
         #expect(RemoteAdminWording.connectsTo(RemoteURLs(fetch: [], push: [], effectiveFetch: nil)) == nil)
     }
 
-    /// R22: several `url` values cannot be set with a plain `set-url`; they are shown as written.
     @Test func severalURLsAreShownReadOnlyWithTheReason() {
         let one = RemoteURLs(fetch: ["/o.git"], push: ["/p.git"], effectiveFetch: "/o.git")
         #expect(RemoteAdminWording.severalFetchURLs(one, remote: "origin") == nil)
@@ -240,11 +240,11 @@ import Testing
         let many = RemoteURLs(fetch: ["/a.git", "/b.git"], push: ["/p.git", "/q.git"], effectiveFetch: "/a.git")
         #expect(
             RemoteAdminWording.severalFetchURLs(many, remote: "origin")
-                == "\"origin\" has 2 fetch URLs; git fetches from the first. Gitter changes the URL only of a "
-                + "remote with one, so they are shown as written. Change them in a terminal with git remote set-url.")
+                == "\"origin\" has 2 fetch URLs. Git fetches from the first. These URLs are read-only in Gitter. "
+                + "Change them in a terminal with git remote set-url.")
         #expect(
             RemoteAdminWording.severalPushURLs(many, remote: "origin")
-                == "\"origin\" has 2 push URLs, and git pushes to each. They are shown as written and left as they are.")
+                == "\"origin\" has 2 push URLs. Git pushes to each. These URLs are read-only in Gitter.")
     }
 
     @Test func remoteNameProblemsAreWorded() {

@@ -264,12 +264,18 @@ import Testing
                 == .rejected(.other(line)))
     }
 
+    @Test func redactsAnUnknownRefusalsFullPorcelainLine() {
+        let line = "!\trefs/heads/main:refs/heads/main\t[rejected] (see 'https://u:p synthetic@example.invalid/r')"
+        #expect(PushPorcelainParser.parse(stdout: line, destinationRef: "refs/heads/main") ==
+                .rejected(.other("!\trefs/heads/main:refs/heads/main\t[rejected] (see 'https://example.invalid/r')")))
+    }
+
     /// A `[remote rejected]` whose reason is whatever the server chose to send. It is carried
     /// through, and a credential written into it is taken out on the way.
     @Test func redactsTheServersReason() {
         let stdout = """
             To ../origin.git
-            !\trefs/heads/main:refs/heads/main\t[remote rejected] (see https://alice:ghp_s3cr3t@example.invalid/p)
+            !\trefs/heads/main:refs/heads/main\t[remote rejected] (see https://alice:p(ss)@example.invalid/p)
             Done
 
             """
@@ -319,6 +325,36 @@ import Testing
         ])
     }
 
+    @Test func aControlSeparatesTwoAddressesAfterACompleteHostButStaysWithinUserinfo() {
+        let stderr = "remote: x://y\u{1B}https://u:tok@h/p\n"
+            + "remote: https://u:tok\u{1B}en@h/p\n"
+            + "remote: https://u:tok\u{1B}https://other@h/p\n"
+
+        #expect(PushPorcelainParser.remoteMessages(stderr: stderr) == [
+            "x://y\u{1B}https://h/p", "https://h/p", "[redacted address]",
+        ])
+    }
+
+    @Test func quotedControlSeparatedAddressesLoseBothCredentials() {
+        let stderr = "remote: 'x://a@first.invalid/p\u{1B}https://u:quoted-marker@second.invalid/p'\n"
+            + "remote: 'https://u:tok\u{1B}en@h/p'\n"
+            + "remote: 'https://u:quoted-marker\u{1B}https://other@h/p'\n"
+
+        let lines = PushPorcelainParser.remoteMessages(stderr: stderr)
+        #expect(lines == [
+            "'x://first.invalid/p\u{1B}https://second.invalid/p'", "'https://h/p'", "'[redacted address]'",
+        ])
+        #expect(!lines.joined().contains("quoted-marker"))
+    }
+
+    @Test func quotedUserinfoWithWhitespaceIsRedactedUpToTheControlSeparator() {
+        let stderr = "remote: 'https://first-marker suffix@first.invalid/p\u{1B}https://second.invalid/p'\n"
+        let lines = PushPorcelainParser.remoteMessages(stderr: stderr)
+
+        #expect(lines == ["'https://first.invalid/p\u{1B}https://second.invalid/p'"])
+        #expect(!lines.joined().contains("first-marker"))
+    }
+
     /// The `pre-receive` fixture, in git's exact bytes: one message, eight spaces of padding.
     @Test func readsADecliningHooksOneLine() {
         let stderr = """
@@ -357,7 +393,7 @@ import Testing
     /// A credential written into a remote URL reaches the banner through these messages as
     /// readily as through an error, so they go through the same redaction.
     @Test func redactsTheServersMessages() {
-        let stderr = "remote: pushed to https://alice:ghp_s3cr3t@example.invalid/acme/p.git\n"
+        let stderr = "remote: pushed to https://alice:p(ss)@example.invalid/acme/p.git\n"
         #expect(PushPorcelainParser.remoteMessages(stderr: stderr)
                 == ["pushed to https://example.invalid/acme/p.git"])
     }
@@ -422,7 +458,7 @@ import Testing
     /// git quotes the remote's URL in these lines, and a URL can carry a token, so they go
     /// through the same redaction as everything else. The trailing padding goes too.
     @Test func redactsAndTrimsGitsOwnErrorLines() {
-        let stderr = "error: failed to push some refs to 'https://alice:ghp_s3cr3t@x.invalid/p.git'  \n"
+        let stderr = "error: failed to push some refs to 'https://alice:p'ss@x.invalid/p.git'  \n"
         #expect(PushPorcelainParser.errorLines(stderr: stderr)
                 == ["error: failed to push some refs to 'https://x.invalid/p.git'"])
     }

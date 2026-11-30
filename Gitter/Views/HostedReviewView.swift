@@ -56,6 +56,10 @@ struct HostedReviewView: View {
         }) { context in
             HostedDraftEditor(session: session, context: context) { reanchoring = nil }
         }
+        // The composer owns dismissal so unsent text always goes through its discard prompt.
+        .sheet(item: Binding(get: { session.threadReply }, set: { _ in })) { context in
+            HostedThreadReplySheet(session: session, context: context)
+        }
         .sheet(item: Binding(
             get: { session.confirmation },
             set: { if $0 == nil { session.cancelSubmission() } }
@@ -291,6 +295,17 @@ struct HostedReviewView: View {
                         .layoutPriority(-1)
                 }
             }
+        } else if session.needsReconciliation || !session.replyRecoveries.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HostedReviewThreadResults(session: session, browserURL: browserURL)
+                    if !session.needsReconciliation, let browserURL {
+                        Link(HostedReviewWording.openInBrowser, destination: browserURL)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         } else {
             VStack(spacing: 10) {
                 if session.isReading {
@@ -360,7 +375,7 @@ struct HostedReviewView: View {
                 if let diff = file.parsedDiff, !diff.hunks.isEmpty {
                     let path = Data(file.displayPath.utf8)
                     HostedReviewDiffView(diff: diff, lineComments: { commentActions($0, in: file) },
-                        rows: session.inlineFeedback.files[path]?.rows ?? [:], draftActions: draftActions,
+                        rows: session.inlineFeedback.files[path]?.rows ?? [:], session: session, draftActions: draftActions,
                         expanded: $expandedFeedback)
                         .id(FileRevision(path: path, revision: snapshot.revision))
                 } else {
@@ -489,6 +504,7 @@ private struct HostedReviewDiffView: View {
     let diff: FileDiff
     let lineComments: (DiffLine) -> [DiffLineCommentAction]
     let rows: [DiffLine.ID: HostedReviewInlineFeedback.Row]
+    let session: HostedReviewSession
     let draftActions: HostedReviewDraftActions
     @Binding var expanded: Set<HostedReviewInlineFeedback.RowID>
 
@@ -512,7 +528,7 @@ private struct HostedReviewDiffView: View {
 
     private func feedback(for line: DiffLine) -> HostedReviewLineFeedback? {
         guard let row = rows[line.id] else { return nil }
-        return HostedReviewLineFeedback(row: row, actions: draftActions,
+        return HostedReviewLineFeedback(row: row, session: session, actions: draftActions,
             isExpanded: expanded.contains(row.id), toggle: {
                 if expanded.contains(row.id) { expanded.remove(row.id) }
                 else { expanded.insert(row.id) }
@@ -523,6 +539,7 @@ private struct HostedReviewDiffView: View {
 @MainActor
 struct HostedReviewLineFeedback {
     let row: HostedReviewInlineFeedback.Row
+    let session: HostedReviewSession
     let actions: HostedReviewDraftActions
     let isExpanded: Bool
     let toggle: () -> Void
@@ -554,7 +571,9 @@ struct HostedReviewLineFeedback {
 
     var cards: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(row.threads) { thread in HostedDiscussionCard(thread: thread) }
+            ForEach(row.threads) { thread in
+                HostedDiscussionCard(thread: thread, session: session, browserURL: actions.browserURL)
+            }
             ForEach(row.drafts) { draft in HostedSavedDraftCard(draft: draft, actions: actions) }
         }
         .padding(.horizontal, 12)

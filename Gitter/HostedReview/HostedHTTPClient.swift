@@ -90,6 +90,25 @@ struct HostedHTTPClient: Sendable {
         }
     }
 
+    func dispatchThreadMutation(_ method: String, path: [String], body: Data) async throws -> HostedHTTPResponse {
+        try Task.checkCancellation()
+        do {
+            return try await request(method, path: path, body: body)
+        } catch let error as HostedHTTPError {
+            switch error.status {
+            case 401: throw HostedReviewError.credentials
+            case 403: throw HostedReviewError.permissionDenied
+            case 404, 405, 410: throw HostedReviewError.unavailable
+            case 409: throw HostedReviewError.threadChanged
+            case 400, 415, 422, 429: throw error
+            default: throw HostedReviewError.ambiguous
+            }
+        } catch {
+            // Cancellation or transport failure can arrive after the provider applied the write.
+            throw HostedReviewError.ambiguous
+        }
+    }
+
     static func isValidToken(_ token: String) -> Bool {
         !token.isEmpty && token.utf8.allSatisfy { (33...126).contains($0) }
     }

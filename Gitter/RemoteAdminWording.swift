@@ -724,37 +724,28 @@ enum RemoteAdminWording {
 
     // MARK: - URLs on screen (carried note 1)
 
-    /// A remote's URL as a sheet, a notice or a banner shows it: controls taken out first, then
-    /// its userinfo taken out **by the URL's structure** (`RemoteWording.redactingUserinfo`, which
-    /// Copy URL uses too) — but an ssh login kept: it is no secret, and without it the address
-    /// names another account. Display only: what is written is what the configuration holds or
-    /// what the user typed.
-    ///
-    /// Fix round 1, I4: not the prose redactor (`RemoteFailureParser.redactingCredentials`), which
-    /// walks runs of URL-ish characters and stops at RFC 3986's sub-delims — `'`, `(`, `)` are
-    /// legal in a password, and `https://u:p(ss)@host/x` came back whole.
+    /// Configured addresses on screen keep usable SSH logins. Ambiguous addresses show a
+    /// placeholder, and the original stays in the configuration until a replacement is saved.
     static func displayURL(_ url: String) -> String {
-        RemoteWording.redactingUserinfo(RemoteWording.stripped(url))
+        DiagnosticRedaction.address(RemoteWording.stripped(url), preservingSSHLogin: true)
+            ?? DiagnosticRedaction.redactedAddress
     }
 
-    /// Whether showing `url` as written would show something `displayURL` hides — a credential.
+    /// Whether the redacted display differs from the configured value.
     static func hidesCredential(_ url: String) -> Bool {
         displayURL(url) != url
     }
 
-    /// What a URL field starts with: the configured URL as written — unless that would put a
-    /// credential on screen; then it starts empty, and an empty field keeps the configured URL
-    /// (`urlToWrite`).
+    /// Prefills the configured URL when it can be displayed verbatim.
     static func urlFieldStart(_ configured: String?) -> String {
         guard let configured, !hidesCredential(configured) else { return "" }
         return configured
     }
 
-    /// Under a field that started empty over a credential.
-    static let credentialKept = "It holds a credential, which is not shown. Leave the field empty to keep it as it is."
+    /// Under a field left empty because the full configured address was withheld.
+    static let credentialKept = "The full configured address is withheld. Leave the field blank to keep it."
 
-    /// The URL a field means: what was typed, trimmed — or, for an empty field over a configured
-    /// URL that holds a credential, that URL exactly as it is.
+    /// Uses the trimmed input. When the configured value was withheld, a blank field keeps it exactly.
     static func urlToWrite(field: String, configured: String?) -> String {
         let typed = field.trimmingCharacters(in: .whitespacesAndNewlines)
         if typed.isEmpty, let configured, hidesCredential(configured) { return configured }
@@ -802,17 +793,16 @@ enum RemoteAdminWording {
             + "Saving keeps the URL as you typed it."
     }
 
-    /// R22: a plain `set-url` fails on several `url` values — shown as written, read-only.
+    /// R22: multiple fetch URLs are displayed read-only.
     static func severalFetchURLs(_ urls: RemoteURLs, remote: String) -> String? {
         guard urls.fetch.count > 1 else { return nil }
-        return "\"\(remote)\" has \(urls.fetch.count) fetch URLs; git fetches from the first. Gitter changes the URL "
-            + "only of a remote with one, so they are shown as written. Change them in a terminal with git remote set-url."
+        return "\"\(remote)\" has \(urls.fetch.count) fetch URLs. Git fetches from the first. These URLs are read-only in Gitter. "
+            + "Change them in a terminal with git remote set-url."
     }
 
     static func severalPushURLs(_ urls: RemoteURLs, remote: String) -> String? {
         guard urls.push.count > 1 else { return nil }
-        return "\"\(remote)\" has \(urls.push.count) push URLs, and git pushes to each. They are shown as written and "
-            + "left as they are."
+        return "\"\(remote)\" has \(urls.push.count) push URLs. Git pushes to each. These URLs are read-only in Gitter."
     }
 
     static let fetchURLLabel = "Fetch URL:"

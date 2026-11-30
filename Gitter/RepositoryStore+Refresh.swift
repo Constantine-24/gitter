@@ -149,6 +149,7 @@ extension RepositoryStore {
 
         do {
             // At the depth History has reached (H1): a refresh never lowers it.
+            let stashContext = liveStashVisibilityContext
             let newSnapshot = try await backend.snapshot(at: root, historyDepth: historyDepth)
             // The stop of the operation it shows, if any, read before either is written: the bar
             // and the file list must describe the same moment.
@@ -169,7 +170,9 @@ extension RepositoryStore {
             // The repository may have been switched (via `open`) while this snapshot was in
             // flight; a snapshot from before that must never overwrite the new state.
             guard generation == capturedGeneration else { return nil }
-            setSnapshot(newSnapshot)
+            // A checkout's Git metadata can also change without a new `open()`.
+            let matchingStashContext = stashContext == liveStashVisibilityContext ? stashContext : nil
+            setSnapshot(newSnapshot, stashVisibilityContext: matchingStashContext)
             setBranchActivity(newActivity)
             // A ref or HEAD moved — a commit, a fetch that brought something, a switch, a commit on
             // a detached HEAD, which moves no ref — so the history a commit search walked has

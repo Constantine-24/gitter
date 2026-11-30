@@ -49,4 +49,14 @@ import Testing
         #expect(items.map(\.title) == [RemoteWording.copyURLTitle, RemoteWording.copyPushURLTitle])
         #expect(items.map(\.text) == ["https://example.invalid/x.git", "https://example.invalid/p.git"])
     }
+
+    @MainActor @Test func theMenuWithholdsAnAmbiguousAddressButStillCopiesTheOtherURL() {
+        let unsafe = "https://u:p/copy-marker@example.invalid/fetch.git"
+        let safe = "git@example.invalid:team@2024/push.git"
+        let remote = Remote(name: "origin", fetchURL: unsafe, pushURL: safe)
+
+        let copied: String? = RemoteWording.copyableURL(unsafe)
+        #expect(copied == nil)
+        #expect(RemoteMenu.copyItems(for: remote).map(\.text) == [nil, safe])
+    }
 }

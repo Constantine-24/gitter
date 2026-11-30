@@ -22,6 +22,7 @@ enum Selection: Hashable {
 final class RepositoryStore {
     private(set) var root: URL?
     private(set) var snapshot: RepoSnapshot?
+    private(set) var stashSnapshotVisibilityContext: StashVisibilityContext?
     private(set) var isLoading = false
     private(set) var lastError: String? {
         // Every banner, as it is set — ~13 places assign it — told once (P1 Task 2).
@@ -39,7 +40,10 @@ final class RepositoryStore {
         // follows: it is the selection's own commit and nothing else unless `selectRows` /
         // `selectCommits` made it a set whose first is this commit.
         didSet {
-            if selection != oldValue { cancelCopyAllChanges() }
+            if selection != oldValue {
+                cancelCopyAllChanges()
+                temporarilyRevealedStashSHA = nil
+            }
             // A reveal waits for its own commit's row; a selection made elsewhere ends it, so a
             // stale reveal never scrolls the table (H1).
             if let pendingReveal, selection != .commit(pendingReveal) { self.pendingReveal = nil }
@@ -50,6 +54,8 @@ final class RepositoryStore {
             if selectedCommits.first != sha { selectedCommits = [sha] }
         }
     }
+    /// The hidden stash Show Copy revealed in this window, until its selection changes.
+    var temporarilyRevealedStashSHA: String?
     /// The commits selected in the list, in the order it shows them (`CommitSelection`): the
     /// selection's own commit first — the one the detail pane shows — then the rest of a ⌘- or
     /// ⇧-click set. Empty while the working copy or a stash is selected. What Cherry-Pick and
@@ -568,6 +574,7 @@ final class RepositoryStore {
     // internal (not private): used by +Opening.swift, +BranchState.swift, +Branches.swift,
     // +RemoteSheets.swift, +Sidebar.swift and the DEBUG hooks
     let defaults: UserDefaults
+    let stashVisibility: StashVisibility
 
     private var watcher: RepositoryWatcher?
     // internal (not private), bookkeeping only, views must not touch this: used by +Refresh.swift
@@ -621,13 +628,15 @@ final class RepositoryStore {
         gitPath: String = "/usr/bin/git",
         trasher: any Trasher = FileManagerTrasher(),
         defaults: UserDefaults,
-        eventLog: EventLog = .none
+        eventLog: EventLog = .none,
+        stashVisibility: StashVisibility? = nil
     ) {
         self.backend = backend
         self.gitPath = gitPath
         self.trasher = trasher
         self.defaults = defaults
         self.eventLog = eventLog
+        self.stashVisibility = stashVisibility ?? StashVisibility(defaults: defaults)
         showsBase = defaults.bool(forKey: Self.resolverShowsBaseKey)
         autoFetchScheduler = AutoFetchScheduler.fromEnvironment(defaults: defaults)
         #if DEBUG
@@ -640,7 +649,7 @@ final class RepositoryStore {
     /// was there before (`changed`, for a notice compared whole).
     private func tell(_ kind: String, _ text: String?, was old: String?, changed: Bool? = nil) {
         guard let text, changed ?? (text != old) else { return }
-        eventLog.write("\(kind)\(root.map { " \($0.path)" } ?? ""): \(text)")
+        eventLog.writeDetail(text, kind: kind, repositoryPath: root?.path)
     }
 
     // MARK: - Opening
@@ -710,6 +719,7 @@ final class RepositoryStore {
         // Reset all repository-derived state so nothing from the previous repository lingers
         // on screen (or gets raced against) while the new repository's first snapshot loads.
         snapshot = nil
+        stashSnapshotVisibilityContext = nil
         // History opens at one page, with a graph column sized afresh (H1). The load-more's own
         // clearing is generation-guarded and will never run for this repository, as with
         // `isMutating` below.
@@ -960,8 +970,9 @@ final class RepositoryStore {
     }
 
     /// internal (not private(set) write): used by +Refresh.swift
-    func setSnapshot(_ newSnapshot: RepoSnapshot?) {
+    func setSnapshot(_ newSnapshot: RepoSnapshot?, stashVisibilityContext: StashVisibilityContext? = nil) {
         snapshot = newSnapshot
+        stashSnapshotVisibilityContext = stashVisibilityContext
         observePullReview(in: newSnapshot)
         dismissStalePullOffer(in: newSnapshot)
         // The rows once per snapshot (H1). The width before is this repository's: `open()` set
@@ -1023,7 +1034,7 @@ final class RepositoryStore {
     /// comparison's own. internal (not private(set) write): used by +Compare.swift
     func showCompareFailure(_ message: String) {
         showStickyError(message)
-        compareFailureBanner = message
+        compareFailureBanner = lastError
     }
 
     /// A comparison was read: the refusal of an earlier attempt is out of date, and comes down —
@@ -1099,7 +1110,7 @@ final class RepositoryStore {
     /// internal (not private(set) write): used by +Refresh.swift, +Detail.swift, +Errors.swift
     /// and +Opening.swift
     func setError(_ message: String?) {
-        lastError = message
+        lastError = message.map(DiagnosticRedaction.prose)
     }
 
     /// Clears `errorIsSticky` without touching `lastError`: what the original, unsplit code
@@ -1523,7 +1534,7 @@ final class RepositoryStore {
     /// `mutate` (a fetch holds only the lane) or for a refusal made before anything ran.
     // internal (not private): used by +Remotes.swift and +RemoteSheets.swift
     func showStickyError(_ message: String) {
-        lastError = message
+        setError(message)
         errorIsSticky = true
         // Another banner: the refusal Stash and Continue (or Ask Again) answered is off the screen.
         clearStashAndContinueOffer()
@@ -1534,7 +1545,7 @@ final class RepositoryStore {
     /// that the lane's end takes it down (`finishRemote`).
     func showQuitWaitGaveUp(_ message: String) {
         showStickyError(message)
-        quitWaitGaveUpBanner = message
+        quitWaitGaveUpBanner = lastError
     }
 
     /// The offer, while the banner on screen is still the refusal it was made for — never
@@ -1610,7 +1621,10 @@ final class RepositoryStore {
     // internal (not private(set) write): used by +Remotes.swift, right after the banner it
     // belongs to has been put up
     func setRejectedPush(_ value: RejectedPush?) {
-        rejectedPush = value
+        rejectedPush = value.map {
+            RejectedPush(branch: $0.branch, remote: $0.remote, remoteRef: $0.remoteRef,
+                rejection: $0.rejection, banner: DiagnosticRedaction.prose($0.banner))
+        }
     }
 
     /// The one place the resolver's document is written.

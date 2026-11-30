@@ -35,7 +35,40 @@ struct GitLabReviewClient: HostedReviewClient {
             request: latest.summary(in: project), revision: revision, files: loadedFiles,
             discussions: discussions(loadedThreads, revision: revision),
             verdicts: latest.isOpen ? capabilities.verdicts : [],
-            filesIncomplete: latest.filesIncomplete(loadedFiles), supportsSummary: capabilities.supportsSummary)
+            filesIncomplete: latest.filesIncomplete(loadedFiles), supportsSummary: capabilities.supportsSummary,
+            threadActions: latest.isOpen ? threadActions(loadedThreads, project: project, number: number) : [:])
+    }
+
+    func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {
+        let scope = actions.target
+        let requestPath = try mergeRequest(in: scope.project, number: scope.number)
+        guard case let .gitLab(discussionID, rootNoteID) = scope.id, Discussion.validID(discussionID), rootNoteID > 0 else {
+            throw HostedReviewError.invalidEndpoint
+        }
+        let path = requestPath + ["discussions", discussionID]
+        switch operation {
+        case let .reply(text):
+            try validateFeedback(text, canBeEmpty: false)
+            guard let reviewer = Int(accountID), reviewer > 0 else { throw HostedReviewError.credentials }
+            let payload = try encode(["body": text])
+            let response = try await http.dispatchThreadMutation("POST", path: path + ["notes"], body: payload)
+            guard response.status == 201, let note = try? decode(Note.self, response.data),
+                  note.id > 0, note.id != rootNoteID, note.system == false, note.author.id == reviewer,
+                  Feedback.normalizedBody(note.body) == Feedback.normalizedBody(text)
+            else { throw HostedReviewError.ambiguous }
+        case let .setResolved(desired):
+            guard actions.canSetResolved(desired), let resolution = actions.resolution,
+                  resolution.gitHubThreadID == nil, let previousNoteIDs = resolution.gitLabResolvableNoteIDs,
+                  !previousNoteIDs.isEmpty else { throw HostedReviewError.unsupported }
+            let payload = try encode(["resolved": desired])
+            let response = try await http.dispatchThreadMutation("PUT", path: path, body: payload)
+            guard response.status == 200, let discussion = try? decode(Discussion.self, response.data),
+                  discussion.id == discussionID, discussion.individualNote == false,
+                  let root = discussion.notes.first, root.id == rootNoteID, root.system == false,
+                  let states = discussion.resolvableNoteStates, previousNoteIDs.isSubset(of: states.keys),
+                  states.values.allSatisfy({ $0 == desired })
+            else { throw HostedReviewError.ambiguous }
+        }
     }
 
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] {
@@ -404,6 +437,27 @@ struct GitLabReviewClient: HostedReviewClient {
         return discussions
     }
 
+    private func threadActions(_ threads: [Discussion], project: HostedProject, number: Int)
+        -> [String: HostedThreadActions] {
+        let threadCounts = Dictionary(threads.compactMap { thread in
+            (thread.id ?? thread.notes.first.map { String($0.id) }).map { ($0, 1) }
+        }, uniquingKeysWith: +)
+        let noteCounts = Dictionary(threads.flatMap(\.notes).map { ($0.id, 1) }, uniquingKeysWith: +)
+        return Dictionary(uniqueKeysWithValues: threads.compactMap { thread in
+            guard let id = thread.id, Discussion.validID(id), threadCounts[id] == 1,
+                  thread.individualNote == false, let root = thread.notes.first,
+                  root.id > 0, noteCounts[root.id] == 1, root.system == false else { return nil }
+            let resolution = thread.resolvableNoteStates.map { states in
+                let isResolved = states.values.allSatisfy { $0 }
+                return HostedThreadActions.Resolution(gitHubThreadID: nil, isResolved: isResolved,
+                    canResolve: !isResolved, canReopen: isResolved, gitLabResolvableNoteIDs: Set(states.keys))
+            }
+            return (id, HostedThreadActions(
+                target: .init(project: project, number: number, id: .gitLab(discussionID: id, rootNoteID: root.id)),
+                resolution: resolution))
+        })
+    }
+
     private func mergeRequests(in project: HostedProject) throws -> [String] {
         try http.validateProject(project)
         let parts = project.path.split(separator: "/", omittingEmptySubsequences: false)
@@ -642,7 +696,30 @@ private extension GitLabReviewClient {
 
     struct Discussion: Decodable {
         let id: String?
+        let individualNote: Bool?
         let notes: [Note]
+        let resolvable: Bool?
+        let resolved: Bool?
+
+        var resolvableNoteStates: [Int: Bool]? {
+            var states: [Int: Bool] = [:]
+            var seen = Set<Int>()
+            for note in notes where note.system != true {
+                guard note.system == false, note.id > 0, seen.insert(note.id).inserted,
+                      let isResolvable = note.resolvable else { return nil }
+                if isResolvable {
+                    guard let state = note.resolved else { return nil }
+                    states[note.id] = state
+                } else if note.resolved == true {
+                    return nil
+                }
+            }
+            guard !states.isEmpty, resolvable != false else { return nil }
+            if let resolved, resolved != states.values.allSatisfy({ $0 }) { return nil }
+            return states
+        }
+
+        static func validID(_ id: String) -> Bool { id.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil }
     }
 
     struct Note: Decodable {
@@ -650,6 +727,8 @@ private extension GitLabReviewClient {
         let author: User
         let body: String
         let system: Bool?
+        let resolvable: Bool?
+        let resolved: Bool?
         let type: String?
         let position: Position?
     }

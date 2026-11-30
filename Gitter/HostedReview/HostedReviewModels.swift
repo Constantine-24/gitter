@@ -115,6 +115,56 @@ enum HostedVerdict: String, Hashable, Sendable {
     case comment, approve, requestChanges
 }
 
+struct HostedThreadTarget: Codable, Hashable, Sendable {
+    enum ID: Codable, Hashable, Sendable {
+        case gitHub(rootCommentID: Int)
+        case gitLab(discussionID: String, rootNoteID: Int)
+    }
+
+    let project: HostedProject
+    let number: Int
+    let id: ID
+
+    var displayID: String {
+        switch id {
+        case let .gitHub(rootCommentID): String(rootCommentID)
+        case let .gitLab(discussionID, _): discussionID
+        }
+    }
+}
+
+enum HostedThreadOperation: Equatable, Sendable {
+    case reply(String)
+    case setResolved(Bool)
+}
+
+struct HostedThreadActions: Hashable, Sendable {
+    struct Resolution: Hashable, Sendable {
+        let gitHubThreadID: String?
+        let isResolved: Bool
+        let canResolve: Bool
+        let canReopen: Bool
+        let gitLabResolvableNoteIDs: Set<Int>?
+
+        init(gitHubThreadID: String?, isResolved: Bool, canResolve: Bool, canReopen: Bool,
+             gitLabResolvableNoteIDs: Set<Int>? = nil) {
+            self.gitHubThreadID = gitHubThreadID
+            self.isResolved = isResolved
+            self.canResolve = canResolve
+            self.canReopen = canReopen
+            self.gitLabResolvableNoteIDs = gitLabResolvableNoteIDs
+        }
+    }
+
+    let target: HostedThreadTarget
+    let resolution: Resolution?
+
+    func canSetResolved(_ desired: Bool) -> Bool {
+        guard let resolution, resolution.isResolved != desired else { return false }
+        return desired ? resolution.canResolve : resolution.canReopen
+    }
+}
+
 struct HostedReviewSnapshot: Sendable {
     let request: HostedRequest
     let revision: HostedRevision
@@ -123,9 +173,11 @@ struct HostedReviewSnapshot: Sendable {
     let verdicts: Set<HostedVerdict>
     let filesIncomplete: Bool
     let supportsSummary: Bool
+    let threadActions: [String: HostedThreadActions]
 
     init(request: HostedRequest, revision: HostedRevision, files: [HostedFile], discussions: [HostedDiscussion],
-         verdicts: Set<HostedVerdict>, filesIncomplete: Bool, supportsSummary: Bool = true) {
+         verdicts: Set<HostedVerdict>, filesIncomplete: Bool, supportsSummary: Bool = true,
+         threadActions: [String: HostedThreadActions] = [:]) {
         self.request = request
         self.revision = revision
         self.files = files
@@ -133,6 +185,7 @@ struct HostedReviewSnapshot: Sendable {
         self.verdicts = verdicts
         self.filesIncomplete = filesIncomplete
         self.supportsSummary = supportsSummary
+        self.threadActions = threadActions
     }
 }
 
@@ -145,6 +198,7 @@ enum HostedReviewError: Error, Equatable, Sendable {
     case credentials
     case revisionChanged
     case draftsChanged
+    case threadChanged
     case unavailable
     case permissionDenied
     case ambiguous
@@ -171,6 +225,7 @@ protocol HostedReviewClient: Sendable {
     func identity() async throws -> HostedIdentity
     func openRequests(in project: HostedProject) async throws -> [HostedRequest]
     func snapshot(in project: HostedProject, number: Int) async throws -> HostedReviewSnapshot
+    func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft]
     func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
                    replacing original: HostedDraft?) async throws -> HostedDraft
@@ -180,6 +235,10 @@ protocol HostedReviewClient: Sendable {
 }
 
 extension HostedReviewClient {
+    func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {
+        throw HostedReviewError.unsupported
+    }
+
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] { [] }
 
     func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,

@@ -184,8 +184,8 @@
     <img class="icon" src="icon.png" alt="The Gitter app icon">
     <h1>Git, without the bloat.</h1>
     <p class="lead">Gitter is a simple, native Git client for macOS. It shows your branches, your commit graph
-      and your diffs, and every action runs through your own <code>git</code>: your SSH agent,
-      credential helpers, hooks and commit signing just work.</p>
+      and your diffs. Git operations run through your own <code>git</code> and use your configured SSH agent,
+      credential helpers, hooks and commit signing.</p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/Constantine-24/gitter/releases/latest">Download</a>
       <a class="btn" href="#guide">Read the guide</a>
@@ -211,6 +211,9 @@
         <p>Stage a whole file, a single hunk, or just the lines you pick. Commit, amend the last commit, or
           commit every tracked change in one step. <a href="#review">Review Changes</a> shows staged and
           unstaged edits together.</p></div>
+      <div class="card"><div class="glyph" aria-hidden="true">✎</div><h3>Hosted Review</h3>
+        <p>Browse GitHub pull requests and GitLab merge requests, read inline discussions, and write formatted
+          drafts. <a href="#hosted-review">Start a hosted review</a>.</p></div>
       <div class="card"><div class="glyph">⑂</div><h3>Branches and merges</h3>
         <p>Create, switch, rename, delete and merge, choosing fast-forward, a merge commit or a squash. Check
           out remote branches, tags and single commits.</p></div>
@@ -261,11 +264,17 @@
         <p>When local changes block a switch, a merge or a pull, Gitter offers <b>Stash and Continue</b>. It
           retries when the push reports a saved entry and offers <b>Apply and Keep Stash</b> to restore the changes.</p></div>
       <div><h3>A log you can read</h3>
-        <p>Every git call is written to <code>~/Library/Logs/Gitter/gitter.log</code>, with credentials
-          removed. The log never leaves your Mac.</p></div>
-      <div><h3>One connection of its own</h3>
-        <p>Gitter's only connection of its own is a daily check of GitHub for a newer release. It tells GitHub your
-          IP address and the version you run, and you can turn it off in the Gitter menu.</p></div>
+        <p>Gitter records Git calls locally at <code>~/Library/Logs/Gitter/gitter.log</code>. It redacts the
+          login part of recognized remote addresses in Git command logs, including failed commands' error output.
+          Gitter 0.8.7 extends that redaction to Git errors shown in the app and diagnostic details saved for
+          banners, notices and hidden-window alerts. Find out what the log can contain in the
+          <a href="https://github.com/Constantine-24/gitter/blob/main/docs/INSTALL.md#5-the-logs">installation guide</a>.</p></div>
+      <div><h3>What Gitter sends</h3>
+        <p>Git network operations use your configured remotes and Git credentials. When you use Hosted Review,
+          Gitter sends authenticated HTTPS requests to the GitHub or GitLab provider you chose. The daily update
+          check asks GitHub for the latest release and can be turned off in the Gitter menu. GitHub sees your IP
+          address and Gitter version during the check.
+          See <a href="https://github.com/Constantine-24/gitter/blob/main/docs/GUIDE.md#what-gitter-sends">what each request sends</a>.</p></div>
     </div>
   </div>
 </section>
@@ -303,6 +312,7 @@
           <li><a href="#history">Browse history and find commits</a></li>
           <li><a href="#commit">Stage and commit</a></li>
           <li><a href="#review">Review changes, copy and paste diffs</a></li>
+          <li><a href="#hosted-review">Hosted Review</a></li>
           <li><a href="#branches">Branches</a></li>
           <li><a href="#sync">Fetch, pull and push</a></li>
           <li><a href="#conflicts">Conflicts</a></li>
@@ -392,8 +402,33 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
           </ul>
         </article>
 
+        <article id="hosted-review">
+          <h3><span class="n">06</span> Hosted Review</h3>
+          <ul>
+            <li>Open <b>Review Connections</b> in the welcome window or Gitter settings. Choose
+              <b>Add Connection…</b> and connect to GitHub or GitLab with an access token. Gitter saves the
+              verified account's token in macOS Keychain. See the
+              <a href="https://github.com/Constantine-24/gitter/blob/main/docs/GUIDE.md#review-a-pull-or-merge-request">full Hosted Review guide</a>
+              for token setup and posting details.</li>
+            <li>Open your local repository and choose <b>Repository › Hosted Review</b>. Pick a project matched
+              from its remotes and the account you want to use. Select a pull or merge request in
+              <b>Open Requests</b> or choose <b>Open Link…</b>.</li>
+            <li>Select a file in <b>Changed Files</b> to see its diff. Use a line's comment button to save a
+              draft or select its bubble to read inline threads. <b>Outside Current Diff</b> shows older inline
+              feedback and comments Gitter could not place on a line in the current patch.</li>
+            <li>Use <b>Rich Text</b> to format drafts and the <b>Review Summary</b> with code, lists and links,
+              or use <b>Markdown</b> to edit the source. When you're ready to submit the review, choose
+              <b>Review and Post…</b>. When GitLab processes a review with feedback, it publishes every draft
+              pending for your account on that merge request. An approval by itself sends only the verdict.</li>
+            <li>Direct thread actions require Gitter 0.8.7 or later. On a supported discussion, choose
+              <b>Reply</b> and then <b>Post Reply</b> to send the reply on its own. Choose <b>Resolve</b> or
+              <b>Reopen</b> when that action is available on the thread.</li>
+            <li>Use <b>Open in Browser</b> when a diff or action is unavailable in Gitter.</li>
+          </ul>
+        </article>
+
         <article id="branches">
-          <h3><span class="n">06</span> Branches</h3>
+          <h3><span class="n">07</span> Branches</h3>
           <ul>
             <li>Use the branch button or a branch's right-click menu in the sidebar to create, switch, rename,
               delete or merge.</li>
@@ -409,13 +444,17 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="sync">
-          <h3><span class="n">07</span> Fetch, pull and push</h3>
+          <h3><span class="n">08</span> Fetch, pull and push</h3>
           <ul>
             <li><b>Fetch</b> <kbd>⇧⌘F</kbd>, <b>Pull</b> <kbd>⇧⌘L</kbd> and <b>Push</b> <kbd>⇧⌘P</kbd> work on the
               current branch. The one that's running shows git's progress and a Stop button, and <kbd>⌘.</kbd>
               stops it. You can keep browsing, staging and committing while it runs.</li>
-            <li>A pull fast-forwards when it can. When both sides have new commits, it asks whether to merge or
-              rebase.</li>
+            <li><b>Pull</b> fetches first and fast-forwards when it can. If both sides have new commits, the
+              confirmation shows the branch, upstream and commit counts and offers <b>Merge</b> or <b>Rebase</b>.
+              The sheet shows how many local commits Rebase would rewrite.</li>
+            <li>Gitter verifies the reviewed branch, upstream and history before merging or rebasing. If the
+              sheet gets out of date, use <b>Cancel</b>, <kbd>Return</kbd> or <kbd>Esc</kbd> to close it and run
+              Pull again. If Gitter finds a change after you confirm, it stops and explains why in the banner.</li>
             <li>A branch with no upstream gets <b>Publish</b>. If the server refuses a push because it has
               commits you don't, you can <b>Pull</b> first, or <b>Force Push…</b> with a lease on the exact
               commit you were shown.</li>
@@ -427,7 +466,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="conflicts">
-          <h3><span class="n">08</span> Resolve conflicts</h3>
+          <h3><span class="n">09</span> Resolve conflicts</h3>
           <ul>
             <li>When a merge, rebase, cherry-pick or revert stops on a conflict, the operation bar says where it
               stopped, for example "stopped at commit 1 of 3".</li>
@@ -447,7 +486,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="rewrite">
-          <h3><span class="n">09</span> Cherry-pick, revert, rebase</h3>
+          <h3><span class="n">10</span> Cherry-pick, revert, rebase</h3>
           <ul>
             <li>Select one or several commits (<kbd>⌘</kbd>-click, <kbd>⇧</kbd>-click), then right-click and
               choose <b>Cherry-pick</b> or <b>Revert</b>. They run as one git sequence, in the order git
@@ -460,12 +499,19 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="stash">
-          <h3><span class="n">10</span> Stash and discard</h3>
+          <h3><span class="n">11</span> Stash and discard</h3>
           <ul>
             <li><b>Repository › Stash Changes…</b> (<kbd>⌥⌘S</kbd>) stashes everything, or only the files you
               selected, with an optional message and untracked files.</li>
             <li>The sidebar's <b>Stashes</b> section lists your stashes. Select one to see its files, or
               right-click it and choose <b>Apply and Keep Stash</b>. Gitter leaves the entry in the list. Drop Stash is disabled.</li>
+            <li>In Gitter 0.8.7 or later, choose <b>Hide from Gitter</b> in a stash's menu to move it to
+              <b>Hidden Stashes</b>. Expand that section and choose <b>Show Again</b> to bring the stash back
+              to the main list. The choice follows every entry with the same full stash ID, even when Git
+              renumbers the list, and is shared across linked worktrees of the repository on this Mac.</li>
+            <li>Hidden entries stay in Git's stash list. <b>Apply and Keep Stash</b> is still available in
+              <b>Hidden Stashes</b>, and recovery notices still offer <b>Apply and Keep Stash</b> or
+              <b>Undo Discard</b> for a matching entry.</li>
             <li>Discard a file, a hunk or a single line. The sheet says what goes and where its copy is kept, and
               <b>Undo Discard</b> brings it back.</li>
           </ul>
@@ -473,7 +519,7 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="more">
-          <h3><span class="n">11</span> Tags, remotes and worktrees</h3>
+          <h3><span class="n">12</span> Tags, remotes and worktrees</h3>
           <ul>
             <li><b>Tags:</b> create an annotated or a lightweight tag on any commit, then push it or delete it.
               After a delete, <b>Restore Tag</b> puts it back.</li>
@@ -489,13 +535,19 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         </article>
 
         <article id="windows">
-          <h3><span class="n">12</span> Windows and quitting</h3>
+          <h3><span class="n">13</span> Windows and quitting</h3>
           <ul>
             <li><b>File › New Window</b> (<kbd>⌘N</kbd>) opens another repository in its own window, with its
               own sheets and background fetch. A repository is never open in two windows at once.</li>
             <li>The windows you had open come back at the next launch.</li>
-            <li>Quitting is safe while the network is busy. A fetch or a pull is stopped. A push asks first:
-              <b>Wait</b>, <b>Stop and Quit</b>, or <b>Don't Quit</b>.</li>
+            <li>When a local Git write is running, <b>Finishing Git operations</b> lists the work by repository.
+              Gitter waits for the write and refresh. Choose <b>Cancel Quit</b> to stay open while the work finishes.</li>
+            <li><b>Git operations finished</b> shows the results with <b>Keep Open</b> and <b>Quit Gitter</b>.
+              If Gitter reports <b>Git operations need attention</b>, it calls off Quit. Choose
+              <b>Show Repository</b> to see what happened.</li>
+            <li>For a push or another pending remote Git write, <b>Wait</b> lets it finish. <b>Stop and Quit</b>
+              asks Git to stop, and the remote may already have accepted the write. <b>Don't Quit</b> keeps Gitter
+              open. When Quit proceeds, Gitter stops ordinary fetches, including a pull's fetch phase.</li>
             <li><b>Help › Show Logs</b> opens the folder that holds the log of every git call Gitter made.</li>
           </ul>
         </article>

@@ -195,10 +195,6 @@ final class RecordingLog: CommandLog {
 
     // MARK: - A URL's userinfo, by structure (P1 Task 2 fix round 1, I1, Ruling 6)
 
-    /// The prose redactor ends a run of address at `'"<>`()]` and a blank, so a password holding one
-    /// of them came back whole (measured in Task 2's review). An argument is one token: a URL's
-    /// userinfo goes by its structure, whatever it holds — a username alone too, as a token is often
-    /// the whole of it.
     @Test(arguments: [
         ("https://me:p'ss@example.invalid/x.git", "p'ss"),
         ("https://me:p(ss)@example.invalid/x.git", "p(ss)"),
@@ -207,12 +203,10 @@ final class RecordingLog: CommandLog {
         ("https://me:p:(ss@example.invalid/x.git", "p:(ss"),
         ("https://me:p%28ss%29@example.invalid/x.git", "p%28ss%29"),
         ("https://me:p ss)@example.invalid/x.git", "p ss)"),
+        ("  https://me:p ss)@example.invalid/x.git", "p ss)"),
         ("https://ghp_only'token@example.invalid/x.git", "ghp_only'token"),
         ("https://ghp_onlytoken@example.invalid/x.git", "ghp_onlytoken"),
         ("ssh://me:p(ss)@[::1]:22/x.git", "p(ss)"),
-        ("--url=https://me:p(ss)@example.invalid/x.git", "p(ss)"),
-        ("--push-option=https://me:p(ss)@example.invalid/x", "p(ss)"),
-        ("remote.origin.url=me:p(ss)@example.invalid:x.git", "p(ss)"),
         ("https://me:p(ss)@[::1]:8443/x.git", "p(ss)"),
     ])
     func aURLsUserinfoIsStrippedWhateverItHolds(url: String, secret: String) {
@@ -223,22 +217,18 @@ final class RecordingLog: CommandLog {
     }
 
     @Test func theStrippedURLKeepsItsSchemeHostAndPath() {
-        #expect(CommandLogEntry.strippingUserinfo("https://me:p(ss)@example.invalid/x.git") == "https://example.invalid/x.git")
-        #expect(CommandLogEntry.strippingUserinfo("https://tok@example.invalid:8443/x?y=1") == "https://example.invalid:8443/x?y=1")
-        #expect(CommandLogEntry.strippingUserinfo("--url=https://me:p@example.invalid/x") == "--url=https://example.invalid/x")
-        #expect(CommandLogEntry.strippingUserinfo("--push-option=https://me:p@example.invalid/x") == "--push-option=https://example.invalid/x")
-        #expect(CommandLogEntry.strippingUserinfo("remote.o.url=me:p(ss)@example.invalid:x") == "remote.o.url=example.invalid:x")
-        #expect(CommandLogEntry.strippingUserinfo("--url=me:p@example.invalid:x") == "--url=example.invalid:x")
+        #expect(DiagnosticRedaction.address("https://me:p(ss)@example.invalid/x.git") == "https://example.invalid/x.git")
+        #expect(DiagnosticRedaction.address("https://tok@example.invalid:8443/x?y=1") == "https://example.invalid:8443/x?y=1")
         // A `=` inside a password is not a value's start: the first `:` comes before it.
-        #expect(CommandLogEntry.strippingUserinfo("https://me:p=ss@example.invalid/x") == "https://example.invalid/x")
-        #expect(CommandLogEntry.strippingUserinfo("me:p=ss@example.invalid:x") == "example.invalid:x")
+        #expect(DiagnosticRedaction.address("https://me:p=ss@example.invalid/x") == "https://example.invalid/x")
+        #expect(DiagnosticRedaction.address("me:p=ss@example.invalid:x") == "example.invalid:x")
         // IPv6 hosts keep their brackets.
-        #expect(CommandLogEntry.strippingUserinfo("https://me:p@[::1]:8443/x") == "https://[::1]:8443/x")
-        #expect(CommandLogEntry.strippingUserinfo("ssh://me:p(ss)@[fe80::1%25en0]/x") == "ssh://[fe80::1%25en0]/x")
+        #expect(DiagnosticRedaction.address("https://me:p@[::1]:8443/x") == "https://[::1]:8443/x")
+        #expect(DiagnosticRedaction.address("ssh://me:p(ss)@[fe80::1%25en0]/x") == "ssh://[fe80::1%25en0]/x")
         // scp-style, only where userinfo is there.
-        #expect(CommandLogEntry.strippingUserinfo("me:p(ss)@example.invalid:x.git") == "example.invalid:x.git")
-        #expect(CommandLogEntry.strippingUserinfo("git@example.invalid:team@2024/x.git") == "example.invalid:team@2024/x.git")
-        #expect(CommandLogEntry.strippingUserinfo("example.invalid:x.git") == "example.invalid:x.git")
+        #expect(DiagnosticRedaction.address("me:p(ss)@example.invalid:x.git") == "example.invalid:x.git")
+        #expect(DiagnosticRedaction.address("git@example.invalid:team@2024/x.git") == "example.invalid:team@2024/x.git")
+        #expect(DiagnosticRedaction.address("example.invalid:x.git") == "example.invalid:x.git")
     }
 
     /// What is not a URL with userinfo is kept as it is: a path, a refspec, a revision, an `@` in a
@@ -246,32 +236,31 @@ final class RecordingLog: CommandLog {
     @Test(arguments: [
         "/tmp/gitter-test/a:b@origin.git", "./a:b@c", "~/a:b@c", "refs/heads/main:refs/heads/main",
         "HEAD:refs/heads/x", "stash@{0}:a.txt", "main@{upstream}", "https://example.invalid/team@2024/x.git",
-        "file:///tmp/x@y.git", "--message", "Discarded by Gitter: a@b.c", "user@example.invalid",
-        "HEAD@{1}", "HEAD@{1}:a.txt", "--format=%H@%s", "--push-option=ci.skip", "refs/stash@{0}",
-        "--git-dir=/tmp/a:b@c/.git", "https://[::1]:8443/team@2024/x",
+        "file:///tmp/x@y.git", "user@example.invalid",
+        "HEAD@{1}", "HEAD@{1}:a.txt", "refs/stash@{0}",
+        "https://[::1]:8443/team@2024/x",
     ])
     func whatIsNoURLWithUserinfoIsKept(argument: String) {
-        #expect(CommandLogEntry.strippingUserinfo(argument) == argument)
+        #expect(DiagnosticRedaction.address(argument) == argument)
     }
 
-    /// The control: the prose redactor alone — the only one before this fix — hands the password
-    /// with a parenthesis back.
-    @Test func theProseRedactorAloneLeaksAPasswordWithAParenthesis() {
-        withKnownIssue("the prose redactor ends its run at `(`, so the userinfo is never seen") {
-            #expect(!RemoteFailureParser.redactingCredentials("https://me:p(ss)@example.invalid/x.git").contains("p(ss)"))
-        }
+    @Test func proseRedactsAParenthesisInsideURLUserinfo() {
+        #expect(RemoteFailureParser.redactingCredentials("https://me:p(ss)@example.invalid/x.git")
+                == "https://example.invalid/x.git")
     }
 
-    @Test func aCredentialInTheArgumentsIsInNoField() async throws {
-        let directory = try Self.scratch()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let git = try Self.fakeGit("exit 0", in: directory)
+    @Test func aRemoteCredentialReachesGitAndStaysOutOfTheLog() async throws {
+        let repo = try await TestRepo.makeEmpty()
+        defer { repo.cleanUp() }
         let log = RecordingLog()
-        _ = try await backend(log, git: git).run(
-            ["remote", "add", "o", "https://u:secret@example.invalid/r.git"], cwd: directory)
+        let git = backend(log)
+        let address = "https://u:synthetic credential@example.invalid/r.git"
+        _ = try await git.run(["remote", "add", "--end-of-options", "origin", address], cwd: repo.root)
+        let stored = try await git.run(["config", "--get", "remote.origin.url"], cwd: repo.root)
+        #expect(String(decoding: stored, as: UTF8.self) == address + "\n")
         let entry = try #require(log.all.first)
-        #expect(!String(describing: entry).contains("secret"))
-        #expect(entry.arguments.count == 4)
+        #expect(!String(describing: entry).contains("synthetic"))
+        #expect(entry.arguments == ["remote", "add", "--end-of-options", "origin", "https://example.invalid/r.git"])
     }
 
     @Test func aCredentialInStderrIsRedacted() async throws {
@@ -289,10 +278,6 @@ final class RecordingLog: CommandLog {
 
     // MARK: - A URL's userinfo in git's words, by structure (P1 final review I1)
 
-    /// git's words — stderr, a launch failure's message, a refusal's description — are prose, so
-    /// each blank-separated token of them loses a `scheme://` URL's userinfo by structure before the
-    /// prose redactor runs, the quotes and punctuation around it kept. The two lines are the final
-    /// review's probes, which the prose redactor alone handed back in clear.
     @Test(arguments: [
         ("fatal: could not read from 'https://me:p(ss)@example.invalid/x'",
          "fatal: could not read from 'https://example.invalid/x'", "p(ss)"),
@@ -322,61 +307,132 @@ final class RecordingLog: CommandLog {
         #expect(entry(stderr: stderr).stderr == stderr)
     }
 
-    /// The scp rule is not applied to git's words: it would cut `'a:b@c.txt'` to `c.txt'`, and a file
-    /// name with a colon and an `@` is ordinary there. The structural pass leaves it alone; the prose
-    /// redactor after it already reads `a:b@` as userinfo and logs `'c.txt'`, as it did before this
-    /// fix ("The prose redactor still rewrites some logged arguments").
-    @Test func theStructuralPassOverGitsWordsLeavesAnScpShapeAlone() {
+    @Test func failingStderrKeepsSGRBoundariesWithoutKeepingUserinfo() {
+        let red = "\u{1B}[38;5;196m"
+        let reset = "\u{1B}[0m"
+        let words = "fatal: \(red)https://u:synthetic-marker@example.invalid\(reset) refused"
+        #expect(entry(stderr: words).stderr == "fatal: \(red)https://example.invalid\(reset) refused")
+        #expect(entry(stderr: "fatal:\(red)https://u:synthetic-marker@example.invalid/r\(reset)").stderr
+                == "fatal:\(red)https://example.invalid/r\(reset)")
+        #expect(entry(stderr: "fatal: https://synthetic-marker\(red),part@example.invalid/r").stderr
+                == "fatal: https://example.invalid/r")
+    }
+
+    @Test func aTransportWrapperKeepsItsTransportAndDropsInnerUserinfo() {
+        let raw = "https::https://alice:synthetic-marker@example.invalid/r"
+        let kept = "https::https://example.invalid/r"
+        #expect(entry(arguments: ["remote", "add", "origin", raw]).arguments.last == kept)
+        #expect(entry(stderr: "fatal: \(raw)").stderr == "fatal: \(kept)")
+    }
+
+    @Test func gitsPathspecMessageKeepsTheAddressLikePath() {
         let words = "error: pathspec 'a:b@c.txt' did not match any file(s) known to git"
-        #expect(CommandLogEntry.strippingURLUserinfo(inWords: words) == words)
-        #expect(entry(stderr: words).stderr == "error: pathspec 'c.txt' did not match any file(s) known to git")
+        #expect(entry(stderr: words).stderr == words)
     }
 
-    /// The controls: the prose redactor alone — all git's words had before this fix — hands each
-    /// probe line's password back.
-    @Test(arguments: [
-        ("fatal: could not read from 'https://me:p(ss)@example.invalid/x'", "p(ss)"),
-        ("remote: https://tok:se'cret@example.invalid/x", "se'cret"),
-    ])
-    func theProseRedactorAloneLeaksThePasswordInGitsWords(stderr: String, secret: String) {
-        withKnownIssue("the prose redactor ends its run at `'` or `(`, so the userinfo is never seen") {
-            #expect(!RemoteFailureParser.redactingCredentials(stderr).contains(secret))
+    @Test func refusesToLogAnAmbiguousRemoteAddress() {
+        for address in [
+            "https://me:p/ss@example.invalid/x",
+            "https://me:p@ss/x@example.invalid/r.git",
+            "https://me:p?ss@example.invalid/x",
+            "https://me:p#ss@example.invalid/x",
+            "https://me:p@ss?part@example.invalid/x",
+            "https://me:p@ss#part@example.invalid/x",
+        ] {
+            #expect(entry(arguments: ["remote", "add", "--end-of-options", "origin", address]).arguments
+                    == ["remote", "add", "--end-of-options", "origin", "[redacted address]"])
         }
     }
 
-    /// An scp-form address in git's or ssh's words (`user:password@host: Permission denied`, ssh
-    /// echoing an `ssh://` URL's userinfo) gets the prose redactor only, so a password holding `'`,
-    /// `(`, `)` or a blank stays ("GitCore's prose redactor misses a sub-delim
-    /// credential"). The fix is not the scp rule, which over-strips file names here.
-    @Test func anScpFormPasswordWithAParenthesisInGitsWordsStaysForNow() throws {
-        let kept = try #require(entry(stderr: "me:p(ss)@example.invalid: Permission denied (publickey).").stderr)
-        withKnownIssue("git's words get only the `://` rule and the prose redactor, which ends its run at `(`") {
-            #expect(!kept.contains("p(ss)"))
+    @Test func theSameOperandIsReadAccordingToItsGitRole() {
+        let operand = "0123abc:icon@2x.png"
+        #expect(entry(arguments: ["remote", "add", "--end-of-options", "origin", operand]).arguments.last
+                == "2x.png")
+        #expect(entry(arguments: ["remote", "set-url", "--push", "--end-of-options", "origin", operand]).arguments.last
+                == "2x.png")
+        #expect(entry(arguments: ["cat-file", "blob", operand]).arguments.last == operand)
+        #expect(entry(arguments: ["cat-file", "--filters", "--path=some@path", operand]).arguments.last == operand)
+        #expect(entry(arguments: ["diff", "HEAD", "--", operand]).arguments.last == operand)
+        #expect(entry(arguments: ["-c", "remote.origin.url=" + operand, "cat-file", "blob", operand]).arguments
+                == ["-c", "remote.origin.url=2x.png", "cat-file", "blob", operand])
+    }
+
+    @Test(arguments: [[], ["--push"]])
+    func editRemoteURLRedactsTheCompleteAddress(options: [String]) {
+        let prefix = ["remote", "set-url"] + options + ["--end-of-options", "origin"]
+        let address = "https://u:synthetic marker@example.invalid/repo"
+
+        #expect(entry(arguments: prefix + [address]).arguments == prefix + ["https://example.invalid/repo"])
+    }
+
+    @Test func theRemoteOperandIsDistinctFromRefspecsAndTextualOptions() {
+        let address = "git@example.invalid:team@2024/x.git"
+        let refspec = "refs/heads/tags@other:refs/heads/tags@other"
+        #expect(entry(arguments: ["push", "--push-option=notice=https://u:p(ss)@hooks.invalid/x",
+                                  "--end-of-options", address, refspec]).arguments
+                == ["push", "--push-option=notice=https://hooks.invalid/x", "--end-of-options",
+                    "example.invalid:team@2024/x.git", refspec])
+        let malformed = "https://synthetic-user:synthetic-secret/part@example.invalid/r"
+        #expect(entry(arguments: ["config", "--local", "--add", "remote.origin.pushurl", malformed]).arguments.last
+                == "[redacted address]")
+    }
+
+    @Test func aNetworkCommandsOptionTerminatorStillPrecedesARemote() {
+        let address = "https://u:p synthetic@example.invalid/repo"
+        #expect(entry(arguments: ["fetch", "--", address]).arguments
+                == ["fetch", "--", "https://example.invalid/repo"])
+        #expect(entry(arguments: ["remote", "add", "--", "origin", address]).arguments
+                == ["remote", "add", "--", "origin", "https://example.invalid/repo"])
+    }
+
+    @Test(arguments: ["synthetic-marker", "synthetic marker"])
+    func aRemoteAddressIsRedactedAfterGitsDirectoryOption(credential: String) {
+        let prefix = ["-C", "/tmp/repo", "remote", "add", "--", "origin"]
+        let address = "https://u:\(credential)@example.invalid/r"
+        #expect(entry(arguments: prefix + [address]).arguments == prefix + ["https://example.invalid/r"])
+    }
+
+    @Test func remoteOperandsAfterFetchJobsAndMultipleOptionsAreRedacted() {
+        let raw = "https://u:synthetic-marker@example.invalid/r"
+        let kept = "https://example.invalid/r"
+        #expect(entry(arguments: ["fetch", "--jobs", "2", raw]).arguments == ["fetch", "--jobs", "2", kept])
+        #expect(entry(arguments: ["fetch", "-j", "2", raw]).arguments == ["fetch", "-j", "2", kept])
+        #expect(entry(arguments: ["fetch", "-m", "origin", raw]).arguments == ["fetch", "-m", "origin", kept])
+    }
+
+    @Test func fetchOptionValuesDoNotTakeTheRemoteOperandSlot() {
+        let raw = "https://u:synthetic marker@example.invalid/r"
+        let kept = "https://example.invalid/r"
+        for options in [
+            ["--negotiation-tip", "HEAD"],
+            ["--refmap", "refs/heads/*:refs/remotes/origin/*"],
+            ["--negotiation-tip=HEAD", "--refmap=refs/heads/*:refs/remotes/origin/*"],
+            ["--recurse-submodules"],
+            ["--recurse-submodules=on-demand"],
+        ] {
+            #expect(entry(arguments: ["fetch"] + options + [raw]).arguments == ["fetch"] + options + [kept])
         }
     }
 
-    /// A URL password holding an unencoded `/`, `?` or `#` (not a valid URL: its authority ends
-    /// early) stays in clear (a known gap); pinned so a fix of the strip shows here.
-    @Test(arguments: [
-        ("https://me:p/ss@example.invalid/x", "p/ss"),
-        ("https://me:p@ss/x@example.invalid/r.git", "ss/x"),
-    ])
-    func aPasswordWithAnUnencodedSlashStaysForNow(url: String, secret: String) {
-        let arguments = entry(arguments: ["remote", "add", "--end-of-options", "origin", url]).arguments
-        withKnownIssue("the authority ends at the first `/`, `?` or `#`, before the `@`") {
-            #expect(!arguments.joined(separator: " ").contains(secret), "\(arguments)")
-        }
+    @Test func revParseRevisionAndTrailingPathAreLiteral() {
+        let revision = "HEAD:icon@2x.png"
+        let path = "HEAD:assets@2x.png"
+        let verify = ["rev-parse", "--verify", "--end-of-options", revision]
+        let withPath = ["rev-parse", revision, "--", path]
+        #expect(entry(arguments: verify).arguments == verify)
+        #expect(entry(arguments: withPath).arguments == withPath)
     }
 
-    /// The scp rule over-strips a `<sha>:<path>` whose root-level path holds an `@` — the shape of
-    /// Discard's `cat-file blob|--filters "<sha>:<path>"` (CLIGitBackend+Discard.swift) for an
-    /// `icon@2x.png`: today it logs as `2x.png`. Nothing leaks; the line reads wrong
-    /// ("The structural strip's scp rule over-strips"). A path in a folder is kept.
-    @Test func aRevisionWithARootFileHoldingAnAtIsOverStrippedForNow() {
-        #expect(entry(arguments: ["cat-file", "blob", "0123abc:icon@2x.png"]).arguments == ["cat-file", "blob", "2x.png"],
-                "if this keeps 0123abc:icon@2x.png, the scp rule was fixed: close the known gap")
-        #expect(entry(arguments: ["cat-file", "blob", "0123abc:dir/icon@2x.png"]).arguments
-                == ["cat-file", "blob", "0123abc:dir/icon@2x.png"])
+    @Test func redirectAndDenialProseKeepTheSurroundingWords() {
+        let tail = "https://u:p(ss)@example.invalid?"
+        let padding = String(repeating: " ", count: CommandLogEntry.stderrLimit - 12)
+        let words = "me:p(ss)@example.invalid: Permission denied (publickey)."
+        #expect(entry(stderr: words).stderr == "example.invalid: Permission denied (publickey).")
+        #expect(entry(stderr: padding + tail).stderr == padding + "https://exam…")
+        #expect(entry(outcome: .launchFailed(words)).outcome
+                == .launchFailed("example.invalid: Permission denied (publickey)."))
+        #expect(entry(outcome: .refusedBeforeLaunch(words)).outcome
+                == .refusedBeforeLaunch("example.invalid: Permission denied (publickey)."))
     }
 
     // MARK: - Cuts

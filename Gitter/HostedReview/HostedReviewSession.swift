@@ -9,7 +9,7 @@ final class HostedReviewSession {
         case noProject, noConnection, chooseAnotherProject, chooseAnotherAccount
         case review(HostedReviewError)
         case http(Int)
-        case draftStorage, busy, draftEditorOpen, unsettledSummary, invalidDraft, reconcile
+        case draftStorage, busy, draftEditorOpen, replyEditorOpen, unsettledSummary, invalidDraft, reconcile
 
         init(error: Error) {
             if let review = error as? HostedReviewError { self = .review(review) }
@@ -35,6 +35,17 @@ final class HostedReviewSession {
         let id = UUID()
         let project: HostedProject
         let connection: HostedConnection
+    }
+
+    struct ThreadReply: Identifiable {
+        let id = UUID()
+        let actions: HostedThreadActions
+        fileprivate let revision: HostedRevision
+        fileprivate var writeGeneration: UUID?
+    }
+
+    enum ThreadOutcome: Equatable {
+        case replyPosted, resolved, reopened
     }
 
     private struct Target {
@@ -69,6 +80,8 @@ final class HostedReviewSession {
     private(set) var requestLink: RequestLink?
     private(set) var issue: Issue?
     private(set) var confirmation: Confirmation?
+    private(set) var threadReply: ThreadReply?
+    private(set) var threadOutcome: ThreadOutcome?
     private(set) var submission: HostedSubmission?
     private var selectedVerdict: HostedVerdict = .comment
     private var loaded: LoadedReview?
@@ -97,6 +110,11 @@ final class HostedReviewSession {
     var snapshot: HostedReviewSnapshot? { loaded?.snapshot }
     var drafts: [HostedDraft] { project?.provider == .gitHub ? local.drafts : loaded?.remoteDrafts ?? [] }
     var recoveryDrafts: [HostedDraft] { local.recoveryDrafts ?? [] }
+    var replyRecoveries: [HostedReplyRecovery] { local.replyRecoveries ?? [] }
+    var resolutionAttempt: HostedResolutionAttempt? {
+        guard let attempt = local.resolutionAttempt, attempt.id == local.uncertainty else { return nil }
+        return attempt
+    }
     var selectedFile: HostedFile? {
         snapshot?.files.first { Data($0.displayPath.utf8) == selectedPath }
     }
@@ -126,11 +144,14 @@ final class HostedReviewSession {
         guard let uncertainty = local.uncertainty else { return false }
         return uncertainty == reconciledUncertainty
     }
-    var canEdit: Bool {
+    private var canWriteReview: Bool {
         allowsWrite() && !isReading && !isWriting && confirmation == nil && requestLink == nil && !needsReconciliation
             && !requiresRefresh && !summaryContextExpired && snapshot?.request.isOpen == true
     }
-    var hasOpenSheet: Bool { isDraftEditorOpen || confirmation != nil || requestLink != nil }
+    var canEdit: Bool { canWriteReview && threadReply == nil }
+    var canPostThreadReply: Bool { canWriteReview && threadReply != nil && !hasUnsettledSummary }
+    var hasOpenEditor: Bool { isDraftEditorOpen || threadReply != nil }
+    var hasOpenSheet: Bool { hasOpenEditor || confirmation != nil || requestLink != nil }
     var canNavigate: Bool { !isWriting && !hasOpenSheet }
     var canChangeTarget: Bool { canNavigate && !hasUnsettledSummary }
     var canOpenRequestLink: Bool { canChangeTarget && project != nil && connection != nil && allowsWrite() }
@@ -246,7 +267,7 @@ final class HostedReviewSession {
         }
         if projects.isEmpty { issue = .noProject }
         else if project != nil, connections.isEmpty { issue = .noConnection }
-        else if issue == .noConnection || issue == .noProject || issue == .draftEditorOpen { issue = nil }
+        else if issue == .noConnection || issue == .noProject || issue == .draftEditorOpen || issue == .replyEditorOpen { issue = nil }
     }
 
     func selectPath(_ path: Data?) {
@@ -268,7 +289,7 @@ final class HostedReviewSession {
         if needsRoster { hasLoadedRequests = false }
         reconciledUncertainty = nil
         readTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, readID == latestRead, !Task.isCancelled else { return }
             defer {
                 if readID == latestRead {
                     isReading = false
@@ -276,6 +297,11 @@ final class HostedReviewSession {
                 }
             }
             do {
+                // Recovery text belongs to this local scope even when the provider read fails.
+                if let target {
+                    do { setLocal(try loadLocal(for: target)) }
+                    catch { setIssue(error) }
+                }
                 let client = try await verifiedClient(for: connection)
                 async let requests: [HostedRequest]? = needsRoster ? client.openRequests(in: project) : nil
                 if let target {
@@ -306,22 +332,24 @@ final class HostedReviewSession {
     }
 
     func reportBusy() { issue = .busy }
-    func reportDraftEditorOpen() { issue = .draftEditorOpen }
+    func reportEditorOpen() { issue = threadReply == nil ? .draftEditorOpen : .replyEditorOpen }
     func reportUnsettledSummary() {
         if issue != .review(.draftsChanged) { issue = .unsettledSummary }
     }
 
     func acknowledgeReconciliation() {
-        guard allowsWrite(), !isReading, canNavigate, reconciled, let target else { return }
+        guard allowsWrite(), !isReading, canNavigate, reconciled, let target,
+              services.connections().contains(target.connection) else { return }
         guard !services.writeGate.contains(target.scope) else { reportBusy(); return }
         do {
             var current = try loadLocal(for: target)
-            guard current.uncertainty == reconciledUncertainty else {
+            guard current.uncertainty == reconciledUncertainty, current.writeGeneration == local.writeGeneration else {
                 setLocal(current)
                 issue = .reconcile
                 return
             }
             current.uncertainty = nil
+            current.resolutionAttempt = nil
             try saveLocal(current, for: target)
             reconciledUncertainty = nil
             issue = nil
@@ -335,6 +363,54 @@ final class HostedReviewSession {
             guard sameDrafts(displayed, record.recoveryDrafts ?? []) else { throw HostedReviewError.draftsChanged }
             record.recoveryDrafts = nil
         }
+    }
+
+    func clearReplyRecovery(_ id: UUID) {
+        guard allowsWrite(), !isReading, canNavigate, let target,
+              let displayed = replyRecoveries.first(where: { $0.id == id }) else { return }
+        updateLocal(for: target) { record in
+            guard var copies = record.replyRecoveries, let index = copies.firstIndex(where: { $0.id == id }),
+                  copies[index].target == displayed.target, sameText(copies[index].body, displayed.body)
+            else { throw HostedReviewError.threadChanged }
+            copies.remove(at: index)
+            record.replyRecoveries = copies.isEmpty ? nil : copies
+        }
+    }
+
+    func canReply(to actions: HostedThreadActions) -> Bool {
+        canEdit && canChangeTarget && currentThreadActions(for: actions, in: snapshot) != nil
+    }
+
+    func beginThreadReply(to actions: HostedThreadActions) {
+        guard canReply(to: actions), let snapshot else { return }
+        issue = nil
+        threadReply = ThreadReply(actions: actions, revision: snapshot.revision, writeGeneration: local.writeGeneration)
+    }
+
+    func cancelThreadReply(_ presented: ThreadReply) {
+        guard !isWriting, threadReply?.id == presented.id else { return }
+        self.threadReply = nil
+        if issue == .replyEditorOpen { issue = nil }
+        applyPendingConnectionChanges()
+    }
+
+    func postThreadReply(_ text: String, presented: ThreadReply) async -> Bool {
+        guard canPostThreadReply, let editor = threadReply, editor.id == presented.id else { return false }
+        guard hasText(text) else { issue = .invalidDraft; return false }
+        return await writeThread(.reply(text), on: editor.actions, revision: editor.revision,
+                                 writeGeneration: editor.writeGeneration)
+    }
+
+    func canSetThreadResolved(_ desired: Bool, on actions: HostedThreadActions) -> Bool {
+        guard canEdit, canChangeTarget, let current = currentThreadActions(for: actions, in: snapshot)
+        else { return false }
+        return current.resolution == actions.resolution && current.canSetResolved(desired)
+    }
+
+    func setThreadResolved(_ desired: Bool, on actions: HostedThreadActions) async -> Bool {
+        guard canSetThreadResolved(desired, on: actions), let snapshot else { return false }
+        return await writeThread(.setResolved(desired), on: actions, revision: snapshot.revision,
+                                 writeGeneration: local.writeGeneration)
     }
 
     func saveDraft(body: String, anchor: HostedLineAnchor?, editing: HostedDraft? = nil) async -> Bool {
@@ -440,6 +516,7 @@ final class HostedReviewSession {
         reconciledUncertainty = nil
         issue = nil
         submission = nil
+        threadOutcome = nil
         selectedVerdict = .comment
     }
 
@@ -533,7 +610,7 @@ final class HostedReviewSession {
 
     private func setIssue(_ error: Error) {
         issue = error is DraftStorageError ? .draftStorage : Issue(error: error)
-        if isStaleDraftFailure(error) { requiresRefresh = true }
+        if isStaleDraftFailure(error) || (error as? HostedReviewError) == .threadChanged { requiresRefresh = true }
     }
 
     @discardableResult
@@ -556,14 +633,14 @@ final class HostedReviewSession {
         }
     }
 
-    private func beginWrite(for target: Target) -> Bool {
+    private func beginWrite(for target: Target, clearsSubmission: Bool = true) -> Bool {
         guard allowsWrite(), !isReading, !isWriting, services.writeGate.claim(target.scope) else {
             reportBusy()
             return false
         }
         isWriting = true
         issue = nil
-        submission = nil
+        if clearsSubmission { submission = nil }
         return true
     }
 
@@ -576,13 +653,20 @@ final class HostedReviewSession {
     /// Persist the checkpoint before sending a mutation so even a process exit leaves the
     /// account/request blocked until the user checks the provider and refreshes.
     private func markBeforeWrite(
-        _ record: HostedDraftRecord, for target: Target, recovering drafts: [HostedDraft] = []
+        _ record: HostedDraftRecord, for target: Target, recovering drafts: [HostedDraft] = [],
+        reply: HostedReplyRecovery? = nil, resolution: HostedResolutionAttempt? = nil
     ) throws {
         var marked = record
-        let attempt = UUID()
+        let attempt = reply?.id ?? resolution?.id ?? UUID()
         marked.uncertainty = attempt
         marked.writeGeneration = attempt
+        marked.resolutionAttempt = resolution
         recordRecovery(drafts, in: &marked)
+        if let reply {
+            var copies = marked.replyRecoveries ?? []
+            copies.append(reply)
+            marked.replyRecoveries = copies
+        }
         try saveLocal(marked, for: target)
         reconciledUncertainty = nil
     }
@@ -600,6 +684,7 @@ final class HostedReviewSession {
         var updated = record
         updated.writeGeneration = local.writeGeneration
         if uncertain { updated.uncertainty = local.uncertainty }
+        updated.resolutionAttempt = uncertain ? local.resolutionAttempt : nil
         if uncertain || keepRecovery { updated.recoveryDrafts = local.recoveryDrafts }
         try saveLocal(updated, for: target)
     }
@@ -618,6 +703,85 @@ final class HostedReviewSession {
     private func isStaleDraftFailure(_ error: Error) -> Bool {
         let review = error as? HostedReviewError
         return review == .revisionChanged || review == .draftsChanged
+    }
+
+    private func currentThreadActions(for displayed: HostedThreadActions, in snapshot: HostedReviewSnapshot?)
+        -> HostedThreadActions? {
+        guard let snapshot, snapshot.request.isOpen, snapshot.request.number == displayed.target.number,
+              displayed.target.project == project,
+              let current = snapshot.threadActions[displayed.target.displayID], current.target == displayed.target
+        else { return nil }
+        return current
+    }
+
+    private func writeThread(
+        _ operation: HostedThreadOperation, on displayed: HostedThreadActions, revision: HostedRevision,
+        writeGeneration: UUID?
+    ) async -> Bool {
+        guard let target, displayed.target.project == target.project, displayed.target.number == target.number,
+              beginWrite(for: target, clearsSubmission: false) else { return false }
+        defer { endWrite(for: target) }
+        threadOutcome = nil
+        do {
+            let record = try loadLocal(for: target)
+            guard record.uncertainty == nil else {
+                setLocal(record)
+                issue = .reconcile
+                return false
+            }
+            guard record.writeGeneration == writeGeneration else {
+                setLocal(record)
+                throw HostedReviewError.threadChanged
+            }
+            let client = try await verifiedClient(for: target.connection)
+            let fresh = try await client.snapshot(in: target.project, number: target.number)
+            guard fresh.revision == revision, let actions = currentThreadActions(for: displayed, in: fresh) else {
+                throw HostedReviewError.threadChanged
+            }
+            guard services.connections().contains(target.connection) else { throw HostedReviewError.credentials }
+            guard allowsWrite(), !hasUnsettledSummary else { reportBusy(); return false }
+            try Task.checkCancellation()
+
+            let recovery: HostedReplyRecovery?
+            let resolution: HostedResolutionAttempt?
+            let outcome: ThreadOutcome
+            switch operation {
+            case let .reply(text):
+                recovery = HostedReplyRecovery(id: UUID(), target: actions.target, body: text)
+                resolution = nil
+                outcome = .replyPosted
+            case let .setResolved(desired):
+                guard actions.resolution == displayed.resolution, actions.canSetResolved(desired) else {
+                    throw HostedReviewError.threadChanged
+                }
+                recovery = nil
+                resolution = HostedResolutionAttempt(id: UUID(), target: actions.target, desired: desired)
+                outcome = desired ? .resolved : .reopened
+            }
+
+            try markBeforeWrite(record, for: target, reply: recovery, resolution: resolution)
+            do {
+                try await client.mutateThread(operation, on: actions, accountID: target.connection.identity.id)
+            } catch {
+                // The attempted text is saved when the outcome is uncertain, so the composer can
+                // close and let the user refresh and inspect the discussion.
+                if (error as? HostedReviewError) == .ambiguous, recovery != nil { threadReply = nil }
+                restoredAfterRefusal(record, for: target, error: error)
+                if recovery != nil, !needsReconciliation {
+                    // A definite refusal leaves this editor current. Other windows still have to refresh.
+                    threadReply?.writeGeneration = local.writeGeneration
+                }
+                return false
+            }
+            if recovery != nil { threadReply = nil }
+            threadOutcome = outcome
+            try finishWrite(record, for: target)
+            await readAfterWrite(target, with: client)
+            return true
+        } catch {
+            setIssue(error)
+            return threadOutcome != nil
+        }
     }
 
     private func editRemoteDraft(

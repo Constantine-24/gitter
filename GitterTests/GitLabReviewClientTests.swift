@@ -122,6 +122,144 @@ import Testing
         #expect(firstSecondPage?.query.contains(URLQueryItem(name: "state", value: "opened")) == true)
     }
 
+    @Test func onlyActualDiscussionsCarryActionsAndResolutionMustBeExplicit() async throws {
+        let root = Self.publishedNote(id: 45, body: "A thread", inline: true)
+            .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":true,"resolved":false"#)
+        let fixture = GitLabFixture([
+            response(.request, Self.requestJSON), response(.diffs, Self.diffJSON.array),
+            response(.discussions, """
+                [{"id":"thread","individual_note":false,"notes":[\(root)]},
+                 {"id":"individual","individual_note":true,"notes":[\(Self.publishedNote(id: 46, body: "Individual"))]},
+                 {"individual_note":false,"notes":[\(Self.publishedNote(id: 47, body: "Synthetic ID"))]},
+                 {"id":"unknown","notes":[\(Self.publishedNote(id: 48, body: "Unknown type"))]},
+                 {"id":"unresolved","individual_note":false,"notes":[\(Self.publishedNote(id: 49, body: "No resolution state"))]},
+                 {"id":"system","individual_note":false,"notes":[
+                     {"id":50,"body":"System","system":true,"author":{"username":"bot"}},
+                     \(Self.publishedNote(id: 51, body: "Reply after system"))
+                 ]},
+                 {"id":"duplicate","individual_note":false,"notes":[\(Self.publishedNote(id: 52, body: "Duplicate ID"))]},
+                 {"id":"duplicate","individual_note":false,"notes":[]}]
+                """),
+            response(.metadata, Self.currentVersion), response(.approvals, Self.canApprove),
+            response(.request, Self.requestJSON)
+        ])
+
+        let snapshot = try await fixture.client.snapshot(in: Self.project, number: 4)
+
+        #expect(Set(snapshot.threadActions.keys) == ["thread", "unresolved"])
+        let actions = try #require(snapshot.threadActions["thread"])
+        #expect(actions.target == HostedThreadTarget(project: Self.project, number: 4,
+                                                     id: .gitLab(discussionID: "thread", rootNoteID: 45)))
+        #expect(actions.resolution == .init(gitHubThreadID: nil, isResolved: false, canResolve: true, canReopen: false,
+                                            gitLabResolvableNoteIDs: [45]))
+        #expect(snapshot.threadActions["unresolved"]?.resolution == nil)
+        #expect(snapshot.discussions.map(\.id) == ["45", "46", "47", "48", "49", "51", "52"])
+    }
+
+    @Test func postsExactlyOneDiscussionNoteAndRefusesQuickActions() async throws {
+        let actions = HostedThreadActions(
+            target: .init(project: Self.project, number: 4, id: .gitLab(discussionID: "thread", rootNoteID: 45)), resolution: nil)
+        let fixture = GitLabFixture([
+            response(.threadReply, Self.publishedNote(id: 46, body: "A **reply**"), status: 201)
+        ])
+        await #expect(throws: HostedReviewError.unsupported) {
+            try await fixture.client.mutateThread(.reply("Thanks!\n> /close"), on: actions, accountID: "12")
+        }
+        #expect(await fixture.mutations().isEmpty)
+        try await fixture.client.mutateThread(.reply("A **reply**"), on: actions, accountID: "12")
+        let writes = await fixture.mutations()
+        #expect(writes.map(\.endpoint) == [.threadReply])
+        #expect(writes.map(\.method) == ["POST"])
+        let body = try #require(writes.first).decodedBody
+        #expect(body["body"] as? String == "A **reply**")
+        #expect(body.count == 1)
+    }
+
+    @Test(arguments: [false, true]) func explicitlySetsAndVerifiesGitLabDiscussionResolution(desired: Bool) async throws {
+        let actions = HostedThreadActions(
+            target: .init(project: Self.project, number: 4, id: .gitLab(discussionID: "thread", rootNoteID: 45)),
+            resolution: .init(gitHubThreadID: nil, isResolved: !desired, canResolve: desired, canReopen: !desired,
+                              gitLabResolvableNoteIDs: [45]))
+        func returnedDiscussion(_ resolved: Bool) -> String {
+            let root = Self.publishedNote(id: 45, body: "A discussion")
+                .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":true,"resolved":\#(resolved)"#)
+            return #"{"id":"thread","individual_note":false,"notes":[\#(root)]}"#
+        }
+        let fixture = GitLabFixture([
+            response(.thread, returnedDiscussion(desired)),
+            response(.thread, returnedDiscussion(!desired)),
+        ])
+
+        try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        }
+        let writes = await fixture.mutations()
+        #expect(writes.map(\.method) == ["PUT", "PUT"])
+        let body = try #require(writes.first).decodedBody
+        #expect(body["resolved"] as? Bool == desired)
+        #expect(body.count == 1)
+    }
+
+    @Test(arguments: ["legacy", "current", "inconsistent", "unknown"])
+    func derivesGitLabDiscussionStateFromAllResolvableNotes(mode: String) async throws {
+        let root = Self.resolvableNote(id: 45, resolved: true)
+        let reply = Self.resolvableNote(id: 46, resolved: mode == "unknown" ? nil : false)
+        let individual = Self.publishedNote(id: 47, body: "Non-resolvable note")
+            .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":false"#)
+        let system = Self.publishedNote(id: 48, body: "System note")
+            .replacingOccurrences(of: #""system":false"#, with: #""system":true"#)
+        let metadata = switch mode {
+        case "current": #","resolvable":true,"resolved":false"#
+        case "inconsistent": #","resolvable":true,"resolved":true"#
+        default: ""
+        }
+        let fixture = GitLabFixture([
+            response(.request, Self.requestJSON), response(.diffs, Self.diffJSON.array),
+            response(.discussions, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(reply),\#(individual),\#(system)]\#(metadata)}"#.array),
+            response(.metadata, Self.currentVersion), response(.approvals, Self.canApprove),
+            response(.request, Self.requestJSON)
+        ])
+
+        let actions = try #require(try await fixture.client.snapshot(in: Self.project, number: 4).threadActions["thread"])
+        if mode == "legacy" || mode == "current" {
+            #expect(actions.resolution?.isResolved == false)
+            #expect(actions.canSetResolved(true))
+            #expect(!actions.canSetResolved(false))
+            #expect(actions.resolution?.gitLabResolvableNoteIDs == [45, 46])
+        } else {
+            #expect(actions.resolution == nil)
+        }
+    }
+
+    @Test(arguments: [false, true]) func refusesPartialGitLabResolutionEvenWhenRootMatches(desired: Bool) async throws {
+        let actions = HostedThreadActions(
+            target: .init(project: Self.project, number: 4, id: .gitLab(discussionID: "thread", rootNoteID: 45)),
+            resolution: .init(gitHubThreadID: nil, isResolved: !desired, canResolve: desired, canReopen: !desired,
+                              gitLabResolvableNoteIDs: [45, 46]))
+        let root = Self.resolvableNote(id: 45, resolved: desired)
+        let partial = Self.resolvableNote(id: 46, resolved: !desired)
+        let complete = Self.resolvableNote(id: 46, resolved: desired)
+        let fixture = GitLabFixture([
+            response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root)],"resolvable":true,"resolved":\#(desired)}"#),
+            response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(partial)]}"#),
+            response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(complete)],"resolved":\#(!desired)}"#),
+            response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(complete)],"resolved":\#(desired)}"#),
+        ])
+
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        }
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        }
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        }
+        try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        #expect(await fixture.mutations().map(\.method) == ["PUT", "PUT", "PUT", "PUT"])
+    }
+
     @Test func rejectsSnapshotWhenTargetRevisionChangesWithSameHead() async throws {
         let moved = Self.requestJSON.replacingOccurrences(of: Self.start, with: String(repeating: "d", count: 40))
         let fixture = GitLabFixture([
@@ -559,6 +697,12 @@ import Testing
         ]
     }
 
+    private static func resolvableNote(id: Int, resolved: Bool?) -> String {
+        let state = resolved.map { #","resolved":\#($0)"# } ?? ""
+        return publishedNote(id: id, body: "Discussion note")
+            .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":true\#(state)"#)
+    }
+
     private static func publishedNote(id: Int, body: String, inline: Bool = false, authorID: Int = 12) -> String {
         let position = inline ? positionJSON : "null"
         return """
@@ -584,7 +728,7 @@ import Testing
 
 private actor GitLabFixture {
     enum Endpoint: String, Hashable {
-        case user, metadata, requests, request, diffs, discussions, approvals, reviewers, drafts, draft, publish, approve
+        case user, metadata, requests, request, diffs, discussions, approvals, reviewers, drafts, draft, publish, approve, thread, threadReply
 
         static func identify(_ path: [String]) -> Self? {
             switch path {
@@ -594,6 +738,8 @@ private actor GitLabFixture {
             case ["projects", "org/subgroup/repo", "merge_requests", "4"]: .request
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "diffs"]: .diffs
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "discussions"]: .discussions
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "discussions", "thread"]: .thread
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "discussions", "thread", "notes"]: .threadReply
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "approvals"]: .approvals
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "reviewers"]: .reviewers
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "draft_notes"]: .drafts

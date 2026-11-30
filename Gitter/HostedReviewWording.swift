@@ -44,6 +44,26 @@ enum HostedReviewWording {
     static let outsideDiffFeedback = "Outside Current Diff"
     static let olderRevision = "Older Revision"
     static let noDiscussions = "None yet"
+    static let reply = "Reply"
+    static let replyTitle = "Reply to Discussion"
+    static let replyEditor = "Discussion Reply"
+    static let replyPrompt = "Write a reply…"
+    static let postReply = "Post Reply"
+    static let postingReply = "Posting Reply"
+    static let replyNotPosted = "The reply could not be posted. Your text is still here."
+    static let replyStorage = "Gitter could not update local reply storage. Your text is still here."
+    static let discardReplyPrompt = "Discard the unsent reply?"
+    static let keepEditingReply = "Keep Editing"
+    static let discardReply = "Discard Reply"
+    static let resolveDiscussion = "Resolve"
+    static let reopenDiscussion = "Reopen"
+    static let resolvedDiscussion = "Resolved"
+    static let replyRecoveries = "Reply Copies for Recovery"
+    static let replyRecoveryExplanation = "Check the discussion in your browser before reusing a copy."
+    static let copyReply = "Copy Reply"
+    static let discardReplyCopy = "Discard Copy…"
+    static let discardReplyCopyPrompt = "Discard this local reply copy?"
+    static let confirmDiscardReplyCopy = "Discard Copy"
     static let draft = "Draft"
     static let closed = "Closed"
     static let revision = "Revision"
@@ -116,6 +136,8 @@ enum HostedReviewWording {
     static let browserDraft = "This draft must be managed in GitLab. Open the merge request in your browser to continue."
     static let browserDraftsBlockPosting = "Some drafts must be managed in GitLab before posting this review."
     static let draftEditorOpen = "Save or cancel the open hosted review draft before continuing."
+    static let replyEditorOpen = "Post or cancel the open discussion reply before continuing."
+    static let quitWhileEditingReply = "Post or cancel the discussion reply before quitting Gitter."
     static let quitWhileEditingDraft = "Save or cancel the hosted review draft before quitting Gitter."
     static let gitLabUnsupported = "This GitLab action is unavailable in Gitter. For older GitLab versions, clear the summary to publish supported saved drafts. Use the browser for drafts with GitLab quick actions."
 
@@ -160,6 +182,23 @@ enum HostedReviewWording {
 
     static func projectLabel(_ project: HostedProject) -> String {
         "\(project.path) · \(project.baseURL.absoluteString)"
+    }
+
+    static func discussionTarget(_ target: HostedThreadTarget) -> String {
+        "Discussion \(target.displayID)"
+    }
+
+    static func resolutionAttempt(_ attempt: HostedResolutionAttempt) -> String {
+        let action = attempt.desired ? "Resolve attempted" : "Reopen attempted"
+        return "\(discussionTarget(attempt.target)) · \(action)"
+    }
+
+    static func threadOutcome(_ outcome: HostedReviewSession.ThreadOutcome) -> String {
+        switch outcome {
+        case .replyPosted: "Reply posted."
+        case .resolved: "Discussion resolved."
+        case .reopened: "Discussion reopened."
+        }
     }
 
     static func requestLinkHint(_ project: HostedProject) -> String {
@@ -236,8 +275,23 @@ enum HostedReviewWording {
         case .busy: reviewBusy
         case .invalidDraft: invalidDraft
         case .draftEditorOpen: draftEditorOpen
+        case .replyEditorOpen: replyEditorOpen
         case .unsettledSummary: unsettledSummary
         case .reconcile: inspectOutcome
+        }
+    }
+
+    static func replyIssue(_ issue: HostedReviewSession.Issue?, provider: HostedProvider) -> String {
+        guard let issue else { return replyNotPosted }
+        switch issue {
+        case .draftStorage:
+            return replyStorage
+        case .review(.threadChanged), .review(.revisionChanged):
+            return "Copy your reply text, close this sheet, and refresh the review before trying again."
+        case .reconcile:
+            return "Copy your reply text, close this sheet, and refresh the review. Check the discussion in your browser and choose \(acknowledgeOutcome) before starting a new reply."
+        default:
+            return self.issue(issue, provider: provider)
         }
     }
 
@@ -259,6 +313,7 @@ enum HostedReviewWording {
             case .credentials: return "Gitter could not use this account’s token. Check the token in Settings."
             case .revisionChanged: return "The request revision changed. Refresh and review your drafts against the current diff."
             case .draftsChanged: return "The saved drafts changed. Refresh and check the full draft list before posting."
+            case .threadChanged: return "This discussion changed. Refresh the review and check the discussion before trying again."
             case .unavailable: return "The request or action is unavailable. Check the request in your browser."
             case .permissionDenied: return "This account lacks permission for the requested action."
             case .ambiguous: return inspectOutcome

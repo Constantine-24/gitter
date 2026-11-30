@@ -147,7 +147,7 @@ public enum PushPorcelainParser {
     /// fixture in `PushPorcelainParserTests`.)
     ///
     /// Redaction is not optional here. These lines go straight into a banner, and a hook is
-    /// free to print a URL with a token in it; `RemoteFailureParser.redactingCredentials` is the
+    /// free to print a URL with a token in it; `DiagnosticRedaction.prose` is the
     /// one place that knows how to take one out.
     public static func remoteMessages(stderr: String) -> [String] {
         lines(of: stderr).compactMap { line in
@@ -158,7 +158,7 @@ public enum PushPorcelainParser {
                 .dropFirst(RemoteFailureParser.serverPrefix.count)
             if body.first == " " { body = body.dropFirst() }
             while body.last == " " || body.last == "\t" { body = body.dropLast() }
-            return RemoteFailureParser.redactingCredentials(String(body))
+            return DiagnosticRedaction.prose(String(body))
         }
     }
 
@@ -191,7 +191,7 @@ public enum PushPorcelainParser {
             }
             var body = line[...]
             while body.last == " " || body.last == "\t" { body = body.dropLast() }
-            return RemoteFailureParser.redactingCredentials(String(body))
+            return DiagnosticRedaction.prose(String(body))
         }
     }
 
@@ -235,7 +235,7 @@ public enum PushPorcelainParser {
         default:
             break
         }
-        return .rejected(.other(RemoteFailureParser.redactingCredentials(line)))
+        return .rejected(.other(DiagnosticRedaction.prose(line)))
     }
 
     private static let forcedSuffix = " (forced update)"
@@ -254,6 +254,6 @@ public enum PushPorcelainParser {
         let prefix = "[remote rejected] ("
         guard summary.hasPrefix(prefix), summary.hasSuffix(")") else { return nil }
         let reason = summary.dropFirst(prefix.count).dropLast()
-        return .remoteRejected(RemoteFailureParser.redactingCredentials(String(reason)))
+        return .remoteRejected(DiagnosticRedaction.prose(String(reason)))
     }
 }

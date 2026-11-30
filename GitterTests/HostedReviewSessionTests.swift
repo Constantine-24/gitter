@@ -8,6 +8,330 @@ import Testing
 struct HostedReviewSessionTests {
     private let scratch = SessionScratchDirectory()
 
+    @Test func ambiguousReplyRequiresMatchingRefreshAndExplicitInspectionAcrossRestart() async throws {
+        let client = SessionReviewClient()
+        let services = makeServices(client: client)
+        let first = try makeSession(client: client, services: services)
+        await first.readTask?.value
+        first.selectRequest(1)
+        await first.readTask?.value
+        let actions = try #require(first.snapshot?.threadActions["17"])
+        first.summary = "Existing summary"
+        first.verdict = .approve
+        let line = HostedLineAnchor(oldPath: "é.swift", newPath: "é.swift", oldLine: nil, newLine: 1)
+        try #require(await first.saveDraft(body: "Existing draft", anchor: line))
+        first.beginThreadReply(to: actions)
+        let composer = try #require(first.threadReply)
+        await client.completeThreadWrite(with: .ambiguous)
+        let reply = "Exact **reply** e\u{301}\n"
+        #expect(!(await first.postThreadReply(reply, presented: composer)))
+        #expect(await client.threadWrites == [.reply(reply)])
+        #expect(first.needsReconciliation)
+        #expect(first.threadReply == nil)
+        #expect(first.replyRecoveries.first?.body.utf8.elementsEqual(reply.utf8) == true)
+        #expect(first.verdict == .approve)
+
+        let restarted = try makeSession(client: client, services: services)
+        await restarted.readTask?.value
+        await client.failNextSnapshot()
+        restarted.selectRequest(1)
+        await restarted.readTask?.value
+        #expect(restarted.replyRecoveries.first?.body.utf8.elementsEqual(reply.utf8) == true)
+        #expect(restarted.needsReconciliation)
+        #expect(!restarted.reconciled)
+        restarted.acknowledgeReconciliation()
+        restarted.beginThreadReply(to: actions)
+        #expect(restarted.threadReply == nil)
+        #expect(await client.threadWrites == [.reply(reply)])
+
+        restarted.refresh()
+        await restarted.readTask?.value
+        #expect(restarted.reconciled)
+        restarted.beginThreadReply(to: actions)
+        #expect(restarted.threadReply == nil)
+        #expect(await client.threadWrites == [.reply(reply)])
+        restarted.acknowledgeReconciliation()
+        #expect(!restarted.needsReconciliation)
+        #expect(restarted.replyRecoveries.first?.body.utf8.elementsEqual(reply.utf8) == true)
+        #expect(restarted.summary == "Existing summary")
+        #expect(restarted.drafts.map(\.body) == ["Existing draft"])
+        #expect(await client.threadWrites == [.reply(reply)])
+
+        restarted.beginThreadReply(to: actions)
+        let newComposer = try #require(restarted.threadReply)
+        #expect(await restarted.postThreadReply("Deliberate new reply", presented: newComposer))
+        #expect(await client.threadWrites == [.reply(reply), .reply("Deliberate new reply")])
+    }
+
+    @Test func keepsEachUncertainReplyInOrderAndClearsOnlyTheChosenCopy() async throws {
+        let client = SessionReviewClient()
+        let services = makeServices(client: client)
+        let first = try makeSession(client: client, services: services)
+        await first.readTask?.value
+        first.selectRequest(1)
+        await first.readTask?.value
+
+        let firstThread = try #require(first.snapshot?.threadActions["17"])
+        let secondThread = try #require(first.snapshot?.threadActions["25"])
+        first.beginThreadReply(to: firstThread)
+        let firstEditor = try #require(first.threadReply)
+        await client.completeThreadWrite(with: .ambiguous)
+        #expect(!(await first.postThreadReply("First copy", presented: firstEditor)))
+        let firstID = try #require(first.replyRecoveries.first?.id)
+
+        first.refresh()
+        await first.readTask?.value
+        try #require(first.reconciled)
+        first.acknowledgeReconciliation()
+        first.beginThreadReply(to: secondThread)
+        let secondEditor = try #require(first.threadReply)
+        await client.completeThreadWrite(with: .ambiguous)
+        #expect(!(await first.postThreadReply("Second copy", presented: secondEditor)))
+        let secondID = try #require(first.replyRecoveries.last?.id)
+        #expect(firstID != secondID)
+        #expect(await client.threadWrites == [.reply("First copy"), .reply("Second copy")])
+
+        let restarted = try makeSession(client: client, services: services)
+        await restarted.readTask?.value
+        restarted.selectRequest(1)
+        await restarted.readTask?.value
+        #expect(restarted.replyRecoveries.map(\.id) == [firstID, secondID])
+        #expect(restarted.replyRecoveries.map(\.target) == [firstThread.target, secondThread.target])
+        #expect(restarted.replyRecoveries.map(\.body) == ["First copy", "Second copy"])
+        try #require(restarted.reconciled)
+        restarted.clearReplyRecovery(firstID)
+        #expect(restarted.replyRecoveries.map(\.id) == [firstID, secondID])
+        restarted.acknowledgeReconciliation()
+
+        restarted.beginThreadReply(to: secondThread)
+        let thirdEditor = try #require(restarted.threadReply)
+        #expect(await restarted.postThreadReply("Successful new post", presented: thirdEditor))
+        #expect(restarted.replyRecoveries.map(\.id) == [firstID, secondID])
+        restarted.beginThreadReply(to: firstThread)
+        let fourthEditor = try #require(restarted.threadReply)
+        await client.completeThreadWrite(with: .permissionDenied)
+        #expect(!(await restarted.postThreadReply("Refused new post", presented: fourthEditor)))
+        #expect(restarted.replyRecoveries.map(\.id) == [firstID, secondID])
+        restarted.cancelThreadReply(fourthEditor)
+
+        restarted.clearReplyRecovery(firstID)
+        #expect(restarted.replyRecoveries.map(\.id) == [secondID])
+        #expect(restarted.replyRecoveries.map(\.body) == ["Second copy"])
+        #expect(await client.threadWrites == [
+            .reply("First copy"), .reply("Second copy"), .reply("Successful new post"), .reply("Refused new post"),
+        ])
+        restarted.refresh()
+        await restarted.readTask?.value
+        #expect(restarted.replyRecoveries.map(\.id) == [secondID])
+    }
+
+    @Test func threadWriteSharesGateAndConfirmedOutcomeSurvivesFailedRefresh() async throws {
+        let client = SessionReviewClient()
+        let services = makeServices(client: client)
+        let first = try makeSession(client: client, services: services)
+        let second = try makeSession(client: client, services: services)
+        for session in [first, second] {
+            await session.readTask?.value
+            session.selectRequest(1)
+            await session.readTask?.value
+            let actions = try #require(session.snapshot?.threadActions["17"])
+            try #require(session.canReply(to: actions))
+            session.beginThreadReply(to: actions)
+        }
+        let firstEditor = try #require(first.threadReply)
+        let secondEditor = try #require(second.threadReply)
+        let connection = try #require(first.connection)
+        let scope = HostedDraftScope(project: firstEditor.actions.target.project, accountID: connection.identity.id, number: 1)
+        let winningReply = "Winner e\u{301}\r\n"
+        let block = SessionReadBlock()
+        await client.holdThreadWrite(at: block)
+        let posting = Task { await first.postThreadReply(winningReply, presented: firstEditor) }
+        await block.waitUntilStarted()
+
+        let checkpoint = try? services.drafts.load(scope)
+        let copy = checkpoint?.replyRecoveries?.first
+        #expect(checkpoint?.uncertainty != nil)
+        #expect(copy?.id != nil)
+        #expect(copy?.id == checkpoint?.uncertainty)
+        #expect(copy?.target == firstEditor.actions.target)
+        #expect(copy?.body.utf8.elementsEqual(winningReply.utf8) == true)
+
+        #expect(!(await second.postThreadReply("Contender", presented: secondEditor)))
+        #expect(second.issue == .busy)
+        #expect(second.threadReply?.id == secondEditor.id)
+        #expect(await client.threadWrites == [.reply(winningReply)])
+
+        await client.failNextSnapshot()
+        await block.release()
+        #expect(await posting.value)
+        #expect(first.issue == .review(.transport))
+        #expect(first.threadOutcome == .replyPosted)
+        #expect(!first.needsReconciliation)
+        #expect(first.threadReply == nil)
+        #expect(!(await second.postThreadReply("Stale editor", presented: secondEditor)))
+        #expect(await client.threadWrites == [.reply(winningReply)])
+    }
+
+    @Test(arguments: ["root", "revision", "account", "closed", "storage", "forbidden"])
+    func threadReplyRetainsItsEditorWhenTheRequestOrWriteIsRefused(change: String) async throws {
+        let client = SessionReviewClient()
+        let services = makeServices(client: client)
+        let session = try makeSession(client: client, services: services)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        let actions = try #require(session.snapshot?.threadActions["17"])
+        session.beginThreadReply(to: actions)
+        let editor = try #require(session.threadReply)
+        defer {
+            if change == "storage" {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scratch.url.path)
+            }
+        }
+        switch change {
+        case "root": await client.changeThreadRoot()
+        case "revision": await client.advance()
+        case "account": await client.changeAccount()
+        case "closed": await client.setThreadRequestClosed()
+        case "storage":
+            try FileManager.default.createDirectory(at: scratch.url, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o500])
+            let account = try #require(session.connection)
+            let scope = HostedDraftScope(project: actions.target.project, accountID: account.identity.id, number: 1)
+            #expect(try services.drafts.load(scope).uncertainty == nil)
+        default: await client.completeThreadWrite(with: .permissionDenied)
+        }
+
+        #expect(!(await session.postThreadReply("Keep this text in the editor", presented: editor)))
+        #expect(session.threadReply?.id == editor.id)
+        #expect(!session.needsReconciliation)
+        #expect(await client.threadWrites == (change == "forbidden" ? [.reply("Keep this text in the editor")] : []))
+        if change == "storage" { #expect(session.issue == .draftStorage) }
+        if change == "forbidden" {
+            #expect(await session.postThreadReply("Corrected reply", presented: editor))
+            #expect(await client.threadWrites == [.reply("Keep this text in the editor"), .reply("Corrected reply")])
+        }
+    }
+
+    @Test func resolutionStateChangeRefusesTheDisplayedAction() async throws {
+        let client = SessionReviewClient()
+        let session = try makeSession(client: client)
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        let actions = try #require(session.snapshot?.threadActions["17"])
+        #expect(session.canSetThreadResolved(true, on: actions))
+        await client.setThreadResolved(true)
+
+        #expect(!(await session.setThreadResolved(true, on: actions)))
+        #expect(await client.threadWrites.isEmpty)
+        session.refresh()
+        await session.readTask?.value
+        let refreshed = try #require(session.snapshot?.threadActions["17"])
+        #expect(session.canSetThreadResolved(false, on: refreshed))
+        #expect(await session.setThreadResolved(false, on: refreshed))
+        #expect(await client.threadWrites == [.setResolved(false)])
+        #expect(session.threadOutcome == .reopened)
+        #expect(session.resolutionAttempt == nil)
+        #expect(!session.needsReconciliation)
+    }
+
+    @Test(arguments: [false, true]) func uncertainResolutionKeepsItsExactAttemptUntilAcknowledged(desired: Bool) async throws {
+        let client = SessionReviewClient()
+        await client.setThreadResolved(!desired)
+        let services = makeServices(client: client)
+        let first = try makeSession(client: client, services: services)
+        await first.readTask?.value
+        first.selectRequest(1)
+        await first.readTask?.value
+        let actions = try #require(first.snapshot?.threadActions["17"])
+        let connection = try #require(first.connection)
+        let scope = HostedDraftScope(project: actions.target.project, accountID: connection.identity.id, number: 1)
+        await client.completeThreadWrite(with: .ambiguous)
+        #expect(!(await first.setThreadResolved(desired, on: actions)))
+        #expect(first.threadOutcome == nil)
+        #expect(await client.threadWrites == [.setResolved(desired)])
+        let record = try services.drafts.load(scope)
+        let attempt = try #require(record.resolutionAttempt)
+        #expect(attempt.target == actions.target)
+        #expect(attempt.desired == desired)
+        #expect(attempt.id == record.uncertainty)
+
+        let restarted = try makeSession(client: client, services: services)
+        await restarted.readTask?.value
+        await client.setIdentityOffline(true)
+        restarted.selectRequest(1)
+        await restarted.readTask?.value
+        #expect(restarted.resolutionAttempt == attempt)
+        #expect(restarted.needsReconciliation)
+        #expect(!restarted.reconciled)
+        restarted.acknowledgeReconciliation()
+        #expect(restarted.resolutionAttempt == attempt)
+
+        await client.setIdentityOffline(false)
+        restarted.refresh()
+        await restarted.readTask?.value
+        #expect(restarted.resolutionAttempt == attempt)
+        #expect(restarted.reconciled)
+        restarted.acknowledgeReconciliation()
+        #expect(restarted.resolutionAttempt == nil)
+        #expect(!restarted.needsReconciliation)
+        let cleared = try services.drafts.load(scope)
+        #expect(cleared.resolutionAttempt == nil)
+        #expect(cleared.uncertainty == nil)
+        #expect(await client.threadWrites == [.setResolved(desired)])
+    }
+
+    @Test func unreadableRecoveryRemainsVisibleWhenIdentityIsOffline() async throws {
+        let client = SessionReviewClient()
+        let services = makeServices(client: client)
+        let session = try makeSession(client: client, services: services)
+        await session.readTask?.value
+        let project = try #require(session.project)
+        let connection = try #require(session.connection)
+        let scope = HostedDraftScope(project: project, accountID: connection.identity.id, number: 1)
+        try services.drafts.save(HostedDraftRecord(), for: scope)
+        let saved = try #require(FileManager.default.contentsOfDirectory(at: scratch.url,
+            includingPropertiesForKeys: nil).first)
+        try Data("{".utf8).write(to: saved)
+
+        await client.setIdentityOffline(true)
+        session.selectRequest(1)
+        await session.readTask?.value
+
+        #expect(session.issue == .draftStorage)
+        #expect(await client.offlineIdentityChecks == 1)
+        #expect(!session.canEdit)
+    }
+
+    @Test func staleReplyContextCannotCloseTheNewEditor() async throws {
+        let session = try makeSession(client: SessionReviewClient())
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        let actions = try #require(session.snapshot?.threadActions["17"])
+        session.beginThreadReply(to: actions)
+        let oldEditor = try #require(session.threadReply)
+        session.cancelThreadReply(oldEditor)
+
+        session.beginThreadReply(to: actions)
+        let newEditor = try #require(session.threadReply)
+        #expect(newEditor.id != oldEditor.id)
+        session.cancelThreadReply(oldEditor)
+        #expect(session.threadReply?.id == newEditor.id)
+        session.cancelThreadReply(newEditor)
+        #expect(session.threadReply == nil)
+    }
+
+    @Test func olderDraftRecordDecodesWithoutReplyRecovery() throws {
+        let data = Data(#"{"drafts":[{"id":"earlier","body":"Existing **draft** e\u0301"}],"summary":"Existing e\u0301 summary"}"#.utf8)
+        let record = try JSONDecoder().decode(HostedDraftRecord.self, from: data)
+        #expect(record.drafts.first?.body.utf8.elementsEqual("Existing **draft** e\u{301}".utf8) == true)
+        #expect(record.summary.utf8.elementsEqual("Existing e\u{301} summary".utf8))
+        #expect(record.replyRecoveries == nil)
+        #expect(record.resolutionAttempt == nil)
+    }
+
     @Test func unsettledSummaryKeepsItsRequestUntilResolved() async throws {
         let client = SessionReviewClient()
         let session = try makeSession(client: client)
@@ -831,6 +1155,16 @@ struct HostedReviewSessionTests {
             await session.readTask?.value
             session.selectRequest(1)
             await session.readTask?.value
+            session.beginThreadReply(to: try #require(session.snapshot?.threadActions["17"]))
+            let reply = try #require(session.threadReply)
+            store.leaveHostedReview()
+            store.openInPlace(replacement.url)
+            store.close()
+            #expect(store.root == initialRoot)
+            #expect(store.hostedReview === session)
+            #expect(!store.isClosed)
+            #expect(session.issue == .replyEditorOpen)
+            session.cancelThreadReply(reply)
             let project = try #require(session.project)
             let account = try #require(session.connection)
             let scope = HostedDraftScope(project: project, accountID: account.identity.id, number: 1)
@@ -938,6 +1272,15 @@ private actor SessionReviewClient: HostedReviewClient {
     private var openNumbers = [1, 2]
     private var supportsSummary = true
     private var draftSaveError: HostedReviewError?
+    private var threadWriteError: HostedReviewError?
+    private var threadWriteBlock: SessionReadBlock?
+    private var threadRoot = 17
+    private var threadResolved = false
+    private var threadRequestOpen = true
+    private var activeAccount = SessionReviewClient.account
+    private var identityIsOffline = false
+    private(set) var offlineIdentityChecks = 0
+    private(set) var threadWrites: [HostedThreadOperation] = []
     private(set) var submissions: [Submission] = []
 
     init(provider: HostedProvider = .gitHub) { self.provider = provider }
@@ -954,7 +1297,21 @@ private actor SessionReviewClient: HostedReviewClient {
     func setSupportsSummary(_ value: Bool) { supportsSummary = value }
     func failDraftSave(_ error: HostedReviewError) { draftSaveError = error }
 
-    func identity() async throws -> HostedIdentity { Self.account }
+    func completeThreadWrite(with error: HostedReviewError) { threadWriteError = error }
+    func holdThreadWrite(at block: SessionReadBlock) { threadWriteBlock = block }
+    func changeThreadRoot() { threadRoot += 1 }
+    func setThreadResolved(_ value: Bool) { threadResolved = value }
+    func setThreadRequestClosed() { threadRequestOpen = false }
+    func changeAccount() { activeAccount = HostedIdentity(id: "other", username: "other") }
+
+    func setIdentityOffline(_ offline: Bool) { identityIsOffline = offline }
+    func identity() async throws -> HostedIdentity {
+        if identityIsOffline {
+            offlineIdentityChecks += 1
+            throw HostedReviewError.transport
+        }
+        return activeAccount
+    }
 
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] { pending }
 
@@ -983,7 +1340,27 @@ private actor SessionReviewClient: HostedReviewClient {
             } + [
                 HostedFile(oldPath: nil, newPath: "Added.swift", kind: .added, patch: "@@ -0,0 +1 @@\n+new"),
                 HostedFile(oldPath: "Deleted.swift", newPath: nil, kind: .deleted, patch: "@@ -1 +0,0 @@\n-old")
-            ], discussions: [], verdicts: [.comment, .approve], filesIncomplete: false, supportsSummary: supportsSummary)
+            ], discussions: [], verdicts: [.comment, .approve], filesIncomplete: false, supportsSummary: supportsSummary,
+            threadActions: ["17": HostedThreadActions(
+                target: .init(project: project, number: number, id: .gitHub(rootCommentID: threadRoot)),
+                resolution: .init(gitHubThreadID: "graph-thread", isResolved: threadResolved,
+                                  canResolve: !threadResolved, canReopen: threadResolved)),
+                "25": HostedThreadActions(
+                    target: .init(project: project, number: number, id: .gitHub(rootCommentID: 25)),
+                    resolution: nil)])
+    }
+
+    func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {
+        threadWrites.append(operation)
+        if let block = threadWriteBlock {
+            threadWriteBlock = nil
+            await block.hold()
+        }
+        if let error = threadWriteError {
+            threadWriteError = nil
+            throw error
+        }
+        if case let .setResolved(value) = operation { threadResolved = value }
     }
 
     func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
@@ -1010,6 +1387,6 @@ private actor SessionReviewClient: HostedReviewClient {
 
     private func request(_ number: Int, in project: HostedProject) -> HostedRequest {
         HostedRequest(number: number, title: "Review \(number)", author: "author", sourceBranch: "feature",
-                      targetBranch: "main", isDraft: false, isOpen: true, webURL: project.baseURL)
+                      targetBranch: "main", isDraft: false, isOpen: threadRequestOpen, webURL: project.baseURL)
     }
 }

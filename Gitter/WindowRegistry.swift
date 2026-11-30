@@ -49,6 +49,7 @@ final class WindowRegistry {
     /// Where the stores and the list keep what they remember: `.standard` in the app (`AppModel`),
     /// a scratch suite under test.
     @ObservationIgnored let defaults: UserDefaults
+    private let stashVisibility: StashVisibility
 
     /// Whether the open-repositories list is written at all.
     @ObservationIgnored let recordsOpenList: Bool
@@ -121,6 +122,7 @@ final class WindowRegistry {
         commandLog: any CommandLog = NoCommandLog(), eventLog: EventLog = .none
     ) {
         self.defaults = defaults
+        stashVisibility = StashVisibility(defaults: defaults)
         self.recordsOpenList = recordsOpenList
         self.hiddenWindows = hiddenWindows
         self.commandLog = commandLog
@@ -134,7 +136,8 @@ final class WindowRegistry {
     /// registry's `commandLog`.
     func makeStore(backend: RepositoryStore.Backend? = nil) -> RepositoryStore {
         let store = RepositoryStore(
-            backend: backend ?? CLIGitBackend(commandLog: commandLog), defaults: defaults, eventLog: eventLog)
+            backend: backend ?? CLIGitBackend(commandLog: commandLog), defaults: defaults, eventLog: eventLog,
+            stashVisibility: stashVisibility)
         store.registry = self
         store.onRootChange = { [weak self, weak store] old, new in
             guard let self, let store else { return }
@@ -282,7 +285,7 @@ final class WindowRegistry {
             original: window.delegate,
             shouldHide: { [weak self, weak window] in
                 guard let self, let window, let store = self.store(in: window) else { return false }
-                return !store.isHostedReviewWriting && store.hostedReview?.isDraftEditorOpen != true
+                return !store.isHostedReviewWriting && store.hostedReview?.hasOpenEditor != true
                     && store.hostedReview?.hasUnsettledSummary != true
                     && store.hostedReview?.requestLink == nil
                     && (store.isRetainedForLocalQuit || Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide)
@@ -461,6 +464,7 @@ final class WindowRegistry {
             // `laneMessagesToRead`, which is all the call-off compares, so it never tells one.)
             store.noteLaneMessagesTold()
             let eventLog = store.eventLog
+            // `repositoryResult` redacts the detail before adding the repository name.
             hiddenWindows.alert(text) { [weak self, weak store] choice in
                 let button = choice == .show ? RemoteWording.closedWindowShow : RemoteWording.closedWindowClose
                 eventLog.write("alert \"\(RemoteWording.closedWindowFailedTitle)\": \(text) → \(button)")

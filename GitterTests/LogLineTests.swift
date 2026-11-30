@@ -129,6 +129,16 @@ import Testing
         #expect(line.contains("origin https://example.invalid/x.git → ok"), "\(line)")
     }
 
+    @Test func coloredFailedCommandStderrIsRedactedBeforeLogEscaping() {
+        let entry = CommandLogEntry(
+            started: Date(), duration: .zero, directory: URL(fileURLWithPath: "/tmp/repo"),
+            rawArguments: ["fetch"], outcome: .exitCode(1),
+            rawStderr: "fatal: \u{1B}[31mhttps://alice:synthetic-marker@example.invalid/r\u{1B}[0m denied")
+        let line = LogLine.entry(entry)
+        #expect(!line.contains("synthetic-marker"))
+        #expect(line.hasSuffix("\n    fatal: \\u{1B}[31mhttps://example.invalid/r\\u{1B}[0m denied"))
+    }
+
     @Test func everyOutcomeHasItsWords() {
         func words(_ outcome: CommandLogEntry.Outcome) -> String {
             let entry = CommandLogEntry(
