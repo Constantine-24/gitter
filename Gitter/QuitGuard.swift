@@ -17,11 +17,9 @@ import AppKit
 /// | fetch, automatic fetch, pull (its fetch) | stops it and quits when the lane frees — at most `readStopBound` (the runner's escalation ends git within about two grace periods) |
 /// | push, publish, force push, delete on a remote | asks: **Wait** (default) lets it finish — stopping every read on any lane — then quits, unless a lane that had a write has ended since the quit was asked with a banner, a sheet or a notice with a warning in it, which is then left on screen and the quit called off; and unless it is still running after `waitBound`, when the quit is called off with a banner saying so; **Stop and Quit** stops it and quits when the lane frees; **Don't Quit** calls the quit off |
 ///
-/// "Since the quit was asked", not "since Wait was clicked": the write can end — rejected, say —
-/// while the alert is still up, and its banner is then just as unread (Task 11's review: a
-/// rejected push under the alert, then Wait, quit with the banner unread). What is compared is
-/// `RepositoryStore.laneMessagesToRead`, a count of lane endings the user has to read, taken
-/// before the alert goes up — not the banner's text, which can repeat word for word.
+/// A write running when Quit is requested keeps its receipt by store and lane token. The write
+/// may finish under a question and hand its lane to a verification fetch. Draft decisions and
+/// Don't Quit preserve the result, and Wait checks it before stopping reads and as work finishes.
 ///
 /// Once the user has decided to quit (every row but "Don't Quit"), `beginTerminating()` stops
 /// anything new from starting on the lane — the automatic fetch, a pull's merge, a cancelled
@@ -35,14 +33,14 @@ import AppKit
 ///
 /// A window closed while its store writes is hidden, not closed (E3 Task 5): the question fronts it
 /// (`frontWindowToAsk`), and a hidden store's failure under Wait is told by its own hidden ending's
-/// alert, not a second time by the call-off — whether that alert is answered before or after Wait
-/// (`callingOff`, `hasWindow`).
+/// alert. The receipt's message count prevents a second alert if the original alert already
+/// reported the result before the window closed.
 ///
 /// **Drafts first** (Task 7): before any of this, drafts with changes in any window are asked
 /// about once, counted across every window (`changedDraftCount`): Cancel calls the quit off,
 /// Discard and Quit lets the lanes decide as in the table, on the same held reply and against
-/// the lanes as they were at the quit; nothing drops the drafts but the quit itself, so a
-/// call-off after it keeps them.
+/// the lanes as they were at the quit. Discard and Quit leaves the drafts in their windows until
+/// termination actually proceeds.
 ///
 /// **Not covered:** a SIGTERM (`kill`, a logout that force-quits) never reaches
 /// `applicationShouldTerminate`, and git is left running as before. A confirmed clipboard apply specifically
@@ -127,9 +125,7 @@ enum QuitGuard {
         stores.filter { !$0.isClosed }.reduce(0) { $0 + $1.changedDraftPaths.count }
     }
 
-    /// What every store's lane was when the quit was asked (⌘Q), before any question: the drafts
-    /// question's answer is compared against it, so "since the quit was asked" stays true however
-    /// long that question was up (fix round 1, I3).
+    /// Message-count baseline for guard callers without the token-specific `LocalQuitRequest`.
     struct AskedLanes: Equatable {
         /// Per store, whether its lane ran a write.
         let writes: [Bool]
@@ -145,14 +141,11 @@ enum QuitGuard {
         var countsForWrites: [Int?] { zip(writes, messages).map { $0 ? $1 : nil } }
     }
 
-    /// Set once the drafts question is answered Discard and Quit, until the quit ends: the drafts
-    /// die with the process, so nothing drops them before the quit is certain — a call-off (Don't
-    /// Quit, Wait called off) keeps every one (fix round 1, I2).
-    private(set) static var draftsAccepted = false
+    private static var storesInDraftQuit: Set<ObjectIdentifier> = []
 
-    /// Whether a quit under way has the user's Discard and Quit for every draft: a hidden window
-    /// whose work ends meanwhile closes without asking again (`WindowRegistry`).
-    static var quitTakesTheDrafts: Bool { draftsAccepted && QuitFlow.isUnderWay }
+    static func retainsDrafts(of store: RepositoryStore) -> Bool {
+        storesInDraftQuit.contains(ObjectIdentifier(store)) && !store.changedDraftPaths.isEmpty
+    }
 
     /// The answer to `applicationShouldTerminate`, over every store a quit takes with it
     /// (`AppModel.quitStores()`). Every path that answers false tells `QuitFlow` the quit has
@@ -163,8 +156,9 @@ enum QuitGuard {
     /// an unsaved document. Cancel calls the quit off; Discard and Quit goes on to the lanes as
     /// below, on the same held reply, against the lanes as they were when the quit was asked; the
     /// drafts are dropped by nothing but the quit itself.
-    static func shouldTerminate(_ stores: [RepositoryStore]) -> NSApplication.TerminateReply {
-        draftsAccepted = false
+    static func shouldTerminate(
+        _ stores: [RepositoryStore], request: LocalQuitRequest? = nil
+    ) -> NSApplication.TerminateReply {
         if refuseWhileApplyingClipboardPatch(stores) || refuseWhileWritingHostedReview(stores)
             || refuseWhileEditingHostedDraft(stores) || refuseWhileEditingHostedSummary(stores) {
             return .terminateCancel
@@ -173,25 +167,28 @@ enum QuitGuard {
         let drafts = changedDraftCount(stores)
         guard drafts == 0 else {
             log("quit: \(drafts) conflicted file(s) with changes, asking")
-            askAboutDrafts(drafts, stores: stores, asked: asked)
+            storesInDraftQuit = Set(stores.map(ObjectIdentifier.init))
+            askAboutDrafts(drafts, stores: stores, asked: asked, request: request)
             return .terminateLater
         }
-        return decideLanes(stores, askedAtQuit: nil)
+        return decideLanes(stores, askedAtQuit: nil, request: request)
     }
 
     /// The lanes' part of the quit (the table above). `askedAtQuit`: the reply is already
     /// `.terminateLater` — after the drafts question — so quitting now is a reply of true too,
-    /// and the lanes are judged against what they were at the quit: a write running then that has
-    /// ended since with something to read calls the quit off, its banner left on screen, as
-    /// Wait's call-off does; a write running then is counted as asked about.
+    /// and the original write can call Quit off with its captured receipt. The snapshot supplies
+    /// the earlier lane counts when the caller has no request.
     @discardableResult
-    private static func decideLanes(_ stores: [RepositoryStore], askedAtQuit: AskedLanes?) -> NSApplication.TerminateReply {
+    private static func decideLanes(
+        _ stores: [RepositoryStore], askedAtQuit: AskedLanes?, request: LocalQuitRequest?
+    ) -> NSApplication.TerminateReply {
         let replyPending = askedAtQuit != nil
         if refuseWhileApplyingClipboardPatch(stores, replyPending: replyPending)
             || refuseWhileWritingHostedReview(stores, replyPending: replyPending)
             || refuseWhileEditingHostedDraft(stores, replyPending: replyPending)
             || refuseWhileEditingHostedSummary(stores, replyPending: replyPending) { return .terminateCancel }
-        if let askedAtQuit,
+        if replyPending, refuseForCompletedWrites(request, replyPending: true) { return .terminateCancel }
+        if request == nil, let askedAtQuit,
             let calling = callingOff(
                 stores, before: askedAtQuit.countsForWrites, hasWindow: { hasWindow($0, in: AppModel.windows) })
         {
@@ -232,7 +229,7 @@ enum QuitGuard {
             let writes = askedAtQuit.map { zip($0.writes, now.writes).map { $0 || $1 } } ?? now.writes
             ask(
                 about: activity, of: stores[index], stores: stores, writesAsked: writes,
-                messagesBefore: (askedAtQuit ?? now).messages)
+                messagesBefore: (askedAtQuit ?? now).messages, request: request)
             return .terminateLater
         }
     }
@@ -292,7 +289,9 @@ enum QuitGuard {
     /// The drafts question (`ConflictWording.closeQuestion`, Cancel / Discard and Quit): on the
     /// window of the first store with changed drafts when it is on screen, app-modal otherwise.
     /// Answered in its completion, synchronously — while the quit is held no `Task` may run.
-    private static func askAboutDrafts(_ count: Int, stores: [RepositoryStore], asked: AskedLanes) {
+    private static func askAboutDrafts(
+        _ count: Int, stores: [RepositoryStore], asked: AskedLanes, request: LocalQuitRequest?
+    ) {
         let alert = HiddenWindowEnvironment.makeCloseQuestion(count, discard: ConflictWording.discardAndQuit)
         let window = stores.first { !$0.isClosed && !$0.changedDraftPaths.isEmpty }
             .flatMap { AppModel.windows.window(of: $0) }
@@ -304,12 +303,11 @@ enum QuitGuard {
                 "quit drafts question: \(discard ? ConflictWording.discardAndQuit : ConflictWording.cancel)")
             guard discard else {
                 log("quit: Cancel, the drafts are kept")
-                callOff()
+                callOff(reportingWritesFrom: request)
                 return
             }
             log("quit: Discard and Quit")
-            draftsAccepted = true
-            decideLanes(stores, askedAtQuit: asked)
+            decideLanes(stores, askedAtQuit: asked, request: request)
         }
     }
 
@@ -342,7 +340,7 @@ enum QuitGuard {
 
     private static func ask(
         about activity: RemoteActivity, of writing: RepositoryStore, stores: [RepositoryStore],
-        writesAsked: [Bool], messagesBefore: [Int]
+        writesAsked: [Bool], messagesBefore: [Int], request: LocalQuitRequest?
     ) {
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -360,9 +358,11 @@ enum QuitGuard {
             switch Self.answer(response, toldTo: eventLog) {
             case .wait:
                 log("quit: Wait")
+                if refuseForCompletedWrites(request, replyPending: true) { return }
                 let compared = beginWaiting(stores, writesAsked: writesAsked, messagesBefore: messagesBefore)
                 replyWhenLanesFree(
-                    stores, bound: waitBound, atTheBound: .callOff, callOffIfToldSince: compared)
+                    stores, bound: waitBound, atTheBound: .callOff,
+                    callOffIfToldSince: request == nil ? compared : nil, request: request)
             case .stopAndQuit:
                 log("quit: Stop and Quit")
                 for store in stores {
@@ -374,7 +374,7 @@ enum QuitGuard {
                     callOffIfToldSince: nil)
             case .dontQuit:
                 log("quit: Don't Quit")
-                callOff()
+                callOff(reportingWritesFrom: request)
             }
         }
         // As a sheet on the window showing the store with the write (or on the sheet it already
@@ -403,14 +403,11 @@ enum QuitGuard {
     /// Replies to the pending terminate once every lane is free — or, once `bound` has passed with
     /// a lane still busy, as `atTheBound` says.
     ///
-    /// `callOffIfToldSince` is each store's `laneMessagesToRead` as it was when the quit was asked:
-    /// if a store's lane has ended since with something to read (the push failed, the server
-    /// refused it, it pushed but could not set the upstream), the quit is called off so that the
-    /// user reads it — checked per store, as soon as that store's lane is free. A write that failed
-    /// while nobody was looking is exactly the silent loss this type exists to prevent.
+    /// Wait checks the original write receipts, even when a verification fetch has taken the lane.
+    /// `callOffIfToldSince` compares message counts for a caller without a quit request.
     private static func replyWhenLanesFree(
         _ stores: [RepositoryStore], bound: Duration, atTheBound: AtTheBound,
-        callOffIfToldSince before: [Int?]?
+        callOffIfToldSince before: [Int?]?, request: LocalQuitRequest? = nil
     ) {
         // Polled from a run-loop timer in the common modes, not from a Task: while the quit is
         // held AppKit spins the run loop in its modal-panel mode, and a timer there fires even if
@@ -419,38 +416,50 @@ enum QuitGuard {
         // then what quits).
         let started = ContinuousClock.now
         let timer = Timer(timeInterval: 0.05, repeats: true) { timer in
-            let replied = MainActor.assumeIsolated { () -> Bool in
+            let finish = MainActor.assumeIsolated { () -> (@MainActor @Sendable () -> Void)? in
                 let waited = ContinuousClock.now - started
+                if let refuse = completedWriteRefusal(request, replyPending: true) {
+                    return {
+                        for store in stores { store.endTerminating() }
+                        refuse()
+                    }
+                }
                 if let before,
                     let calling = callingOff(stores, before: before, hasWindow: { hasWindow($0, in: AppModel.windows) })
                 {
-                    log(
-                        "quit: called off, the lane ended with something to read: "
-                            + (calling.store.lastLaneMessageToRead ?? "?"))
-                    for store in stores { store.endTerminating() }
-                    callOff()
-                    if let text = calling.windowlessAlert { tell(text) }
-                    return true
+                    return {
+                        log(
+                            "quit: called off, the lane ended with something to read: "
+                                + (calling.store.lastLaneMessageToRead ?? "?"))
+                        for store in stores { store.endTerminating() }
+                        callOff()
+                        if let text = calling.windowlessAlert { tell(text) }
+                    }
                 }
-                let busy = stores.compactMap { store in store.remoteActivity.map { (store, $0) } }
-                if !busy.isEmpty {
-                    guard waited > bound else { return false }
-                    switch atTheBound {
-                    case .quitAnyway:
+                guard stores.contains(where: { $0.remoteActivity != nil }) else {
+                    return {
+                        log("quit: the lane is free after \(waited), quitting")
+                        quit()
+                    }
+                }
+                guard waited > bound else { return nil }
+                switch atTheBound {
+                case .quitAnyway:
+                    return {
                         log("quit: the lane did not free within \(bound); quitting anyway")
                         quit()
-                    case .callOff:
+                    }
+                case .callOff:
+                    return {
                         log("quit: the lane did not free within \(bound); calling the quit off")
                         gaveUpWaiting(stores, after: bound)
                         callOff()
                     }
-                    return true
                 }
-                log("quit: the lane is free after \(waited), quitting")
-                quit()
-                return true
             }
-            if replied { timer.invalidate() }
+            guard let finish else { return }
+            timer.invalidate()
+            MainActor.assumeIsolated { finish() }
         }
         RunLoop.main.add(timer, forMode: .common)
     }
@@ -524,26 +533,35 @@ enum QuitGuard {
         registry.window(of: store) != nil || store.laneMessagesTold == store.laneMessagesToRead
     }
 
-    /// The ordinary request can still cancel before delivery, or return terminateCancel to the delegate.
-    /// Its Apple Events are held, but there is no deferred AppKit reply to send.
-    static func refuseForCompletedWrites(_ request: LocalQuitRequest) -> Bool {
-        let writes = request.writesNeedingAttention
-        guard !writes.isEmpty else { return false }
-        let messages = writes.compactMap { write -> String? in
-            let store = write.store
-            guard store.laneMessagesTold != write.messageCount else { return nil }
-            let repository = store.root?.lastPathComponent
-            let registry = store.registry ?? request.environment.registry ?? AppModel.windows
-            guard registry.window(of: store) != nil else {
-                return RemoteWording.quitCalledOffInClosedWindow(repository: repository, told: write.detail)
-            }
-            guard !store.isHidden, !showsWriteResult(write.detail, in: store) else { return nil }
-            return RemoteWording.repositoryResult(write.detail, repository: repository)
-        }
-        log("quit: called off, a remote write ended with something to read before AppKit decided")
-        calledOff(reply: { _ in })
-        if !messages.isEmpty { tell(messages.joined(separator: "\n\n")) }
+    static func refuseForCompletedWrites(_ request: LocalQuitRequest?, replyPending: Bool = false) -> Bool {
+        guard let refuse = completedWriteRefusal(request, replyPending: replyPending) else { return false }
+        refuse()
         return true
+    }
+
+    private static func completedWriteRefusal(
+        _ request: LocalQuitRequest?, replyPending: Bool
+    ) -> (@MainActor @Sendable () -> Void)? {
+        guard let request else { return nil }
+        let writes = request.writesNeedingAttention
+        guard !writes.isEmpty else { return nil }
+        return {
+            log("quit: called off, a remote write ended with something to read")
+            // Releasing the quit can resume verification and change which results stay visible.
+            calledOff(reply: replyPending ? replyToAppKit : { _ in })
+            let messages = writes.compactMap { write -> String? in
+                let store = write.store
+                guard store.laneMessagesTold != write.messageCount else { return nil }
+                let repository = store.root?.lastPathComponent
+                let registry = store.registry ?? request.environment.registry ?? AppModel.windows
+                guard registry.window(of: store) != nil else {
+                    return RemoteWording.quitCalledOffInClosedWindow(repository: repository, told: write.detail)
+                }
+                guard !store.isHidden, !showsWriteResult(write.detail, in: store) else { return nil }
+                return RemoteWording.repositoryResult(write.detail, repository: repository)
+            }
+            if !messages.isEmpty { tell(messages.joined(separator: "\n\n")) }
+        }
     }
 
     private static func showsWriteResult(_ detail: String, in store: RepositoryStore) -> Bool {
@@ -590,24 +608,25 @@ enum QuitGuard {
     /// `reply(true)`): the window registry's closes are part of it from here, and every held quit
     /// event is answered 0 — before the reply, after which the process may end (A2b).
     static func wentAhead(reply: (Bool) -> Void) {
+        storesInDraftQuit.removeAll()
         AppModel.windows.beginAppTermination()
         QuitFlow.answerHeldQuitEvents(quitting: true)
         reply(true)
     }
 
-    private static func callOff() {
+    private static func callOff(reportingWritesFrom request: LocalQuitRequest? = nil) {
+        if refuseForCompletedWrites(request, replyPending: true) { return }
         calledOff(reply: replyToAppKit)
     }
 
     /// Answer held Quit Apple Events with userCanceledErr (−128) and clear this attempt.
     /// A caller that previously returned terminateLater supplies the deferred AppKit reply.
     static func calledOff(reply: (Bool) -> Void) {
-        // The drafts the user agreed to lose with the quit are kept: it is not happening.
-        draftsAccepted = false
+        storesInDraftQuit.removeAll()
         AppModel.windows.endAppTermination()
+        QuitFlow.quitEnded()
         QuitFlow.answerHeldQuitEvents(quitting: false)
         reply(false)
-        QuitFlow.quitEnded()
     }
 
     /// The live reply to a `.terminateLater`; the tests pass their own to `wentAhead` and

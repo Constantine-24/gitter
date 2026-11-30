@@ -26,8 +26,9 @@ import Observation
 /// write on its lane or a local change (`closeDecision`) hides it (`hide`): ordered out, its
 /// repository off the list, the store marked `isHidden` but not closed. An open of its repository
 /// fronts it again, and every way it comes back clears that (`cameBack`, from its
-/// `didBecomeKeyNotification`). If its work ends while it is still hidden, the window is closed for
-/// real — or, when the work ended with something to read, an alert says so first (`HiddenEnding`).
+/// `didBecomeKeyNotification`). When hidden work ends, the window normally closes for real after
+/// any result alert (`HiddenEnding`). A pending draft Quit keeps the window and its changed drafts
+/// available through the same open route. A separate Discard and Close confirmation can still close it.
 /// What is done to the window goes through `hiddenWindows` (`HiddenWindowEnvironment`), recorded in
 /// tests.
 ///
@@ -107,7 +108,8 @@ final class WindowRegistry {
 
     private struct HiddenAt {
         let serial: Int
-        let reading: HiddenReading
+        // The serial outlives the one-shot reading while a close alert can still answer.
+        var reading: HiddenReading?
     }
 
     private struct WeakWindow {
@@ -404,11 +406,12 @@ final class WindowRegistry {
         hidden[key] = HiddenAt(serial: serial, reading: HiddenReading(store))
         whenFree(store, busy: { [weak self] store in
             // A store shown again, closed, or hidden again since is this hide's no more: stop.
-            guard let self, self.hidden[key]?.serial == serial, store.isHidden, !store.isClosed else { return false }
+            guard let self, let at = self.hidden[key], at.serial == serial, at.reading != nil else { return false }
             return store.isRetainedForLocalQuit || Self.closeDecision(remoteActivity: store.remoteActivity, isMutating: store.isMutating) == .hide
         }) { [weak self] store in
-            guard let self, let at = self.hidden[key], at.serial == serial, store.isHidden, !store.isClosed else { return }
-            self.workEnded(store, hiddenAt: at)
+            guard let self, let at = self.hidden[key], at.serial == serial, let reading = at.reading else { return }
+            self.hidden[key]?.reading = nil
+            self.workEnded(store, serial: serial, reading: reading)
         }
     }
 
@@ -444,14 +447,14 @@ final class WindowRegistry {
 
     /// The work of hidden `store` has ended: its window is closed for real, or the alert comes
     /// first with what it has to read (`HiddenEnding`). Show brings the window back with its
-    /// banner; Close closes it for real — if it is still this hide's (not shown again since).
-    private func workEnded(_ store: RepositoryStore, hiddenAt at: HiddenAt) {
-        hidden[ObjectIdentifier(store)] = nil
+    /// banner. Close runs the same draft check as an automatic close, for this hide only.
+    private func workEnded(_ store: RepositoryStore, serial: Int, reading: HiddenReading) {
+        let key = ObjectIdentifier(store)
         let ending = HiddenEnding.decide(
-            repository: store.root?.lastPathComponent, atHide: at.reading, now: HiddenReading(store))
+            repository: store.root?.lastPathComponent, atHide: reading, now: HiddenReading(store))
         switch ending {
         case .close:
-            closeHiddenForReal(store)
+            closeHiddenForReal(store, serial: serial)
         case .alert(let text):
             // Told here: a held quit's call-off says it no second time (`QuitGuard.hasWindow`).
             // (A local change's ending — a failure, a stop, the staged revert — never moves
@@ -461,34 +464,26 @@ final class WindowRegistry {
             hiddenWindows.alert(text) { [weak self, weak store] choice in
                 let button = choice == .show ? RemoteWording.closedWindowShow : RemoteWording.closedWindowClose
                 eventLog.write("alert \"\(RemoteWording.closedWindowFailedTitle)\": \(text) → \(button)")
-                guard let self, let store, !store.isClosed else { return }
+                guard let self, let store, self.hidden[key]?.serial == serial else { return }
                 switch choice {
                 case .show: self.show(store)
-                case .close:
-                    // Shown again while the alert was up (or hidden again since): it is on screen,
-                    // or watched by its newer hide.
-                    guard store.isHidden, self.hidden[ObjectIdentifier(store)] == nil else { return }
-                    self.closeHiddenForReal(store)
+                case .close: self.closeHiddenForReal(store, serial: serial)
                 }
             }
         }
     }
 
-    /// The final close of hidden `store`'s window — its work ended with nothing to read, or its
-    /// alert's Close: asked about first when the store holds drafts with changes (Task 7), as an
-    /// app-modal question, the window being out of sight. Discard and Close closes it for real;
-    /// Cancel brings it back, since nothing watches a hidden window any more and it would never
-    /// come back by itself. Nothing for a store shown again, or hidden again, while it was asked.
-    private func closeHiddenForReal(_ store: RepositoryStore) {
-        // Under a held quit whose drafts question was answered Discard and Quit, the drafts go
-        // with the quit: not asked about again (fix round 1, I2).
-        if QuitGuard.quitTakesTheDrafts {
-            closeForReal(store)
+    /// When hidden work ends or its result alert answers Close, the pending draft Quit can keep
+    /// the window available. Otherwise changed drafts get their own app-modal question. Discard
+    /// and Close closes this hide's window for real. Cancel brings it back.
+    private func closeHiddenForReal(_ store: RepositoryStore, serial: Int) {
+        if QuitGuard.retainsDrafts(of: store) {
+            store.eventLog.write("hidden window kept for pending quit: \(store.root?.path ?? "")")
             return
         }
         let key = ObjectIdentifier(store)
         let asked = askAboutDrafts(of: store, on: nil) { [weak self, weak store] discard in
-            guard let self, let store, store.isHidden, self.hidden[key] == nil else { return }
+            guard let self, let store, self.hidden[key]?.serial == serial else { return }
             if discard {
                 store.dropDrafts(Array(store.resolverDrafts.keys))
                 self.closeForReal(store)

@@ -1168,10 +1168,13 @@ Link** sheet before closing its window.
 
 **Changes not yet resolved.** Closing a window whose Resolve Conflicts holds changes you have not
 resolved asks first: "You have changes in 2 conflicted files that aren't saved. Close anyway?",
-with Cancel and **Discard and Close**. So does the Close in the alert about a hidden window whose
-work has ended. Quitting asks once, counting every window's changes, with Cancel and **Discard and
-Quit**, before the question about a running push; Cancel calls the quit off as Don't Quit does,
-and every window stays with its changes (see "Conflicts" above).
+with Cancel and **Discard and Close**. **Close** in a hidden window's result alert also asks
+about the draft outside a pending draft Quit. Quitting asks once, counting every window's changes,
+with Cancel and **Discard and Quit**, before the question about a running push. While that quit
+decision is pending, Gitter keeps the hidden window and its draft when work ends quietly or you
+choose **Close** on its result alert. If Quit is called off, reopen the repository from **Open
+Recent** or Finder to return to the window and draft. A separately confirmed **Discard and Close**
+still discards that window's draft.
 
 **Quitting while Git is working.** ⌘Q, the Dock's Quit and a logout's quit all go through one path.
 When a local write is running, **Finishing Git operations** lists the work by repository, including
@@ -1200,16 +1203,18 @@ none. If a sheet has not closed after 2 seconds, the quit is dropped with a beep
 **Quit with the network busy.** If a push or another remote write (publish, force push, a tag
 pushed, a delete on a remote) is still running in **any** window when Quit proceeds, the alert offers
 **Wait**, **Stop and Quit** or **Don't Quit**. It appears on that window, brought forward if it was
-hidden, or as a separate alert if it was minimized. A fetch still running at this point, including
-the fetch phase of a pull, is stopped and waited for without asking. **Wait** lets the remote write
-finish. A failure, warning or ten-minute timeout calls off Quit so you can read the result. A
-failure or warning that arrives during the local wait also calls off Quit.
+hidden, or as a separate alert if it was minimized. When Quit proceeds, Gitter stops ordinary
+fetches, including the fetch phase of a pull. **Wait** lets the remote write finish and calls off
+Quit if any network work is still running after ten minutes. **Stop and Quit** asks Git to stop
+and proceeds after a short wait. The remote may already have accepted the write.
 
 If a remote write was already running when you asked to quit and ends with a problem before the
-usual draft and network checks, Gitter calls off Quit. This includes a successful write whose
-result Gitter could not verify. Read the result in the repository window. If its banner or notice
-cannot keep the full result on screen, or you closed the window, an alert names the repository
-and gives the details. A clean result lets Gitter continue through the usual Quit checks.
+network question or while you choose or use **Wait**, Gitter calls off Quit and lets any
+follow-up fetch check what changed on the remote. This includes a successful write whose result
+Gitter could not verify. Choosing **Cancel** on the draft question or **Don't Quit** also keeps
+the original write result available. Read it in the repository window. If the banner or notice
+cannot keep the full result visible, an alert names the repository and gives the details. A
+hidden window's result alert can already have reported it.
 
 **The quit Apple Event** (the Dock's Quit, a logout, a shutdown) is answered once Gitter has decided.
 A quit called off answers `userCanceledErr` (−128), so a logout learns that Gitter stopped it. A

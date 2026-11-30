@@ -234,7 +234,7 @@ enum QuitFlow {
         }
         delegateWasAsked()
         if attentionAtHandoff() != nil { return .terminateCancel }
-        return QuitGuard.shouldTerminate(environment.stores())
+        return QuitGuard.shouldTerminate(environment.stores(), request: local)
     }
 
     static func delegateWasAsked() {
