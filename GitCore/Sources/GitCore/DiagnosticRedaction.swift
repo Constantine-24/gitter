@@ -288,6 +288,9 @@ public enum DiagnosticRedaction {
                     firstSeparator = cursor
                 }
                 cursor = next
+            } else if controlPrecedesScheme(in: scalars, at: cursor),
+                      urlHasHost(in: scalars, startingAt: authority, endingAt: cursor) {
+                return (firstSeparator ?? cursor, cursor + 1)
             } else {
                 cursor += 1
             }

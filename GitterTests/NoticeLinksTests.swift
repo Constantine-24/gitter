@@ -90,8 +90,9 @@ import Testing
         #expect(found.map(\.absoluteString) == ["https://host/p"])
     }
 
-    @Test func userinfoAfterAnEscapeInTheSameRunIsRemoved() {
-        let lines = PushPorcelainParser.remoteMessages(stderr: "remote: x://y\u{1B}https://u:tok@h/p\n")
+    @Test(arguments: ["x://y\u{1B}https://u:tok@h/p", "'x://y\u{1B}https://u:tok@h/p'"])
+    func userinfoAfterAnEscapeInTheSameRunIsRemoved(hookLine: String) {
+        let lines = PushPorcelainParser.remoteMessages(stderr: "remote: \(hookLine)\n")
         let found = NoticeLinks.extract(fromRemoteLines: lines)
         #expect(found.map(\.absoluteString) == ["https://h/p"])
     }

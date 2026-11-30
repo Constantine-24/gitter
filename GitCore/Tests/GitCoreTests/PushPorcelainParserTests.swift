@@ -335,6 +335,18 @@ import Testing
         ])
     }
 
+    @Test func quotedControlSeparatedAddressesLoseBothCredentials() {
+        let stderr = "remote: 'x://a@first.invalid/p\u{1B}https://u:quoted-marker@second.invalid/p'\n"
+            + "remote: 'https://u:tok\u{1B}en@h/p'\n"
+            + "remote: 'https://u:quoted-marker\u{1B}https://other@h/p'\n"
+
+        let lines = PushPorcelainParser.remoteMessages(stderr: stderr)
+        #expect(lines == [
+            "'x://first.invalid/p\u{1B}https://second.invalid/p'", "'https://h/p'", "'[redacted address]'",
+        ])
+        #expect(!lines.joined().contains("quoted-marker"))
+    }
+
     /// The `pre-receive` fixture, in git's exact bytes: one message, eight spaces of padding.
     @Test func readsADecliningHooksOneLine() {
         let stderr = """
