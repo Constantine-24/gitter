@@ -39,6 +39,37 @@ struct GitLabReviewClient: HostedReviewClient {
             threadActions: latest.isOpen ? threadActions(loadedThreads, project: project, number: number) : [:])
     }
 
+    func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {
+        let scope = actions.target
+        let requestPath = try mergeRequest(in: scope.project, number: scope.number)
+        guard case let .gitLab(discussionID, rootNoteID) = scope.id, Discussion.validID(discussionID), rootNoteID > 0 else {
+            throw HostedReviewError.invalidEndpoint
+        }
+        let path = requestPath + ["discussions", discussionID]
+        switch operation {
+        case let .reply(text):
+            try validateFeedback(text, canBeEmpty: false)
+            guard let reviewer = Int(accountID), reviewer > 0 else { throw HostedReviewError.credentials }
+            let payload = try encode(["body": text])
+            let response = try await http.dispatchThreadMutation("POST", path: path + ["notes"], body: payload)
+            guard response.status == 201, let note = try? decode(Note.self, response.data),
+                  note.id > 0, note.id != rootNoteID, note.system == false, note.author.id == reviewer,
+                  Feedback.normalizedBody(note.body) == Feedback.normalizedBody(text)
+            else { throw HostedReviewError.ambiguous }
+        case let .setResolved(desired):
+            guard actions.canSetResolved(desired), actions.resolution?.gitHubThreadID == nil else {
+                throw HostedReviewError.unsupported
+            }
+            let payload = try encode(["resolved": desired])
+            let response = try await http.dispatchThreadMutation("PUT", path: path, body: payload)
+            guard response.status == 200, let discussion = try? decode(Discussion.self, response.data),
+                  discussion.id == discussionID, discussion.individualNote == false,
+                  let root = discussion.notes.first, root.id == rootNoteID, root.system == false,
+                  root.resolvable == true, root.resolved == desired
+            else { throw HostedReviewError.ambiguous }
+        }
+    }
+
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] {
         let path = try mergeRequest(in: project, number: number)
         return try await loadDrafts(at: path).map(\.draft)

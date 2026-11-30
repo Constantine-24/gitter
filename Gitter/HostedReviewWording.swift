@@ -259,6 +259,7 @@ enum HostedReviewWording {
             case .credentials: return "Gitter could not use this account’s token. Check the token in Settings."
             case .revisionChanged: return "The request revision changed. Refresh and review your drafts against the current diff."
             case .draftsChanged: return "The saved drafts changed. Refresh and check the full draft list before posting."
+            case .threadChanged: return "This discussion changed. Refresh the review and check the discussion before trying again."
             case .unavailable: return "The request or action is unavailable. Check the request in your browser."
             case .permissionDenied: return "This account lacks permission for the requested action."
             case .ambiguous: return inspectOutcome

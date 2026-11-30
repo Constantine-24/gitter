@@ -60,6 +60,37 @@ struct GitHubReviewClient: HostedReviewClient {
             filesIncomplete: filesIncomplete, threadActions: threadActions)
     }
 
+    func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {
+        let scope = actions.target
+        try http.validateProject(scope.project)
+        let target = try Target(scope.project)
+        guard scope.number > 0, case let .gitHub(rootCommentID) = scope.id, rootCommentID > 0 else {
+            throw HostedReviewError.invalidEndpoint
+        }
+        switch operation {
+        case let .reply(text):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw HostedReviewError.unsupported
+            }
+            guard let reviewer = Int(accountID), reviewer > 0 else { throw HostedReviewError.credentials }
+            let pullPath = target.path(scope.number)
+            let pullURL = try HostedHTTPClient.apiURL(provider: .gitHub, baseURL: scope.project.baseURL, path: pullPath)
+            let payload = try JSONEncoder().encode(ReplyBody(body: text))
+            let response = try await http.dispatchThreadMutation(
+                "POST", path: pullPath + ["comments", String(rootCommentID), "replies"], body: payload)
+            guard response.status == 201, let reply = try? Self.decode(PostedReply.self, from: response),
+                  reply.id > 0, reply.id != rootCommentID, reply.inReplyToID == rootCommentID,
+                  reply.user.id == reviewer, reply.body.utf8.elementsEqual(text.utf8),
+                  reply.pullRequestURL.lowercased() == pullURL.absoluteString.lowercased()
+            else { throw HostedReviewError.ambiguous }
+        case let .setResolved(desired):
+            guard actions.canSetResolved(desired), let id = actions.resolution?.gitHubThreadID, !id.isEmpty else {
+                throw HostedReviewError.unsupported
+            }
+            try await GitHubReviewThreads(http: http).setResolved(desired, threadID: id)
+        }
+    }
+
     func submit(in project: HostedProject, number: Int, revision: HostedRevision, drafts: [HostedDraft],
                 summary: String, verdict: HostedVerdict) async throws -> HostedSubmission {
         try http.validateProject(project)
@@ -440,6 +471,23 @@ struct GitHubReviewClient: HostedReviewClient {
         let event: String
         let comments: [Comment]
         enum CodingKeys: String, CodingKey { case commitID = "commit_id", body, event, comments }
+    }
+
+    private struct ReplyBody: Encodable { let body: String }
+
+    private struct PostedReply: Decodable {
+        struct Author: Decodable { let id: Int }
+
+        let id: Int
+        let body: String
+        let user: Author
+        let inReplyToID: Int
+        let pullRequestURL: String
+
+        enum CodingKeys: String, CodingKey {
+            case id, body, user
+            case inReplyToID = "in_reply_to_id", pullRequestURL = "pull_request_url"
+        }
     }
 
     private struct PostedReview: Decodable {

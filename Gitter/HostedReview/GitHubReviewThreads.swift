@@ -42,6 +42,17 @@ struct GitHubReviewThreads {
         }
     }
 
+    func setResolved(_ desired: Bool, threadID: String) async throws {
+        let field = desired ? "resolveReviewThread" : "unresolveReviewThread"
+        let query = "mutation($id: ID!) { \(field)(input: {threadId: $id}) { thread { id isResolved } } }"
+        let body = try JSONEncoder().encode(Query(query: query, variables: ["id": threadID]))
+        let response = try await http.dispatchThreadMutation("POST", path: ["graphql"], body: body)
+        guard response.status == 200, let parsed = try? Self.decode(WriteResponse.self, response: response),
+              let result = desired ? parsed.resolveReviewThread : parsed.unresolveReviewThread,
+              result.thread?.id == threadID, result.thread?.isResolved == desired
+        else { throw HostedReviewError.ambiguous }
+    }
+
     private static let threadQuery = """
         query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
           viewer { databaseId }
@@ -65,6 +76,10 @@ struct GitHubReviewThreads {
         async throws -> Result {
         let body = try JSONEncoder().encode(Query(query: query, variables: variables))
         let response = try await http.request("POST", path: ["graphql"], body: body)
+        return try Self.decode(Result.self, response: response)
+    }
+
+    private static func decode<Result: Decodable>(_ type: Result.Type, response: HostedHTTPResponse) throws -> Result {
         let envelope = try JSONDecoder().decode(Envelope<Result>.self, from: response.data)
         guard envelope.errors?.isEmpty != false, let data = envelope.data else {
             throw HostedReviewError.invalidResponse
@@ -110,6 +125,18 @@ struct GitHubReviewThreads {
         }
         let viewer: Viewer?
         let repository: Repository?
+    }
+
+    private struct WriteResponse: Decodable {
+        struct Result: Decodable {
+            struct Thread: Decodable {
+                let id: String
+                let isResolved: Bool
+            }
+            let thread: Thread?
+        }
+        let resolveReviewThread: Result?
+        let unresolveReviewThread: Result?
     }
 
     private struct Thread: Decodable {

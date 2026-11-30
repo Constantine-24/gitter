@@ -92,6 +92,57 @@ import Testing
         }
     }
 
+    @Test(arguments: ["success", "wrong-root", "wrong-account", "wrong-request", "malformed", "cancelled", "forbidden"])
+    func validatesOneRestReplyToTheVerifiedNumericRoot(outcome: String) async throws {
+        let actions = HostedThreadActions(target: .init(project: project, number: 7, id: .gitHub(rootCommentID: 20)),
+                                          resolution: nil)
+        let root = outcome == "wrong-root" ? 24 : 20
+        let user = outcome == "wrong-account" ? 99 : 42
+        let request = outcome == "wrong-request" ? 8 : 7
+        let success = #"{"id":25,"body":"A **reply**","in_reply_to_id":\#(root),"user":{"id":\#(user)},"pull_request_url":"https://api.github.com/repos/upstream/project/pulls/\#(request)"}"#
+        let fixture = GitHubReviewFixture([
+            .init(method: "POST", path: "pulls/7/comments/20/replies", json: outcome == "malformed" ? "{}" : success,
+                  status: outcome == "forbidden" ? 403 : 201, cancelled: outcome == "cancelled")
+        ])
+
+        if outcome == "success" {
+            try await fixture.client.mutateThread(.reply("A **reply**"), on: actions, accountID: "42")
+        } else {
+            let expected: HostedReviewError = outcome == "forbidden" ? .permissionDenied : .ambiguous
+            await #expect(throws: expected) {
+                try await fixture.client.mutateThread(.reply("A **reply**"), on: actions, accountID: "42")
+            }
+        }
+        let requests = await fixture.requests
+        #expect(requests.map(\.path) == ["repos/upstream/project/pulls/7/comments/20/replies"])
+        let data = try #require(requests.first?.body)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+        #expect(body == ["body": "A **reply**"])
+    }
+
+    @Test(arguments: [false, true]) func resolvesOrReopensOnlyTheGraphQLThreadID(desired: Bool) async throws {
+        let actions = HostedThreadActions(target: .init(project: project, number: 7, id: .gitHub(rootCommentID: 20)),
+            resolution: .init(gitHubThreadID: "thread-A", isResolved: !desired, canResolve: desired, canReopen: !desired))
+        let field = desired ? "resolveReviewThread" : "unresolveReviewThread"
+        let valid = #"{"data":{"\#(field)":{"thread":{"id":"thread-A","isResolved":\#(desired)}}}}"#
+        let partial = String(valid.dropLast()) + #","errors":[{"message":"partial success"}]}"#
+        let fixture = GitHubReviewFixture([
+            .init(method: "POST", path: "graphql", json: valid),
+            .init(method: "POST", path: "graphql", json: partial)
+        ])
+
+        try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "42")
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "42")
+        }
+        let requests = await fixture.requests
+        #expect(requests.count == 2)
+        let data = try #require(requests.first?.body)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect((body["query"] as? String)?.contains(" { \(field)(input:") == true)
+        #expect(body["variables"] as? [String: String] == ["id": "thread-A"])
+    }
+
     @Test func flagsGitHubsFileLimitEvenWhenThereIsNoNextLink() async throws {
         var replies: [GitHubReviewFixture.Reply] = [
             .init(path: "user", json: reviewer), .init(path: "pulls/7", json: pull(changedFiles: 3001)),
@@ -391,6 +442,7 @@ private actor GitHubReviewFixture {
         let json: String
         var headers: [String: String] = [:]
         var status = 200
+        var cancelled = false
     }
 
     struct Request: Sendable {
@@ -423,6 +475,7 @@ private actor GitHubReviewFixture {
             Issue.record("Unexpected GitHub fixture request \(method) \(path)")
             throw Error.unexpectedRequest
         }
+        if reply.cancelled { throw CancellationError() }
         return HostedHTTPResponse(data: Data(reply.json.utf8), headers: reply.headers, status: reply.status)
     }
 }

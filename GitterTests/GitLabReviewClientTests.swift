@@ -153,6 +153,50 @@ import Testing
         #expect(snapshot.discussions.map(\.id) == ["45", "46", "47", "48", "49", "51"])
     }
 
+    @Test func postsExactlyOneDiscussionNoteAndRefusesQuickActions() async throws {
+        let actions = HostedThreadActions(
+            target: .init(project: Self.project, number: 4, id: .gitLab(discussionID: "thread", rootNoteID: 45)), resolution: nil)
+        let fixture = GitLabFixture([
+            response(.threadReply, Self.publishedNote(id: 46, body: "A **reply**"), status: 201)
+        ])
+        await #expect(throws: HostedReviewError.unsupported) {
+            try await fixture.client.mutateThread(.reply("Thanks!\n> /close"), on: actions, accountID: "12")
+        }
+        #expect(await fixture.mutations().isEmpty)
+        try await fixture.client.mutateThread(.reply("A **reply**"), on: actions, accountID: "12")
+        let writes = await fixture.mutations()
+        #expect(writes.map(\.endpoint) == [.threadReply])
+        #expect(writes.map(\.method) == ["POST"])
+        let body = try #require(writes.first).decodedBody
+        #expect(body["body"] as? String == "A **reply**")
+        #expect(body.count == 1)
+    }
+
+    @Test(arguments: [false, true]) func explicitlySetsAndVerifiesGitLabDiscussionResolution(desired: Bool) async throws {
+        let actions = HostedThreadActions(
+            target: .init(project: Self.project, number: 4, id: .gitLab(discussionID: "thread", rootNoteID: 45)),
+            resolution: .init(gitHubThreadID: nil, isResolved: !desired, canResolve: desired, canReopen: !desired))
+        func returnedDiscussion(_ resolved: Bool) -> String {
+            let root = Self.publishedNote(id: 45, body: "A discussion")
+                .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":true,"resolved":\#(resolved)"#)
+            return #"{"id":"thread","individual_note":false,"notes":[\#(root)]}"#
+        }
+        let fixture = GitLabFixture([
+            response(.thread, returnedDiscussion(desired)),
+            response(.thread, returnedDiscussion(!desired)),
+        ])
+
+        try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        }
+        let writes = await fixture.mutations()
+        #expect(writes.map(\.method) == ["PUT", "PUT"])
+        let body = try #require(writes.first).decodedBody
+        #expect(body["resolved"] as? Bool == desired)
+        #expect(body.count == 1)
+    }
+
     @Test func rejectsSnapshotWhenTargetRevisionChangesWithSameHead() async throws {
         let moved = Self.requestJSON.replacingOccurrences(of: Self.start, with: String(repeating: "d", count: 40))
         let fixture = GitLabFixture([
@@ -615,7 +659,7 @@ import Testing
 
 private actor GitLabFixture {
     enum Endpoint: String, Hashable {
-        case user, metadata, requests, request, diffs, discussions, approvals, reviewers, drafts, draft, publish, approve
+        case user, metadata, requests, request, diffs, discussions, approvals, reviewers, drafts, draft, publish, approve, thread, threadReply
 
         static func identify(_ path: [String]) -> Self? {
             switch path {
@@ -625,6 +669,8 @@ private actor GitLabFixture {
             case ["projects", "org/subgroup/repo", "merge_requests", "4"]: .request
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "diffs"]: .diffs
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "discussions"]: .discussions
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "discussions", "thread"]: .thread
+            case ["projects", "org/subgroup/repo", "merge_requests", "4", "discussions", "thread", "notes"]: .threadReply
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "approvals"]: .approvals
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "reviewers"]: .reviewers
             case ["projects", "org/subgroup/repo", "merge_requests", "4", "draft_notes"]: .drafts

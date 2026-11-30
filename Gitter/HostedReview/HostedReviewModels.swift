@@ -126,6 +126,11 @@ struct HostedThreadTarget: Codable, Hashable, Sendable {
     let id: ID
 }
 
+enum HostedThreadOperation: Equatable, Sendable {
+    case reply(String)
+    case setResolved(Bool)
+}
+
 struct HostedThreadActions: Hashable, Sendable {
     struct Resolution: Hashable, Sendable {
         let gitHubThreadID: String?
@@ -136,6 +141,11 @@ struct HostedThreadActions: Hashable, Sendable {
 
     let target: HostedThreadTarget
     let resolution: Resolution?
+
+    func canSetResolved(_ desired: Bool) -> Bool {
+        guard let resolution, resolution.isResolved != desired else { return false }
+        return desired ? resolution.canResolve : resolution.canReopen
+    }
 }
 
 struct HostedReviewSnapshot: Sendable {
@@ -171,6 +181,7 @@ enum HostedReviewError: Error, Equatable, Sendable {
     case credentials
     case revisionChanged
     case draftsChanged
+    case threadChanged
     case unavailable
     case permissionDenied
     case ambiguous
@@ -197,6 +208,7 @@ protocol HostedReviewClient: Sendable {
     func identity() async throws -> HostedIdentity
     func openRequests(in project: HostedProject) async throws -> [HostedRequest]
     func snapshot(in project: HostedProject, number: Int) async throws -> HostedReviewSnapshot
+    func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft]
     func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
                    replacing original: HostedDraft?) async throws -> HostedDraft
@@ -206,6 +218,10 @@ protocol HostedReviewClient: Sendable {
 }
 
 extension HostedReviewClient {
+    func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {
+        throw HostedReviewError.unsupported
+    }
+
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] { [] }
 
     func saveDraft(in project: HostedProject, number: Int, draft: HostedDraft,
