@@ -384,7 +384,7 @@ public enum DiagnosticRedaction {
 
 extension DiagnosticRedaction {
     private enum ArgumentRole {
-        case literal, address, prose, configAssignment
+        case literal, address, prose, configAssignment, unparsed
     }
 
     static func arguments(_ arguments: [String], showing count: Int) -> [String] {
@@ -394,7 +394,8 @@ extension DiagnosticRedaction {
             case .literal: value
             case .address: address(value) ?? redactedAddress
             case .prose: prose(value)
-            case .configAssignment: configAssignment(value)
+            case .configAssignment: remoteURLAssignment(value) ?? prose(value)
+            case .unparsed: remoteURLAssignment(value) ?? prose(address(value) ?? redactedAddress)
             }
         }
     }
@@ -403,12 +404,14 @@ extension DiagnosticRedaction {
         var roles: [Int: ArgumentRole] = [:]
         var start = 0
         while start < arguments.endIndex, arguments[start].hasPrefix("-") {
-            if arguments[start] == "-c", start + 1 < arguments.endIndex {
-                roles[start + 1] = .configAssignment
-                start += 2
-            } else {
-                start += 1
+            guard arguments[start] == "-c", start + 1 < arguments.endIndex else {
+                // An unfamiliar global option may consume the apparent command name.
+                // Its remaining operands can still contain complete remote addresses.
+                for index in start..<arguments.endIndex { roles[index] = .unparsed }
+                return roles
             }
+            roles[start + 1] = .configAssignment
+            start += 2
         }
         guard start < arguments.endIndex else { return roles }
         let command = arguments[start]
@@ -472,9 +475,9 @@ extension DiagnosticRedaction {
         return result
     }
 
-    private static func configAssignment(_ argument: String) -> String {
+    private static func remoteURLAssignment(_ argument: String) -> String? {
         guard let equals = argument.firstIndex(of: "="),
-              isRemoteURLKey(String(argument[..<equals])) else { return prose(argument) }
+              isRemoteURLKey(String(argument[..<equals])) else { return nil }
         let value = String(argument[argument.index(after: equals)...])
         return String(argument[...equals]) + (address(value) ?? redactedAddress)
     }

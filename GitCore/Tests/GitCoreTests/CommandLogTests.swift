@@ -367,6 +367,13 @@ final class RecordingLog: CommandLog {
                 == ["remote", "add", "--", "origin", "https://example.invalid/repo"])
     }
 
+    @Test(arguments: ["synthetic-marker", "synthetic marker"])
+    func aRemoteAddressIsRedactedAfterGitsDirectoryOption(credential: String) {
+        let prefix = ["-C", "/tmp/repo", "remote", "add", "--", "origin"]
+        let address = "https://u:\(credential)@example.invalid/r"
+        #expect(entry(arguments: prefix + [address]).arguments == prefix + ["https://example.invalid/r"])
+    }
+
     @Test func remoteOperandsAfterFetchJobsAndMultipleOptionsAreRedacted() {
         let raw = "https://u:synthetic-marker@example.invalid/r"
         let kept = "https://example.invalid/r"
