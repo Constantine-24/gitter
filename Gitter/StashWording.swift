@@ -241,6 +241,13 @@ enum StashWording {
     static let dropDisabled = "Drop is unavailable because another Git process can change which stash would be removed."
     static let offeredStashGone = "That stash is no longer in the list. Nothing was applied."
 
+    static func hiddenStashes(count: Int) -> String { "Hidden Stashes (\(count))" }
+
+    static func visibilityAction(hidden: Bool, count: Int) -> String {
+        let action = hidden ? "Show Again" : "Hide from Gitter"
+        return count > 1 ? "\(action) (\(count) entries)" : action
+    }
+
     // MARK: - Stash and Continue
 
     /// The error banner's button beside a switch, merge or pull refused over local changes.

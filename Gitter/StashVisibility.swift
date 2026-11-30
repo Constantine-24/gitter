@@ -51,6 +51,7 @@ extension RepositoryStore {
     func setStashHidden(_ hidden: Bool, sha: String) -> Bool {
         guard stashes.contains(where: { $0.sha == sha }), let directory = stashCommonDirectory else { return false }
         stashVisibility.setHidden(hidden, sha: sha, in: directory)
+        if hidden, selection == .stash(sha) { select(.workingCopy) }
         return true
     }
 

@@ -17,8 +17,14 @@ extension RepositoryStore {
     /// What Stashes draws now: the rows, how many are left out, and its Show All / Show Fewer row.
     func stashList(_ rows: SidebarFilter.Rows) -> SidebarLayout.StashList {
         SidebarLayout.stashList(
-            stashes, matching: rows.stashes, isFiltering: rows.isFiltering, showAll: showsAllStashes,
+            rows.allVisibleStashes, matching: rows.stashes, isFiltering: rows.isFiltering, showAll: showsAllStashes,
             selected: selectedStashSHA)
+    }
+
+    /// The separate sidebar row offered by Show Copy while its hidden detail is selected.
+    func revealedSidebarStash(_ rows: SidebarFilter.Rows) -> Stash? {
+        guard let temporarilyRevealedStashSHA else { return nil }
+        return StashList.resolve(sha: temporarilyRevealedStashSHA, in: rows.hiddenStashes)
     }
 
     // The sidebar's decisions, read by both `SidebarView` and the harness's `sidebar` log, so the
@@ -27,13 +33,21 @@ extension RepositoryStore {
     /// What the sidebar draws after the filter (`SidebarFilter.rows`).
     var sidebarRows: SidebarFilter.Rows {
         SidebarFilter.rows(
-            snapshot?.refs ?? .empty, stashes: stashes, deletedTags: deletedTags.receipts, query: sidebarFilter)
+            snapshot?.refs ?? .empty, stashes: stashes, deletedTags: deletedTags.receipts, query: sidebarFilter,
+            hiddenStashSHAs: hiddenStashSHAs)
     }
 
     /// The count a section's header shows once folded (`SidebarLayout.headerCount`).
     func sidebarHeaderCount(_ section: SidebarSection) -> Int {
-        SidebarLayout.headerCount(
-            section, refs: snapshot?.refs ?? .empty, stashCount: stashes.count, worktrees: worktrees)
+        let stashCount: Int
+        if section == .stashes {
+            let hidden = hiddenStashSHAs
+            stashCount = stashes.count { !hidden.contains($0.sha) }
+        } else {
+            stashCount = 0
+        }
+        return SidebarLayout.headerCount(
+            section, refs: snapshot?.refs ?? .empty, stashCount: stashCount, worktrees: worktrees)
     }
 
     /// The text a folded section's header draws beside its title, or nil (Recent).

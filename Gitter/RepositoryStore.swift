@@ -39,7 +39,10 @@ final class RepositoryStore {
         // follows: it is the selection's own commit and nothing else unless `selectRows` /
         // `selectCommits` made it a set whose first is this commit.
         didSet {
-            if selection != oldValue { cancelCopyAllChanges() }
+            if selection != oldValue {
+                cancelCopyAllChanges()
+                temporarilyRevealedStashSHA = nil
+            }
             // A reveal waits for its own commit's row; a selection made elsewhere ends it, so a
             // stale reveal never scrolls the table (H1).
             if let pendingReveal, selection != .commit(pendingReveal) { self.pendingReveal = nil }
@@ -50,6 +53,8 @@ final class RepositoryStore {
             if selectedCommits.first != sha { selectedCommits = [sha] }
         }
     }
+    /// The hidden stash Show Copy revealed in this window, until its selection changes.
+    var temporarilyRevealedStashSHA: String?
     /// The commits selected in the list, in the order it shows them (`CommitSelection`): the
     /// selection's own commit first — the one the detail pane shows — then the rest of a ⌘- or
     /// ⇧-click set. Empty while the working copy or a stash is selected. What Cherry-Pick and

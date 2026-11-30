@@ -361,5 +361,6 @@ extension RepositoryStore {
             return
         }
         select(.stash(current.sha))
+        temporarilyRevealedStashSHA = hiddenStashSHAs.contains(current.sha) ? current.sha : nil
     }
 }

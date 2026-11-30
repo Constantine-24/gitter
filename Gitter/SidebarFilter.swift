@@ -52,9 +52,9 @@ enum SidebarFilter {
         let branches: [Branch]
     }
 
-    /// The refs sections of the sidebar after the filter. A section is drawn (`shows…`) exactly
-    /// when it was before the filter existed — when it has anything to filter — and says "No
-    /// matches" (`…HaveNoMatches`) when the filter left nothing in it.
+    /// The refs sections of the sidebar after the filter. A section stays drawn (`shows…`) when
+    /// it has entries before searching, including hidden stash entries under their own disclosure.
+    /// It says "No matches" (`…HaveNoMatches`) when the filter left no matches in it.
     struct Rows: Hashable {
         let localBranches: [Branch]
         let remoteGroups: [RemoteGroup]
@@ -62,8 +62,10 @@ enum SidebarFilter {
         let otherBranches: [Branch]
         let tags: [Tag]
         let deletedTags: [TagReceipt]
+        let allVisibleStashes: [Stash]
         /// The stashes that match; all of them, whatever `SidebarLayout.stashLimit` says.
         let stashes: [Stash]
+        let hiddenStashes: [Stash]
         let isFiltering: Bool
         let showsBranches: Bool
         let showsRemotes: Bool
@@ -84,8 +86,12 @@ enum SidebarFilter {
         }
     }
 
-    static func rows(_ refs: RefCollection, stashes: [Stash], deletedTags: [TagReceipt], query: String) -> Rows {
+    static func rows(
+        _ refs: RefCollection, stashes: [Stash], deletedTags: [TagReceipt], query: String,
+        hiddenStashSHAs: Set<String> = []
+    ) -> Rows {
         let filtering = isFiltering(query)
+        let visibleStashes = stashes.filter { !hiddenStashSHAs.contains($0.sha) }
         let groups = refs.remotes.compactMap { remote -> RemoteGroup? in
             let branches = refs.branches(of: remote).filter {
                 matches(String($0.name.dropFirst(remote.name.count + 1)), remote: remote.name, query: query)
@@ -99,10 +105,12 @@ enum SidebarFilter {
             otherBranches: refs.branchesWithoutRemote.filter { matches($0.name, remote: nil, query: query) },
             tags: refs.tags.filter { matches($0.name, remote: nil, query: query) },
             deletedTags: deletedTags.filter { matches($0.name, remote: nil, query: query) },
-            stashes: stashes.filter { stash in
+            allVisibleStashes: visibleStashes,
+            stashes: visibleStashes.filter { stash in
                 matches(StashWording.title(stash), remote: nil, query: query)
                     || stash.branch.map { matches($0, remote: nil, query: query) } == true
             },
+            hiddenStashes: stashes.filter { hiddenStashSHAs.contains($0.sha) },
             isFiltering: filtering,
             showsBranches: !refs.localBranches.isEmpty,
             showsRemotes: !refs.remotes.isEmpty || !refs.branchesWithoutRemote.isEmpty,
