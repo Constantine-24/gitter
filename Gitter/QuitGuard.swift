@@ -524,6 +524,39 @@ enum QuitGuard {
         registry.window(of: store) != nil || store.laneMessagesTold == store.laneMessagesToRead
     }
 
+    /// The ordinary request can still cancel before delivery, or return terminateCancel to the delegate.
+    /// Its Apple Events are held, but there is no deferred AppKit reply to send.
+    static func refuseForCompletedWrites(_ request: LocalQuitRequest) -> Bool {
+        let writes = request.writesNeedingAttention
+        guard !writes.isEmpty else { return false }
+        let messages = writes.compactMap { write -> String? in
+            let store = write.store
+            guard store.laneMessagesTold != write.messageCount else { return nil }
+            let repository = store.root?.lastPathComponent
+            let registry = store.registry ?? request.environment.registry ?? AppModel.windows
+            guard registry.window(of: store) != nil else {
+                return RemoteWording.quitCalledOffInClosedWindow(repository: repository, told: write.detail)
+            }
+            guard !store.isHidden, !showsWriteResult(write.detail, in: store) else { return nil }
+            return RemoteWording.repositoryResult(write.detail, repository: repository)
+        }
+        log("quit: called off, a remote write ended with something to read before AppKit decided")
+        calledOff(reply: { _ in })
+        if !messages.isEmpty { tell(messages.joined(separator: "\n\n")) }
+        return true
+    }
+
+    private static func showsWriteResult(_ detail: String, in store: RepositoryStore) -> Bool {
+        // A quiet follow-up fetch can still replace the write's error on its snapshot read.
+        let banner = store.remoteActivity?.kind == .fetch ? nil : store.stickyError
+        // MainWindow hides notices while Hosted Review is open. The transient slot can fade.
+        let notice = store.hostedReview == nil ? store.stickyNotice?.text : nil
+        if detail == banner || detail == notice { return true }
+        // A write notice and its verification error can occupy separate durable slots.
+        guard let notice, let banner else { return false }
+        return detail == notice + "\n" + banner
+    }
+
     static func callingOff(
         _ stores: [RepositoryStore], before: [Int?], hasWindow: (RepositoryStore) -> Bool
     ) -> CallOff? {
@@ -537,8 +570,7 @@ enum QuitGuard {
                 repository: store.root?.lastPathComponent, told: told))
     }
 
-    /// The call-off's message for a store with no window: app-modal, one OK, after the reply —
-    /// raised from the run loop, so that every other window's work goes on under it (C3).
+    /// Show the call-off with a single OK. An app-modal alert runs from the regular run loop (C3).
     private static func tell(_ text: String, window: NSWindow? = nil) {
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -567,10 +599,8 @@ enum QuitGuard {
         calledOff(reply: replyToAppKit)
     }
 
-    /// The quit is called off: every held quit event is answered `userCanceledErr` (−128), so a
-    /// logout learns that the user's Don't Quit cancelled it; AppKit is told, and so is
-    /// `QuitFlow`, so that the next ⌘Q starts afresh, and the window registry, whose closes count
-    /// again.
+    /// Answer held Quit Apple Events with userCanceledErr (−128) and clear this attempt.
+    /// A caller that previously returned terminateLater supplies the deferred AppKit reply.
     static func calledOff(reply: (Bool) -> Void) {
         // The drafts the user agreed to lose with the quit are kept: it is not happening.
         draftsAccepted = false

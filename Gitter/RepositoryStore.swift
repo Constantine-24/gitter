@@ -544,6 +544,7 @@ final class RepositoryStore {
     /// the reloads the mutation itself provokes; see `loadSnapshot()`.
     // Direct writes stay in this file; see `clearSticky()` / `clearErrorUnlessSticky()` below.
     private var errorIsSticky = false
+    var stickyError: String? { errorIsSticky ? lastError : nil }
 
     /// Everything the store can ask git to do: reads, index and commit writes, branch,
     /// checkout and merge writes, the network, the stash, conflicts, the operation in progress
