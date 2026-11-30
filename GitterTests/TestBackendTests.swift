@@ -13,8 +13,8 @@ import Testing
     // MARK: - The keys
 
     @Test func thereIsOneKeyPerRequirementAndNoTwoAreSpelledAlike() {
-        #expect(TestBackend.Call.allCases.count == 113)
-        #expect(Set(TestBackend.Call.allCases.map(\.rawValue)).count == 113)
+        #expect(TestBackend.Call.allCases.count == 116)
+        #expect(Set(TestBackend.Call.allCases.map(\.rawValue)).count == 116)
     }
 
     /// Plan correction 2 makes a misspelt key a compile error; this is the other half: every
@@ -25,8 +25,8 @@ import Testing
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "TestBackend.swift")
         let forwarders = ForwarderKeys.read(try String(contentsOf: file, encoding: .utf8))
 
-        #expect(forwarders.count == 113)
-        #expect(Set(forwarders.map(\.key)).count == 113)
+        #expect(forwarders.count == 116)
+        #expect(Set(forwarders.map(\.key)).count == 116)
         #expect(ForwarderKeys.mismatches(forwarders).isEmpty, "\(ForwarderKeys.mismatches(forwarders))")
     }
 

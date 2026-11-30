@@ -509,7 +509,7 @@ extension CLIGitBackend: GitWorktreeBackend {
         }
         return RefCollection(
             localBranches: branches, remoteBranches: refs.remoteBranches, tags: refs.tags, remotes: refs.remotes,
-            walkedRefs: refs.walkedRefs)
+            walkedRefs: refs.walkedRefs, checkedOutTracking: refs.checkedOutTracking)
     }
 
     private static func isBareRepository(_ path: String) -> Bool {

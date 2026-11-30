@@ -27,6 +27,36 @@ How Gitter is built, packaged and tested, how the code is laid out, and the debu
 | Syntax colours | Tree-sitter through its Swift binding, in a local `Syntax` package with one package per grammar, every version exact; queries run off the main actor, per file, after the diff or the columns are already on screen; only the colour of code characters changes, and a line whose text is not the line the colours were read from stays plain | A parser reads the file, so no regular expressions to get wrong on nested strings and comments; exact pins give the same code from every resolve without a committed `Package.resolved`; a diff that shows later than before, or a colour at the wrong offset, is worse than none |
 | Scope | Browsing, diffs, staging, commit, branch and remote operations, stash and discard, conflict resolution and continuing an operation, cherry-pick, revert, rebase onto a commit, tags, remotes housekeeping, the sidebar filter, comparing branches and worktrees, syntax colours for 18 languages, and the sidebar's recent branches, branch folders and folding are done | Each milestone keeps the promise before it adds the next way to lose work |
 
+### Confirmed Pull
+
+A diverged Pull captures a `PullReview` after Fetch for a remote upstream, or from the local
+snapshot for a local upstream. It records the worktree root, the full local branch and configured
+upstream refs, both ref-tip object IDs, and the device and inode of the worktree and its own
+Git administrative directory. The upstream ref can hold an annotated tag object.
+The review keeps that raw object ID so it can detect replacement and records the peeled commit
+ID for the ahead and behind counts and integration. The sheet keeps the captured branch name,
+upstream name and counts. A refresh that finds a mismatch or cannot verify the review latches
+the explanation and disables the confirmation until the sheet closes.
+
+The answer carries the exact review the sheet displayed into the admitted write. GitCore checks
+the resolved worktree root against Git's own `rev-parse --show-toplevel`, then checks the
+checked-out branch, configured upstream ref and both tip IDs in one `for-each-ref` read. Ref
+names are matched by their full UTF-8 bytes. For non-ASCII names, GitCore filters the listing
+by bytes because macOS process arguments can decompose them. GitCore also verifies the effective
+upstream commit by peeling the captured object ID. It recounts the reviewed commits and checks
+the active Git replacement mapping, which can affect their content even with identical counts. A mismatch or failed read stops the write and
+reports the reason. A **Stash and Continue** for a confirmed Pull rechecks that review before
+`stash push` and again before retrying the selected integration without fetching. If the second
+check refuses, the saved stash and its **Apply and Keep Stash** recovery action stay available.
+
+Git receives the full peeled upstream commit ID for both merge and rebase. Gitter's messages
+still name the upstream. Git's default merge subject can name the ID, and a configured
+`pre-rebase` hook still runs with that exact ID as its first argument. Git has no way to make
+these commands conditional on the expected checked-out branch and both tips in one atomic
+operation. The fixed operand preserves the reviewed upstream target if its ref moves between
+the final check and the start of Git. An external process can still change the checkout, local
+branch or history during that interval.
+
 ## Build & run
 
 ```sh
@@ -191,7 +221,7 @@ remote failures and pull integration during the wait, confirmed housekeeping, wr
 drafts, and held Apple Event replies. `LocalQuitPresentationTests` checks the panel's controls,
 including Keep Open as the default after success and Show Repository for affected repositories.
 
-**A test backend over real git.** `TestBackend` (GitterTests) forwards all 113 calls from the twelve
+**A test backend over real git.** `TestBackend` (GitterTests) forwards all 116 calls from the twelve
 backend protocols to a real `CLIGitBackend` on the test's scratch repository, and lets a
 test act at any one call: run code before or after it (`hook`), make the next one throw without
 running git (`fail`), park the next one until the test lets it go (`hold`, on a `StuckCall`),

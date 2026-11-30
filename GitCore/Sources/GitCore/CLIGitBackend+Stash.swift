@@ -41,7 +41,7 @@ extension CLIGitBackend: GitStashBackend {
 // MARK: - Push and apply
 
 extension CLIGitBackend {
-    public func stashAll(message: String?, includeUntracked: Bool, at root: URL) async throws -> StashPushOutcome {
+    public func stashAll(message: String?, includeUntracked: Bool, verifying review: PullReview?, at root: URL) async throws -> StashPushOutcome {
         if let operation = try await operationInProgress(at: root) {
             throw StashRefusal.operationInProgress(operation)
         }
@@ -58,6 +58,7 @@ extension CLIGitBackend {
         let hasSaveableChanges = Self.hasChangesAPushSaves(status, includeUntracked: includeUntracked)
         let m = message ?? ""
         let before = try await stashRef(at: root)
+        if let review { try await verifyPull(review, at: root) }
         let result: ProcessRunner.StreamedResult
         do {
             result = try await runWithEnvironment(

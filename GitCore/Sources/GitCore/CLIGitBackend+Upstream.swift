@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Fast-forward a branch that is not checked out, and set or unset a branch's upstream (B2
@@ -54,7 +55,8 @@ extension CLIGitBackend {
         try requireName(branch)
         guard Self.isFullNonZeroObjectName(tip) else { throw RemoteAdminRefusal.invalidObjectID }
 
-        guard let state = try await branchState(branch, at: root) else { throw FastForwardRefusal.moved }
+        let ref = "refs/heads/" + branch
+        guard let state = try await refStates([ref], at: root)[Data(ref.utf8)] else { throw FastForwardRefusal.moved }
         // Moving an alias would move the branch it names: refused, whatever `--no-deref` does.
         guard state.symref.isEmpty else { throw BranchOperationError.invalidName(branch) }
         guard state.tip == tip else { throw FastForwardRefusal.moved }
@@ -104,34 +106,46 @@ extension CLIGitBackend {
         throw GitError.commandFailed(exitCode: result.exitCode, stderr: words)
     }
 
-    /// What `refs/heads/<branch>` is, in one read: nil when there is no such branch.
-    private struct BranchState {
+    /// One exact ref from Git's listing.
+    private struct RefState {
         let tip: String
+        let isHead: Bool
         let symref: String
         let upstream: String
         let upstreamShort: String
         let worktreePath: String?
     }
 
-    private func branchState(_ branch: String, at root: URL) async throws -> BranchState? {
+    private func refStates(_ refs: [String], matching suppliedPatterns: [String]? = nil, at root: URL) async throws -> [Data: RefState] {
         // `for-each-ref` matches a pattern by whole path components (`refs/heads/keep` lists
         // `keep/sub` too) and expands globs, so only the record whose name is exactly the branch
         // counts. Records end `%00` + git's newline: a worktree path can hold a newline, never
         // a NUL (as `goneBranches` reads them).
-        let data = try await run(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)%00%(upstream:short)%00%(worktreepath)%00", "--end-of-options", "refs/heads/\(branch)"], cwd: root)
-        for record in String(decoding: data, as: UTF8.self).components(separatedBy: "\u{0}\n") {
-            let fields = record.split(separator: "\u{0}", omittingEmptySubsequences: false).map(String.init)
-            guard fields.count == 6, fields[0] == "refs/heads/\(branch)" else { continue }
-            return BranchState(
-                tip: fields[1], symref: fields[2], upstream: fields[3], upstreamShort: fields[4],
-                worktreePath: fields[5].isEmpty ? nil : fields[5])
+        let patterns = suppliedPatterns ?? refs
+        let names = Set(refs.map { Data($0.utf8) })
+        let data = try await run(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)%00%(upstream:short)%00%(HEAD)%00%(worktreepath)%00", "--end-of-options"] + patterns, cwd: root)
+        var result: [Data: RefState] = [:]
+        let delimiter = Data([0, 0x0a])
+        var start = data.startIndex
+        while let end = data.range(of: delimiter, in: start..<data.endIndex) {
+            let fields = data[start..<end.lowerBound].split(separator: 0, omittingEmptySubsequences: false)
+            start = end.upperBound
+            guard fields.count == 7, names.contains(fields[0]) else { continue }
+            guard let upstream = String(data: fields[3], encoding: .utf8) else {
+                throw GitError.commandFailed(exitCode: -1, stderr: "Git returned an unreadable upstream name.")
+            }
+            result[fields[0]] = RefState(
+                tip: String(decoding: fields[1], as: UTF8.self), isHead: fields[5].elementsEqual("*".utf8),
+                symref: String(decoding: fields[2], as: UTF8.self), upstream: upstream,
+                upstreamShort: String(decoding: fields[4], as: UTF8.self),
+                worktreePath: fields[6].isEmpty ? nil : String(decoding: fields[6], as: UTF8.self))
         }
-        return nil
+        return result
     }
 
-    /// The commit `upstream` (a full ref name git printed) holds, or nil when it does not
+    /// The commit `upstream` (a full ref name or object ID Git printed) holds, or nil when it does not
     /// resolve — an upstream that is gone. Peeled, so a branch is only ever set to a commit.
-    private func commitID(of upstream: String, at root: URL) async throws -> String? {
+    func commitID(of upstream: String, at root: URL) async throws -> String? {
         let data = try await run(["rev-parse", "--verify", "-q", "--end-of-options", "\(upstream)^{commit}"], cwd: root, allowedExitCodes: [1])
         let id = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return nil }
@@ -139,6 +153,95 @@ extension CLIGitBackend {
             throw GitError.commandFailed(exitCode: -1, stderr: "unexpected rev-parse output: \(id)")
         }
         return id
+    }
+
+    /// A branch can be checked out in multiple worktrees. Ask Git where this command
+    /// discovered the worktree and its own administrative directory. Paths may contain newlines.
+    func pullCheckout(at root: URL) async throws -> PullCheckout {
+        func directory(_ path: String) throws -> PullCheckout.Directory {
+            var info = stat()
+            guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { throw PullReviewError.unreadable }
+            return .init(device: info.st_dev, inode: info.st_ino)
+        }
+        var top = try await run(["rev-parse", "--show-toplevel"], cwd: root)
+        guard top.popLast() == 0x0a, let path = String(data: top, encoding: .utf8), path.hasPrefix("/"),
+            WorktreePaths.resolved(path).utf8.elementsEqual(WorktreePaths.resolved(root.path).utf8)
+        else { throw PullReviewError.unreadable }
+        var admin = try await run(["rev-parse", "--absolute-git-dir"], cwd: root)
+        guard admin.popLast() == 0x0a, let gitDirectory = String(data: admin, encoding: .utf8), gitDirectory.hasPrefix("/")
+        else { throw PullReviewError.unreadable }
+        return try PullCheckout(worktree: directory(path), administrativeDirectory: directory(gitDirectory))
+    }
+
+    /// Git lists the original and substitute IDs in its active replacement namespace.
+    /// An ordinary snapshot already lists every ref and can skip the command when none exist.
+    func pullReplacements(at root: URL, listedRefs: [String: String]? = nil) async throws -> Data {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["GIT_NO_REPLACE_OBJECTS"] == nil else { return Data() }
+        let base = environment["GIT_REPLACE_REF_BASE"] ?? "refs/replace/"
+        if let listedRefs, !listedRefs.keys.contains(where: { $0.utf8.starts(with: base.utf8) }) { return Data() }
+        let mapping = try await run(["replace", "--list", "--format=medium"], cwd: root)
+        guard !mapping.isEmpty else { return mapping }
+        let enabled = try await run(["config", "--type=bool", "--default=true", "--get", "core.useReplaceRefs"], cwd: root)
+        if enabled.elementsEqual("true\n".utf8) { return mapping }
+        guard enabled.elementsEqual("false\n".utf8) else { throw PullReviewError.unreadable }
+        return Data()
+    }
+
+    /// Count the commits captured by the post-fetch listing. An annotated tag can be stored
+    /// directly in a remote-tracking ref: its raw object detects replacement and its peeled
+    /// commit is the immutable operand for the count and integration.
+    public func pullReview(in snapshot: RepoSnapshot) async throws -> PullReview {
+        let root = WorktreePaths.resolved(snapshot.root.path)
+        guard let head = snapshot.refs.localBranches.first(where: \.isHead),
+            snapshot.status.branch?.utf8.elementsEqual(head.name.utf8) == true, snapshot.status.headSha == head.sha,
+            let name = head.upstream, let ref = head.fullUpstreamRef,
+            let observed = snapshot.refs.checkedOutTracking, let rawTip = observed.upstreamObject,
+            let commit = observed.upstreamCommit, let checkout = observed.checkout, let replacements = observed.replacements
+        else { throw PullReviewError.unreadable }
+        do {
+            guard try await pullCheckout(at: snapshot.root) == checkout else { throw PullReviewError.checkoutChanged }
+            let branch = RefTip(ref: "refs/heads/" + head.name, id: head.sha)
+            let (ahead, behind) = try await sideCounts(branch, RefTip(ref: ref, id: commit), at: snapshot.root)
+            guard ahead > 0, behind > 0, head.tracking == .counts(ahead: ahead, behind: behind)
+            else { throw PullReviewError.historyChanged }
+            return PullReview(root: URL(fileURLWithPath: root, isDirectory: true), checkout: checkout,
+                replacements: replacements, branch: branch, upstream: RefTip(ref: ref, id: rawTip),
+                upstreamCommit: commit, upstreamName: name, ahead: ahead, behind: behind)
+        } catch let error as PullReviewError { throw error }
+        catch { throw PullReviewError.unreadable }
+    }
+
+    func verifyPull(_ review: PullReview, at root: URL) async throws {
+        guard review.matchesWorktree(root.path) else { throw PullReviewError.unreadable }
+        do {
+            // Both exact names, the checked-out marker and the configured upstream are
+            // read by one Git process. A deleted full ref must not resolve to a same-named
+            // tag through revision lookup. Only a refusal needs a second read for its wording.
+            let commit = try await commitID(of: review.upstream.id, at: root)
+            let counts = try await sideCounts(review.branch, RefTip(ref: review.upstream.ref, id: review.upstreamCommit), at: root)
+            let replacements = try await pullReplacements(at: root)
+            guard try await pullCheckout(at: root) == review.checkout else { throw PullReviewError.checkoutChanged }
+            let names = [review.branch.ref, review.upstream.ref]
+            // Process can decompose non-ASCII argv on macOS. In that case this Pull's
+            // final read filters Git's output by original bytes instead of passing the names.
+            let ascii = names.allSatisfy { $0.utf8.allSatisfy { $0 < 128 } }
+            let states = try await refStates(names, matching: ascii ? names : ["refs"], at: root)
+            guard let branch = states[Data(review.branch.ref.utf8)], branch.isHead else {
+                let head = try await symbolicHead(at: root)
+                guard !head.utf8.elementsEqual(review.branch.ref.utf8) else { throw PullReviewError.tipsChanged }
+                let current = head.isEmpty ? nil : String(head.dropFirst("refs/heads/".count))
+                throw PullReviewError.branchChanged(reviewed: review.branchName, current: current)
+            }
+            guard branch.upstream.utf8.elementsEqual(review.upstream.ref.utf8) else { throw PullReviewError.upstreamChanged }
+            guard branch.tip == review.branch.id, states[Data(review.upstream.ref.utf8)]?.tip == review.upstream.id
+            else { throw PullReviewError.tipsChanged }
+            guard let commit else { throw PullReviewError.unreadable }
+            guard commit == review.upstreamCommit else { throw PullReviewError.tipsChanged }
+            guard counts == (review.ahead, review.behind), replacements == review.replacements
+            else { throw PullReviewError.historyChanged }
+        } catch let error as PullReviewError { throw error }
+        catch { throw PullReviewError.unreadable }
     }
 
     /// The worktree that uses `branch` the way git counts it (`branch.c`,

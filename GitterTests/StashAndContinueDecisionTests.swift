@@ -1,5 +1,5 @@
 import Foundation
-import GitCore
+@testable import GitCore
 import Testing
 
 @testable import Gitter
@@ -9,6 +9,12 @@ import Testing
 /// and nothing touches `UserDefaults`. The store half — stash, retry, the notice — is verified in
 /// the harness against real git.
 @MainActor @Suite struct StashAndContinueDecisionTests {
+
+    private static let review = PullReview(root: URL(fileURLWithPath: "/repo"),
+        checkout: PullCheckout(worktree: .init(device: 1, inode: 2), administrativeDirectory: .init(device: 1, inode: 3)),
+        replacements: Data(), branch: RefTip(ref: "refs/heads/main", id: String(repeating: "a", count: 40)),
+        upstream: RefTip(ref: "refs/remotes/origin/main", id: String(repeating: "b", count: 40)),
+        upstreamCommit: String(repeating: "b", count: 40), upstreamName: "origin/main", ahead: 1, behind: 1)
 
     private static func stash(_ message: String, index: Int = 0) -> Stash {
         Stash(
@@ -50,7 +56,7 @@ import Testing
     /// A pull's rebase refuses any tracked change, and never an untracked file (that one arrives
     /// as `.wouldOverwrite(untracked:)` instead, M 12).
     @Test func aDirtyTreeRefusingAPullOffersAStash() {
-        let action = PendingBranchAction.pull(branch: "main", upstream: "origin/main", answer: .rebase)
+        let action = PendingBranchAction.confirmedPull(Self.review, .rebase)
         let offer = StashAndContinue.offer(for: .treeNotClean, action: action)
         #expect(
             offer
@@ -60,7 +66,7 @@ import Testing
     }
 
     @Test func aPullsMergeStepRefusedOverAFileOffersAStash() {
-        let action = PendingBranchAction.pull(branch: "main", upstream: "origin/main", answer: nil)
+        let action = PendingBranchAction.pull(upstream: "origin/main")
         let offer = StashAndContinue.offer(
             for: .wouldOverwrite(tracked: ["f"], untracked: []), action: action)
         #expect(offer?.action == action)
@@ -76,9 +82,9 @@ import Testing
             (.merge("b", .fastForwardIfPossible), "Gitter: before merging b"),
             (.merge("b", .squash), "Gitter: before merging b"),
             (.createAndSwitch(name: "n", startPoint: "origin/b"), "Gitter: before switching to n"),
-            (.pull(branch: "main", upstream: "origin/main", answer: .merge), "Gitter: before pulling"),
-            (.pull(branch: "main", upstream: "origin/main", answer: .rebase), "Gitter: before pulling"),
-            (.pull(branch: "main", upstream: "origin/main", answer: nil), "Gitter: before pulling"),
+            (.confirmedPull(Self.review, .merge), "Gitter: before pulling"),
+            (.confirmedPull(Self.review, .rebase), "Gitter: before pulling"),
+            (.pull(upstream: "origin/main"), "Gitter: before pulling"),
         ]
         for (action, message) in messages {
             #expect(StashAndContinue.offer(for: refusal, action: action)?.message == message)
@@ -89,7 +95,7 @@ import Testing
     /// touches: a stash resets the index to HEAD, so the retry passes merge-ort's index check
     /// and the squash's own. The refusal names no file, so no `-u`.
     @Test func aStagedChangeRefusingAMergeOffersAStashWithoutUntrackedFiles() {
-        let action = PendingBranchAction.pull(branch: "main", upstream: "origin/main", answer: .merge)
+        let action = PendingBranchAction.confirmedPull(Self.review, .merge)
         #expect(
             StashAndContinue.offer(for: .indexNotClean, action: action)
                 == StashAndContinueOffer(
@@ -105,17 +111,16 @@ import Testing
     /// The answer is kept with the offer and named nowhere in the stash's message: whichever it
     /// was, the entry is filed before pulling.
     @Test func aPullsAnswerIsKeptAndTheMessageIsTheSame() {
-        for answer: PullMode? in [nil, .merge, .rebase] {
-            let action = PendingBranchAction.pull(branch: "main", upstream: "origin/main", answer: answer)
+        for action: PendingBranchAction in [.pull(upstream: "origin/main"), .confirmedPull(Self.review, .merge), .confirmedPull(Self.review, .rebase)] {
             #expect(StashWording.continueMessage(for: action) == "Gitter: before pulling")
             #expect(StashAndContinue.offer(for: .treeNotClean, action: action)?.action == action)
         }
         #expect(
-            PendingBranchAction.pull(branch: "main", upstream: "origin/main", answer: .rebase)
-                != .pull(branch: "main", upstream: "origin/main", answer: .merge))
+            PendingBranchAction.confirmedPull(Self.review, .rebase)
+                != .confirmedPull(Self.review, .merge))
         #expect(
-            PendingBranchAction.pull(branch: "main", upstream: "origin/main", answer: .merge)
-                != .pull(branch: "main", upstream: "origin/main", answer: nil))
+            PendingBranchAction.confirmedPull(Self.review, .merge)
+                != .pull(upstream: "origin/main"))
     }
 
     // MARK: - Not offered
@@ -139,7 +144,7 @@ import Testing
             #expect(StashAndContinue.offer(for: refusal, action: .switchTo("b")) == nil)
             #expect(
                 StashAndContinue.offer(
-                    for: refusal, action: .pull(branch: "main", upstream: "origin/main", answer: .merge))
+                    for: refusal, action: .confirmedPull(Self.review, .merge))
                     == nil)
         }
     }
@@ -216,7 +221,7 @@ import Testing
     @Test func nothingStashedForAPullsRebaseMentionsSubmodules() {
         let offer = StashAndContinue.offer(
             for: .treeNotClean,
-            action: .pull(branch: "main", upstream: "origin/main", answer: .rebase))
+            action: .confirmedPull(Self.review, .rebase))
         #expect(
             offer.map(StashWording.continueNothingStashed)
                 == "Nothing was stashed: there are no changes a stash can hold, so Gitter did "
@@ -229,7 +234,7 @@ import Testing
         #expect(
             StashWording.continueSavedWithError(
                 stash, gitsWords: "error: could not write index\n", trashed: [:],
-                action: .pull(branch: "main", upstream: "origin/main", answer: .merge))
+                action: .confirmedPull(Self.review, .merge))
                 == "Your changes are in stash \"Gitter: before pulling\"; git also said: error: "
                 + "could not write index; some may still be in your files. Gitter did not try "
                 + "to pull from \"origin/main\" again.")

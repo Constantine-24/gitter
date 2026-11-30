@@ -4,12 +4,20 @@ import Foundation
 /// the three modes are spelled and how the outcome is worked out afterwards.
 extension CLIGitBackend {
     public func merge(_ branch: String, mode: MergeMode, at root: URL) async throws -> MergeOutcome {
+        try await merge(branch, mode: mode, review: nil, at: root)
+    }
+
+    public func mergePull(_ review: PullReview, at root: URL) async throws -> MergeOutcome {
+        try await merge(review.upstreamCommit, mode: .alwaysMergeCommit, review: review, at: root)
+    }
+
+    private func merge(_ branch: String, mode: MergeMode, review: PullReview?, at root: URL) async throws -> MergeOutcome {
         try requireName(branch)
         // A squash is the one mode git will start with a dirty index, and the one mode whose
         // only exit resets that index wholesale. See `requireACleanIndexForASquash`.
         if mode == .squash { try await requireACleanIndexForASquash(at: root) }
-        let target = try await unambiguousSpelling(of: branch, at: root)
-        let headBefore = try await headSHA(at: root)
+        let target = if let review { review.upstreamCommit } else { try await unambiguousSpelling(of: branch, at: root) }
+        let headBefore = if let review { review.branch.id } else { try await headSHA(at: root) }
 
         // Each vector is a COMPLETE literal chosen by this switch — no flag is ever picked with
         // a ternary inside an element, so `ForceFlagScannerTests` can read exactly what runs.
@@ -53,6 +61,9 @@ extension CLIGitBackend {
             arguments = ["merge", "--no-autostash", "--ff", "--squash", "--end-of-options", target]
         }
 
+        // Git has no atomic expected-HEAD precondition here. The fixed operand still binds
+        // the upstream if another process moves its name after this final read.
+        if let review { try await verifyPull(review, at: root) }
         do {
             _ = try await run(arguments, cwd: root)
         } catch let error as GitError {

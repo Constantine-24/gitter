@@ -94,6 +94,9 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
         case push = "push(_:to:remoteRef:setUpstream:at:progress:)"
         case forcePush = "forcePush(_:to:remoteRef:expectedRemoteTip:expectedLocalTip:at:progress:)"
         case deleteRemoteBranch = "deleteRemoteBranch(_:on:expectedTip:at:)"
+        case pullReview = "pullReview(in:)"
+        case mergePull = "mergePull(_:at:)"
+        case rebasePull = "rebasePull(_:at:)"
         case rebaseOnto = "rebase(onto:at:)"
         case commits = "commits(in:notIn:limit:at:)"
         case commitsOnlyOnRemoteBranch = "commitsOnlyOnRemoteBranch(_:at:)"
@@ -102,7 +105,7 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
         case stashes = "stashes(at:)"
         case stashDiff = "stashDiff(_:at:)"
         case stashContents = "stashContents(_:at:)"
-        case stashAll = "stashAll(message:includeUntracked:at:)"
+        case stashAll = "stashAll(message:includeUntracked:verifying:at:)"
         case stashPaths = "stashPaths(_:message:at:)"
         case apply = "apply(_:at:)"
 
@@ -489,6 +492,16 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
             try await real.deleteRemoteBranch(branch, on: remote, expectedTip: expectedTip, at: root)
         }
     }
+    func pullReview(in snapshot: RepoSnapshot) async throws -> PullReview {
+        try await around(.pullReview) { try await real.pullReview(in: snapshot) }
+    }
+    func mergePull(_ review: PullReview, at root: URL) async throws -> MergeOutcome {
+        try await around(.mergePull) { try await real.mergePull(review, at: root) }
+    }
+    func rebasePull(_ review: PullReview, at root: URL) async throws -> RebaseOutcome {
+        try await around(.rebasePull) { try await real.rebasePull(review, at: root) }
+    }
+
     func rebase(onto upstream: String, at root: URL) async throws -> RebaseOutcome {
         try await around(.rebaseOnto) { try await real.rebase(onto: upstream, at: root) }
     }
@@ -512,9 +525,9 @@ final class TestBackend: GitBackend, GitWorkingCopyBackend, GitBranchBackend, Gi
     func stashContents(_ stash: Stash, at root: URL) async throws -> StashContents {
         try await around(.stashContents) { try await real.stashContents(stash, at: root) }
     }
-    func stashAll(message: String?, includeUntracked: Bool, at root: URL) async throws -> StashPushOutcome {
+    func stashAll(message: String?, includeUntracked: Bool, verifying review: PullReview?, at root: URL) async throws -> StashPushOutcome {
         try await around(.stashAll) {
-            try await real.stashAll(message: message, includeUntracked: includeUntracked, at: root)
+            try await real.stashAll(message: message, includeUntracked: includeUntracked, verifying: review, at: root)
         }
     }
     func stashPaths(_ paths: [String], message: String, at root: URL) async throws -> StashPushOutcome {

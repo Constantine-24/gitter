@@ -64,7 +64,7 @@ extension CLIGitBackend: GitCompareBackend {
 
     /// `left<TAB>right`, one process for both sides (R1). The range is two ids and comes before
     /// the `--`, so nothing in it can be read as an option or a path (R10).
-    private func sideCounts(_ a: RefTip, _ b: RefTip, at root: URL) async throws -> (Int, Int) {
+    func sideCounts(_ a: RefTip, _ b: RefTip, at root: URL) async throws -> (Int, Int) {
         let data = try await run(["rev-list", "--count", "--left-right", "--end-of-options", "\(a.id)...\(b.id)", "--"], cwd: root)
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         let fields = text.split(separator: "\t")

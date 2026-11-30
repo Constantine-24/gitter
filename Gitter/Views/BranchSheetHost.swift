@@ -40,8 +40,8 @@ struct BranchSheetHost: View {
         case .leaveDetached(let unreferencedCommits, let headSha, let action):
             LeaveDetachedSheet(
                 unreferencedCommits: unreferencedCommits, headSha: headSha, action: action)
-        case .pullDiverged(let ahead, let behind, let upstream):
-            PullSheet(ahead: ahead, behind: behind, upstream: upstream)
+        case .pullDiverged(let question):
+            PullSheet(question: question)
         case .publish(let branch):
             PublishSheet(branch: branch)
         case .forcePush(

@@ -190,8 +190,8 @@ enum RemoteWording {
     /// pushed over theirs; this says what was found and how to ask it again.
     static func sheetNotShown(_ sheet: BranchSheet) -> String {
         switch sheet {
-        case .pullDiverged(_, _, let upstream):
-            "\"\(upstream)\" and this branch both have new commits, but another sheet was open, "
+        case .pullDiverged(let question):
+            "\"\(question.review.upstreamName)\" and this branch both have new commits, but another sheet was open, "
                 + "so nothing was merged. Pull again to choose Merge or Rebase."
         case .forcePush:
             "The force push warning wasn't shown because another sheet was open. Nothing was "
@@ -815,21 +815,19 @@ enum RemoteWording {
         }
     }
 
-    /// The pull sheet's live line when the branch on screen no longer tracks the upstream the
-    /// sheet asked about — `confirmPull` refuses then.
-    static func pullSheetNoLongerApplies(_ upstream: String) -> String {
-        "You are no longer on a branch that tracks \"\(upstream)\", so an answer would be "
-            + "refused. Close this and pull again."
-    }
-
-    /// The pull sheet's live line when the counts it shows are out of date.
-    static func pullSheetCountsChanged(_ tracking: Tracking) -> String {
-        guard case .counts(let ahead, let behind) = tracking else {
-            return "The branch's tracking has changed since this was asked; the numbers above "
-                + "are out of date. Close this and pull again."
+    static func pullReviewFailure(_ error: PullReviewError) -> String {
+        let reason: String
+        switch error {
+        case .branchChanged(let reviewed, let current):
+            reason = current.map { "You reviewed \(reviewed). \($0) is now checked out." }
+                ?? "You reviewed \(reviewed). HEAD is now detached."
+        case .upstreamChanged: reason = "The branch's upstream changed after you reviewed it."
+        case .checkoutChanged: reason = "A different Git checkout now occupies this folder."
+        case .historyChanged: reason = "The history of the reviewed commits changed."
+        case .tipsChanged: reason = "The reviewed branch or its upstream reference changed."
+        case .unreadable: reason = "Git could not verify the branch and upstream you reviewed."
         }
-        return "Since this was asked the counts have changed to "
-            + "\(pullCounts(ahead: ahead, behind: behind)); the numbers above are out of date."
+        return reason + " Run Pull again to review the current branch."
     }
 
     static func publishSheetTitle(_ branch: String) -> String { "Publish \"\(branch)\"" }

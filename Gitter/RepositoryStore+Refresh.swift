@@ -206,10 +206,15 @@ extension RepositoryStore {
             guard generation == capturedGeneration else { return nil }
             // A failed load is newer, real information about the repository, so it replaces
             // even a mutation's message — and stops being protected from the next reload.
+            observePullReview(in: nil)
             let message = Self.describe(error)
             failure = message
-            setError(message)
-            clearSticky()
+            if case .confirmedPull = offeredStashAndContinue?.action {
+                showStickyError(RemoteWording.pullReviewFailure(.unreadable) + "\n" + message)
+            } else {
+                setError(message)
+                clearSticky()
+            }
         }
 
         if workingCopyReview != nil {

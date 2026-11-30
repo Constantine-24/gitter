@@ -39,18 +39,30 @@ extension RepositoryStore {
     /// the lane blocks nothing (`blockingRemoteActivity`): the user's action stops it. Every
     /// configured remote, one with no URL included (listed since B2 Task 3): the decisions ask
     /// `Remote.canFetch` / `canPush` themselves (fix round 1, I1).
-    var remoteGate: RemoteWording.Gate {
+    var remoteGate: RemoteWording.Gate { gate(for: currentBranchRef) }
+
+    private func gate(for branch: Branch?) -> RemoteWording.Gate {
         RemoteWording.Gate(
             hasRepository: root != nil && snapshot != nil, activity: blockingRemoteActivity,
             isMutating: isMutating, operation: operationInProgress, isDetached: isDetached,
-            branch: currentBranchRef, remotes: snapshot?.refs.remotes ?? [])
+            branch: branch, remotes: snapshot?.refs.remotes ?? [])
     }
+
+    /// Pull follows the ref Git marked as HEAD. Swift name equality alone can select
+    /// a canonically equivalent sibling in a reftable repository.
+    var pullBranch: Branch? {
+        localBranches.first {
+            $0.isHead && currentBranch?.utf8.elementsEqual($0.name.utf8) == true
+        }
+    }
+
+    var pullGate: RemoteWording.Gate { gate(for: pullBranch) }
 
     var fetchBlockedReason: String? {
         isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.fetchBlocked(remoteGate)
     }
     var pullBlockedReason: String? {
-        isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.pullBlocked(remoteGate)
+        isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.pullBlocked(pullGate)
     }
     var pushBlockedReason: String? {
         isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.pushBlocked(remoteGate)
@@ -93,7 +105,7 @@ extension RepositoryStore {
     /// The behind count the Pull button may draw, or nil (`PullPlan.behindCountToDisplay`):
     /// none when detached, gone, without an upstream, or tracking a local branch.
     var pullBehindCount: Int? {
-        currentBranchRef.flatMap(PullPlan.behindCountToDisplay(for:))
+        pullBranch.flatMap(PullPlan.behindCountToDisplay(for:))
     }
 
     /// The Push item's tooltip while it is enabled: where a push would go.
@@ -166,7 +178,7 @@ extension RepositoryStore {
             showStickyError(reason)
             return
         }
-        guard let branch = currentBranchRef, let upstream = branch.upstream else { return }
+        guard let branch = pullBranch, let upstream = branch.upstream else { return }
         let fetchRemote = branch.upstreamRemote
 
         runOnLane(.pull, remote: fetchRemote, holdingMutation: false) { [self] backend, root, lane, progress in
@@ -183,7 +195,7 @@ extension RepositoryStore {
             }
             // The decision needs the tracking *after* the fetch, so the one reload happens here,
             // still holding the lane.
-            if let failure = await laneRefresh(lane), isLocalQuitPending {
+            if let failure = await laneRefresh(lane) {
                 return LaneEnding(failure: LocalMutationWording.refreshFailed(failure), alreadyRefreshed: true)
             }
             // Stop pressed after the fetch finished, while the reload ran: the reload is not
@@ -193,7 +205,7 @@ extension RepositoryStore {
                     stoppedPull: RemoteWording.pullStoppedAfterFetch(fetchRemote),
                     alreadyRefreshed: true)
             }
-            guard let now = currentBranchRef, now.name == branch.name else {
+            guard let now = pullBranch, now.name.utf8.elementsEqual(branch.name.utf8) else {
                 return LaneEnding(failure: RemoteWording.pullBranchChanged, alreadyRefreshed: true)
             }
             let upstreamNow = now.upstream ?? upstream
@@ -217,13 +229,19 @@ extension RepositoryStore {
                         showStickyError(RemoteWording.pullSlotBusy)
                         return
                     }
-                    integratePull(into: now.name, upstream: upstreamNow, answer: nil,
+                    integratePull(upstream: upstreamNow,
                         rechecking: resumedAfterQuit ? target : nil)
                 }
-            case .askHowToIntegrate(let ahead, let behind):
-                return LaneEnding(
-                    sheet: .pullDiverged(ahead: ahead, behind: behind, upstream: upstreamNow),
-                    alreadyRefreshed: true)
+            case .askHowToIntegrate:
+                do {
+                    let review = try await capturePullReview()
+                    try Task.checkCancellation()
+                    return LaneEnding(sheet: .pullDiverged(PullConfirmation(review: review)), alreadyRefreshed: true)
+                } catch where Self.isCancellation(error) {
+                    return LaneEnding(stoppedPull: RemoteWording.pullStoppedAfterFetch(fetchRemote), alreadyRefreshed: true)
+                } catch {
+                    return LaneEnding(failure: Self.describe(error), alreadyRefreshed: true)
+                }
             case .noUpstream:
                 return LaneEnding(
                     failure: RemoteWording.noUpstream(now.name), alreadyRefreshed: true)
@@ -234,31 +252,15 @@ extension RepositoryStore {
         }
     }
 
-    /// Stash and Continue's retry of a pull refused over local changes (`retry`): only the
-    /// integrate step was ever refused — the fetch had succeeded — so it is not run again. This
-    /// decides again (`PullPlan.decide`) on the tracking Stash and Continue's reload has just
-    /// read, and runs on the mutation slot alone, with no lane: a Fetch on the lane meanwhile
-    /// neither blocks it nor is blocked by it.
-    ///
-    /// - Still on the **same** branch, diverged from the **same** upstream, with an answer: that
-    ///   Merge or Rebase, without asking again — the answer was about *how* to integrate, so it
-    ///   stands even if the counts moved. The pull mode is still remembered only once the step
-    ///   has run.
-    /// - A fast-forward, or nothing to do: what a fresh pull does now, whatever the answer.
-    /// - Diverged with no answer, on another branch or from another upstream: the
-    ///   Merge-or-Rebase sheet.
-    ///
-    /// It decides again rather than replaying the step: `--ff` on a branch that has diverged
-    /// since (an automatic fetch) would make a merge commit the user never asked for.
-    // internal (not private): used by +Branches.swift (`retry`)
-    func retryPull(branch: String, upstream: String, answer: PullMode?) {
+    /// Retry the automatic Pull's integration on the stash reload, without fetching.
+    func retryPull(upstream: String) {
         // The retry runs in the same main-actor run that freed the slot, so it is free here; a
         // retry that cannot claim it says why rather than nothing (`mutate` would drop it).
         guard !isMutating else {
             showStickyError(RemoteWording.pullSlotBusy)
             return
         }
-        guard let now = currentBranchRef else {
+        guard let now = pullBranch else {
             // `pullBlocked`'s sentences for no branch to pull into.
             showStickyError(isDetached ? RemoteWording.detachedPull : RemoteWording.noCommitsYet)
             return
@@ -268,24 +270,19 @@ extension RepositoryStore {
         case .nothingToDo:
             showNotice(RemoteWording.alreadyUpToDate(with: upstreamNow))
         case .fastForward:
-            integratePull(into: now.name, upstream: upstreamNow, answer: nil)
-        case .askHowToIntegrate(let ahead, let behind):
-            // The answer was about this branch and this upstream, and about nothing else.
-            switch now.name == branch && upstreamNow == upstream ? answer : nil {
-            case .merge:
-                integratePull(into: now.name, upstream: upstreamNow, answer: .merge)
-            case .rebase:
-                rebase(now, onto: upstreamNow)
-            case nil:
-                let sheet = BranchSheet.pullDiverged(
-                    ahead: ahead, behind: behind, upstream: upstreamNow)
-                // Never over a sheet the user opened while the stash ran (`runOnLane`'s rule).
+            integratePull(upstream: upstreamNow)
+        case .askHowToIntegrate:
+            mutate(result: { [self] _, _ in try await capturePullReview() }, unverifiedResult: { reason in
+                RemoteBannerText(RemoteWording.pullReviewFailure(.unreadable) + "\n" + LocalMutationWording.refreshFailed(reason))
+            }, onSuccess: { [self] review in
+                let sheet = BranchSheet.pullDiverged(PullConfirmation(review: review))
                 if let open = activeSheet, !open.asksTheSameQuestion(as: sheet) {
                     showStickyError(RemoteWording.sheetNotShown(sheet))
-                } else {
+                } else if activeSheet == nil {
                     activeSheet = sheet
+                    if activeSheet == sheet { noteLaneMessageToRead(LocalQuitWording.confirmation) }
                 }
-            }
+            })
         case .noUpstream:
             showStickyError(RemoteWording.noUpstream(now.name))
         case .upstreamGone:
@@ -579,6 +576,9 @@ extension RepositoryStore {
                 sheet = nil
                 failure = [failure, RemoteWording.sheetNotShown(asked)].compactMap { $0 }
                     .joined(separator: " ")
+            } else if case .pullDiverged = sheet, let open = activeSheet {
+                // Repeated Pull on the same evidence retains the displayed buttons and stale latch.
+                sheet = open
             }
             if let id = lane.localID {
                 finishLocalMutation(id, failure: failure.map(RemoteBannerText.init), refreshFailure: refreshFailure,

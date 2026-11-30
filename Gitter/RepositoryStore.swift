@@ -188,6 +188,15 @@ final class RepositoryStore {
     /// is declared here even though everything that drives it is in `RepositoryStore+Staging`.
     let draft = CommitDraft()
 
+    /// The first mismatch observed for the displayed Pull. A later refresh cannot clear it.
+    private(set) var pullReviewFailure: PullReviewError?
+
+    func observePullReview(in latest: RepoSnapshot?) {
+        guard let review = pullConfirmation?.review, pullReviewFailure == nil else { return }
+        if let latest { pullReviewFailure = review.mismatch(in: latest) }
+        else { pullReviewFailure = .unreadable }
+    }
+
     /// Which confirmation or form is on screen. The one piece of store state views are meant to
     /// write: a `.sheet(item:)` binding puts nil back on dismissal. Opening one still goes
     /// through `+BranchSheets`, so the store decides which question gets asked.
@@ -197,6 +206,12 @@ final class RepositoryStore {
     /// refuses every quit over it (M1.4).
     var activeSheet: BranchSheet? {
         didSet {
+            defer {
+                if activeSheet?.pullQuestion?.id != oldValue?.pullQuestion?.id {
+                    pullReviewFailure = nil
+                    observePullReview(in: snapshot)
+                }
+            }
             guard let sheet = activeSheet else { return }
             if isClosed {
                 activeSheet = nil
@@ -946,6 +961,8 @@ final class RepositoryStore {
     /// internal (not private(set) write): used by +Refresh.swift
     func setSnapshot(_ newSnapshot: RepoSnapshot?) {
         snapshot = newSnapshot
+        observePullReview(in: newSnapshot)
+        dismissStalePullOffer(in: newSnapshot)
         // The rows once per snapshot (H1). The width before is this repository's: `open()` set
         // `historyRows` back to `.empty`, so the graph column only grows while the root stays.
         historyRows = HistoryRows.build(newSnapshot, previousWidth: historyRows.graphWidth)
@@ -1264,6 +1281,7 @@ final class RepositoryStore {
             if let offered = failure as? RefusalWithStashOffer {
                 stashAndContinueOffer = offered.offer
                 stashAndContinueBanner = lastError
+                dismissStalePullOffer(in: snapshot)
             }
             // A refusal that means "look again": the banner and its Ask Again, the same way.
             if let refused = failure as? HistoryActionRefused, let retry = refused.retry {
@@ -1525,6 +1543,12 @@ final class RepositoryStore {
         guard let offer = stashAndContinueOffer, let lastError, lastError == stashAndContinueBanner
         else { return nil }
         return offer
+    }
+
+    private func dismissStalePullOffer(in latest: RepoSnapshot?) {
+        guard let latest, case .confirmedPull(let review, _) = offeredStashAndContinue?.action,
+            let mismatch = review.mismatch(in: latest) else { return }
+        showStickyError(RemoteWording.pullReviewFailure(mismatch))
     }
 
     // internal (not private(set) write): used by +Errors.swift's `dismissError()`

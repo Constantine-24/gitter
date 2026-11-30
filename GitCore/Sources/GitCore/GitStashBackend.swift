@@ -117,7 +117,8 @@ public protocol GitStashBackend: Sendable {
     /// without `includeUntracked`, since `-u` never takes an ignored file. A nil or empty message gives
     /// git's own `WIP on <branch>: <sha> <subject>`. An entry git files although it holds
     /// nothing (an untracked nested repository with `-u`, M A.7) is left in place and reported as `.emptyEntry`.
-    func stashAll(message: String?, includeUntracked: Bool, at root: URL) async throws -> StashPushOutcome
+    /// For a confirmed Pull retry, verify the original review immediately before the push.
+    func stashAll(message: String?, includeUntracked: Bool, verifying review: PullReview?, at root: URL) async throws -> StashPushOutcome
 
     /// Stashes exactly `paths`: Gitter's own record of them (`StashRecord`, filed as
     /// `On <branch>: <message>`), then `restore --source=HEAD --staged --worktree` of the
@@ -136,4 +137,10 @@ public protocol GitStashBackend: Sendable {
     ///
     /// Requires fresh list membership by full object ID. A missing entry throws `.stashListChanged`.
     func apply(_ stash: Stash, at root: URL) async throws -> StashApplyOutcome
+}
+
+public extension GitStashBackend {
+    func stashAll(message: String?, includeUntracked: Bool, at root: URL) async throws -> StashPushOutcome {
+        try await stashAll(message: message, includeUntracked: includeUntracked, verifying: nil, at: root)
+    }
 }

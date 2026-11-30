@@ -4,10 +4,8 @@ import GitCore
 /// What Stash and Continue would do for one refusal: stash every change under `message` —
 /// untracked files too when the refusal named one — then run `action` again as it was asked.
 struct StashAndContinueOffer: Equatable {
-    /// Run again as it is (`RepositoryStore.retry`). A `.pull` is the exception: only its
-    /// integrate step was refused (the merge step, or the diverged sheet's Rebase, both recorded
-    /// here with the sheet's answer), so `retryPull` runs no fetch: it decides again on the
-    /// stash's reload and keeps the answer while the branch is diverged from the same upstream.
+    /// A confirmed Pull carries the exact reviewed refs through both the stash and the retry.
+    /// An automatic Pull reconsiders tracking after the stash. Neither needs another fetch.
     let action: PendingBranchAction
     /// The refusal named an untracked file: a stash without `-u` would leave it in the way, and
     /// the retry would be refused over it again.
@@ -94,8 +92,7 @@ struct RefusalWithStashOffer: LocalizedError {
 ///    other write, its refusals in `StashWording`'s sentences.
 /// 2. Filed (`.saved`): the sticky notice `Your changes are in stash "…".` with Apply and Keep Stash goes
 ///    up **first**, then the action runs again (`retry`; a pull without its fetch, `retryPull`).
-///    Whatever the retry ends in — done, a conflict, another refusal, the pull's Merge-or-Rebase
-///    sheet when its upstream changed — the notice is already there, and a notice the retry
+///    Whatever the retry ends in — success, conflict or refusal — the notice is already there, and a notice the retry
 ///    shows after it does not replace one with a button (`NoticeSlot.choose`).
 /// 3. Anything else runs nothing more: nothing filed (the refusal may or may not still apply),
 ///    a stash git refused, or one filed with an error (the changes may be in both places). The
@@ -115,8 +112,10 @@ extension RepositoryStore {
         guard let offer = offeredStashAndContinue else { return nil }
         if activeSheet != nil { return StashWording.blockedBySheet }
         if isMutating { return StashWording.busy }
-        if case .pull = offer.action { return RemoteWording.pullRetryBlocked(remoteGate) }
-        return branchSwitchingBlockedReason
+        switch offer.action {
+        case .pull, .confirmedPull: return RemoteWording.pullRetryBlocked(pullGate)
+        default: return branchSwitchingBlockedReason
+        }
     }
 
     /// The banner's Stash and Continue. Does nothing unless the banner on screen is the refusal
@@ -137,10 +136,11 @@ extension RepositoryStore {
             var failure: Error?
             var outcome: StashPushOutcome?
             do {
+                let review: PullReview? = if case .confirmedPull(let review, _) = offer.action { review } else { nil }
                 outcome = try await Self.reportingStash(root: root) {
                     try await backend.stashAll(
                         message: offer.message, includeUntracked: offer.includeUntracked,
-                        at: root)
+                        verifying: review, at: root)
                 }
             } catch {
                 failure = error
