@@ -568,6 +568,7 @@ final class RepositoryStore {
     // internal (not private): used by +Opening.swift, +BranchState.swift, +Branches.swift,
     // +RemoteSheets.swift, +Sidebar.swift and the DEBUG hooks
     let defaults: UserDefaults
+    let stashVisibility: StashVisibility
 
     private var watcher: RepositoryWatcher?
     // internal (not private), bookkeeping only, views must not touch this: used by +Refresh.swift
@@ -621,13 +622,15 @@ final class RepositoryStore {
         gitPath: String = "/usr/bin/git",
         trasher: any Trasher = FileManagerTrasher(),
         defaults: UserDefaults,
-        eventLog: EventLog = .none
+        eventLog: EventLog = .none,
+        stashVisibility: StashVisibility? = nil
     ) {
         self.backend = backend
         self.gitPath = gitPath
         self.trasher = trasher
         self.defaults = defaults
         self.eventLog = eventLog
+        self.stashVisibility = stashVisibility ?? StashVisibility(defaults: defaults)
         showsBase = defaults.bool(forKey: Self.resolverShowsBaseKey)
         autoFetchScheduler = AutoFetchScheduler.fromEnvironment(defaults: defaults)
         #if DEBUG

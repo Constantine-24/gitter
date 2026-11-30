@@ -49,6 +49,7 @@ final class WindowRegistry {
     /// Where the stores and the list keep what they remember: `.standard` in the app (`AppModel`),
     /// a scratch suite under test.
     @ObservationIgnored let defaults: UserDefaults
+    private let stashVisibility: StashVisibility
 
     /// Whether the open-repositories list is written at all.
     @ObservationIgnored let recordsOpenList: Bool
@@ -121,6 +122,7 @@ final class WindowRegistry {
         commandLog: any CommandLog = NoCommandLog(), eventLog: EventLog = .none
     ) {
         self.defaults = defaults
+        stashVisibility = StashVisibility(defaults: defaults)
         self.recordsOpenList = recordsOpenList
         self.hiddenWindows = hiddenWindows
         self.commandLog = commandLog
@@ -134,7 +136,8 @@ final class WindowRegistry {
     /// registry's `commandLog`.
     func makeStore(backend: RepositoryStore.Backend? = nil) -> RepositoryStore {
         let store = RepositoryStore(
-            backend: backend ?? CLIGitBackend(commandLog: commandLog), defaults: defaults, eventLog: eventLog)
+            backend: backend ?? CLIGitBackend(commandLog: commandLog), defaults: defaults, eventLog: eventLog,
+            stashVisibility: stashVisibility)
         store.registry = self
         store.onRootChange = { [weak self, weak store] old, new in
             guard let self, let store else { return }
