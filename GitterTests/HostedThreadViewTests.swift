@@ -125,10 +125,11 @@ struct HostedThreadViewTests {
         #expect(editor.string == "Keep this edit")
         #expect(await fixture.client.writes == [.init(operation: .reply("*Keep this edit*"), target: .gitHub(rootCommentID: 17))])
 
+        try #require(sheet.makeFirstResponder(editor))
+        try #require(sheet.firstResponder === editor)
         sheet.sendEvent(escape)
         await Task.yield()
         try #require(fixture.session.hasOpenEditor && window.attachedSheet === sheet)
-        if sheet.attachedSheet == nil { try #require(press("Cancel", in: sheet)) }
         try #require(await waitUntil("the unsent reply discard confirmation appearing") {
             sheet.attachedSheet != nil
         })
@@ -148,6 +149,50 @@ struct HostedThreadViewTests {
         try #require(await waitUntil("the composer closing after explicit discard") {
             window.attachedSheet == nil && !fixture.session.hasOpenEditor
         })
+    }
+
+    @Test func escapeFromUnserializableRichTextOffersToKeepTheEdit() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let window = fixture.window
+        try #require(press("Outside Current Diff", in: window, prefix: true))
+        await Task.yield()
+        try #require(press("Reply", in: window))
+        try #require(await waitUntil("the fresh reply editor gaining focus") {
+            window.attachedSheet?.firstResponder is HostedFeedbackTextView
+        })
+        let sheet = try #require(window.attachedSheet)
+        let editor = try #require(sheet.firstResponder as? HostedFeedbackTextView)
+        try #require(editor.string.isEmpty)
+        editor.format(.bold)
+        editor.insertText("@reviewer", replacementRange: editor.selectedRange())
+        let edit = NSAttributedString(attributedString: editor.attributedString())
+        try #require(edit.string == "@reviewer")
+        let font = try #require(edit.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        #expect(NSFontManager.shared.traits(of: font).contains(.boldFontMask))
+        try #require(await waitUntil("the editor rejecting Markdown serialization") {
+            element("Discard Unsaved Edit…", in: sheet) != nil
+        })
+        #expect(element("Post Reply", in: sheet)?.isAccessibilityEnabled?() == false)
+        try #require(sheet.firstResponder === editor)
+
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        sheet.sendEvent(escape)
+        try #require(await waitUntil("Escape opening discard confirmation or closing the editor") {
+            sheet.attachedSheet != nil || !fixture.session.hasOpenEditor
+        })
+        let confirmation = try #require(sheet.attachedSheet)
+        let safe = try #require(nativeButton("Keep Editing", in: confirmation.contentView))
+        safe.performClick(nil)
+        try #require(await waitUntil("Keep Editing closing the confirmation") { sheet.attachedSheet == nil })
+        #expect(window.attachedSheet === sheet)
+        #expect(fixture.session.hasOpenEditor)
+        #expect(editor.attributedString().isEqual(to: edit))
+        #expect(element("Discard Unsaved Edit…", in: sheet) != nil)
+        #expect(element("Post Reply", in: sheet)?.isAccessibilityEnabled?() == false)
+        #expect(await fixture.client.writes.isEmpty)
     }
 
     @Test func eachRecoveryCopyIsAvailableWithoutAProviderSnapshot() async throws {
@@ -177,6 +222,48 @@ struct HostedThreadViewTests {
             #expect(pasteboard.string(forType: .string)?.utf8.elementsEqual(expected.utf8) == true)
         }
         #expect(fixture.session.replyRecoveries.map(\.body) == originals)
+        #expect(await fixture.client.writes.isEmpty)
+    }
+
+    @Test func discardingTheSecondAcknowledgedRecoveryLeavesTheFirstExactCopy() async throws {
+        let originals = ["**First** e\u{301}\n", "Second `copy`"]
+        let fixture = try await Fixture(recoveryBodies: originals, recoveriesAcknowledged: true)
+        defer { fixture.close() }
+        let window = fixture.window
+        #expect(fixture.session.snapshot == nil)
+        #expect(!fixture.session.needsReconciliation)
+        let copies = fixture.session.replyRecoveries
+        try #require(copies.count == 2)
+        try #require(press("Reply Copies for Recovery", in: window))
+        await Task.yield()
+
+        let actions = elements("Discard Copy…", in: window)
+        try #require(actions.count == 2)
+        try #require(actions[1].accessibilityPerformPress?() == true)
+        try #require(await waitUntil("the second copy's discard confirmation opening") {
+            window.attachedSheet != nil
+        })
+        let cancel = try #require(nativeButton("Cancel", in: window.attachedSheet?.contentView))
+        cancel.performClick(nil)
+        try #require(await waitUntil("Cancel closing the discard confirmation") { window.attachedSheet == nil })
+        #expect(fixture.session.replyRecoveries == copies)
+
+        let activeActions = elements("Discard Copy…", in: window)
+        try #require(activeActions.count == 2)
+        try #require(activeActions[1].accessibilityPerformPress?() == true)
+        try #require(await waitUntil("the second copy's discard confirmation reopening") {
+            window.attachedSheet != nil
+        })
+        let discard = try #require(nativeButton("Discard Copy", in: window.attachedSheet?.contentView))
+        discard.performClick(nil)
+        try #require(await waitUntil("the confirmed discard removing a copy") {
+            fixture.session.replyRecoveries.count < copies.count
+        })
+        try #require(fixture.session.replyRecoveries.count == 1)
+        let remaining = try #require(fixture.session.replyRecoveries.first)
+        #expect(remaining.id == copies[0].id)
+        #expect(remaining.target == copies[0].target)
+        #expect(remaining.body.utf8.elementsEqual(originals[0].utf8))
         #expect(await fixture.client.writes.isEmpty)
     }
 
@@ -216,7 +303,7 @@ struct HostedThreadViewTests {
         let store: RepositoryStore
         private let cleanup: () -> Void
 
-        init(recoveryBodies: [String] = []) async throws {
+        init(recoveryBodies: [String] = [], recoveriesAcknowledged: Bool = false) async throws {
             let (store, _, cleanup) = makeTestStore()
             self.store = store
             self.cleanup = cleanup
@@ -236,7 +323,8 @@ struct HostedThreadViewTests {
                     HostedReplyRecovery(id: UUID(), target: .init(project: project, number: 1, id: .gitHub(rootCommentID: 17 + index)),
                                         body: body)
                 }
-                try services.drafts.save(HostedDraftRecord(uncertainty: copies.last?.id, replyRecoveries: copies), for: scope)
+                let uncertainty = recoveriesAcknowledged ? nil : copies.last?.id
+                try services.drafts.save(HostedDraftRecord(uncertainty: uncertainty, replyRecoveries: copies), for: scope)
                 await client.failNextSnapshot()
             }
             session.selectRequest(1)
