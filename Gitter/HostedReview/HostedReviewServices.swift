@@ -15,12 +15,18 @@ struct HostedDraftScope: Codable, Hashable {
     }
 }
 
+struct HostedReplyRecovery: Codable, Equatable {
+    let target: HostedThreadTarget
+    let body: String
+}
+
 struct HostedDraftRecord: Codable {
     var drafts: [HostedDraft] = []
     var summary = ""
     var uncertainty: UUID?
     var writeGeneration: UUID?
     var recoveryDrafts: [HostedDraft]?
+    var replyRecovery: HostedReplyRecovery?
     var retryApproval: HostedRevision?
 }
 

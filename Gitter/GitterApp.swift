@@ -185,8 +185,7 @@ struct RepositoryCommands: Commands {
             Button("Stop") { store?.cancelRemoteActivity() }
                 .keyboardShortcut(".", modifiers: .command)
                 .disabled(store?.activeSheet != nil || store?.remoteActivity == nil
-                    || store?.hostedReview?.confirmation != nil || store?.hostedReview?.isDraftEditorOpen == true
-                    || store?.hostedReview?.requestLink != nil)
+                    || store?.hostedReview?.hasOpenSheet == true)
             Divider()
             // Off while a sheet is up for the same reason as the four above;
             // `stashBlockedReason` says so itself, and why otherwise.

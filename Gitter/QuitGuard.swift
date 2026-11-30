@@ -261,15 +261,17 @@ enum QuitGuard {
     }
 
     static func refuseWhileEditingHostedDraft(_ stores: [RepositoryStore], replyPending: Bool = false) -> Bool {
-        guard let editing = stores.first(where: { $0.hostedReview?.isDraftEditorOpen == true }) else { return false }
-        log("quit: called off while a hosted review draft editor is open")
+        guard let editing = stores.first(where: { $0.hostedReview?.hasOpenEditor == true }) else { return false }
+        log("quit: called off while a hosted review editor is open")
         if replyPending {
             callOff()
         } else {
             calledOff(reply: { _ in })
         }
         editing.registry?.show(editing)
-        tell(HostedReviewWording.quitWhileEditingDraft, window: editing.registry?.window(of: editing))
+        let message = editing.hostedReview?.threadReply == nil
+            ? HostedReviewWording.quitWhileEditingDraft : HostedReviewWording.quitWhileEditingReply
+        tell(message, window: editing.registry?.window(of: editing))
         return true
     }
 

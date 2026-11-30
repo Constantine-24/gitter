@@ -152,10 +152,12 @@ extension QuitFlowTests {
             #expect(QuitFlow.heldQuitEvents.isEmpty)
         }
 
-        @Test(arguments: [false, true]) func unsavedHostedFeedbackRefusesQuitBeforeClosingAnySheets(
-            summaryUnsettled: Bool
+        @Test(arguments: ["summary", "draft", "reply"]) func unsavedHostedFeedbackRefusesQuitBeforeClosingAnySheets(
+            editor: String
         ) async throws {
             defer { QuitFlow.quitEnded() }
+            defer { AppModel.windows.endAppTermination() }
+            let summaryUnsettled = editor == "summary"
             let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             let (store, _, cleanup) = makeTestStore()
@@ -165,9 +167,12 @@ extension QuitFlowTests {
             other.activeSheet = .rename("main")
             let drafts = HostedDraftStore(directory: URL.temporaryDirectory.appending(path: UUID().uuidString))
             let account = HostedConnection(provider: .gitHub, baseURL: HostedRemote.gitHubBase,
-                                           identity: HostedIdentity(id: "account", username: "reviewer"))
+                                           identity: QuitThreadReviewClient.reviewer)
             let services = HostedReviewServices(connections: { [account] },
-                makeClient: { _ in throw HostedReviewError.credentials }, drafts: drafts)
+                makeClient: { _ in
+                    guard editor == "reply" else { throw HostedReviewError.credentials }
+                    return QuitThreadReviewClient()
+                }, drafts: drafts)
             let remotes = [Remote(name: "origin", fetchURL: "https://github.com/org/repo.git", pushURL: nil)]
             let session = HostedReviewSession(remotes: remotes, services: services)
             store.hostedReview = session
@@ -178,6 +183,13 @@ extension QuitFlowTests {
                 await session.readTask?.value
                 session.setSummaryUnsettled(true, for: HostedDraftScope(project: project, accountID: account.identity.id, number: 1))
                 try #require(session.hasUnsettledSummary)
+            } else if editor == "reply" {
+                session.selectProject(try #require(session.projects.first))
+                await session.readTask?.value
+                session.selectRequest(1)
+                await session.readTask?.value
+                session.beginThreadReply(to: try #require(session.snapshot?.threadActions["1"]))
+                try #require(session.threadReply != nil)
             } else {
                 session.isDraftEditorOpen = true
             }
@@ -194,13 +206,15 @@ extension QuitFlowTests {
                 let outcome = await QuitFlow.run(reason, environment: recorder.environment(poll: .milliseconds(5), bound: .zero))
                 #expect(outcome == (summaryUnsettled ? .editingHostedSummary : .editingHostedDraft))
                 #expect(other.activeSheet == .rename("main"))
-                #expect(summaryUnsettled ? session.hasUnsettledSummary : session.isDraftEditorOpen)
+                #expect(summaryUnsettled ? session.hasUnsettledSummary
+                    : editor == "reply" ? session.threadReply != nil : session.isDraftEditorOpen)
                 #expect(!QuitFlow.isUnderWay)
             }
             #expect(QuitGuard.shouldTerminate([store]) == .terminateCancel)
             #expect(recorder.polls == 0)
             #expect(recorder.terminates == 0)
             let message = summaryUnsettled ? "Finish or discard the unsaved Review Summary before quitting Gitter."
+                : editor == "reply" ? "Post or cancel the discussion reply before quitting Gitter."
                 : "Save or cancel the hosted review draft before quitting Gitter."
             #expect(messages == Array(repeating: message, count: 3))
             #expect(fake.answers == [.init(1, -128)])
@@ -329,5 +343,27 @@ extension QuitFlowTests {
                 #expect(fake.answers == [.init(1, 0)])
             }
         }
+    }
+}
+
+private struct QuitThreadReviewClient: HostedReviewClient {
+    static let reviewer = HostedIdentity(id: "42", username: "reviewer")
+
+    func identity() async throws -> HostedIdentity { Self.reviewer }
+
+    func openRequests(in project: HostedProject) async throws -> [HostedRequest] { [] }
+
+    func snapshot(in project: HostedProject, number: Int) async throws -> HostedReviewSnapshot {
+        let request = HostedRequest(number: number, title: "Review", author: "author", sourceBranch: "feature",
+                                    targetBranch: "main", isDraft: false, isOpen: true, webURL: project.baseURL)
+        let actions = HostedThreadActions(
+            target: .init(project: project, number: number, id: .gitHub(rootCommentID: 1)), resolution: nil)
+        return HostedReviewSnapshot(request: request, revision: .init(base: "base", head: "head", start: nil),
+            files: [], discussions: [], verdicts: [], filesIncomplete: false, threadActions: ["1": actions])
+    }
+
+    func submit(in project: HostedProject, number: Int, revision: HostedRevision, drafts: [HostedDraft],
+                summary: String, verdict: HostedVerdict) async throws -> HostedSubmission {
+        throw HostedReviewError.unsupported
     }
 }

@@ -37,8 +37,8 @@ extension RepositoryStore {
             hostedReview.reportBusy()
             return true
         }
-        if hostedReview.isDraftEditorOpen {
-            hostedReview.reportDraftEditorOpen()
+        if hostedReview.hasOpenEditor {
+            hostedReview.reportEditorOpen()
             return true
         }
         if hostedReview.hasUnsettledSummary {

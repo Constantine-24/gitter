@@ -124,6 +124,13 @@ struct HostedThreadTarget: Codable, Hashable, Sendable {
     let project: HostedProject
     let number: Int
     let id: ID
+
+    var displayID: String {
+        switch id {
+        case let .gitHub(rootCommentID): String(rootCommentID)
+        case let .gitLab(discussionID, _): discussionID
+        }
+    }
 }
 
 enum HostedThreadOperation: Equatable, Sendable {

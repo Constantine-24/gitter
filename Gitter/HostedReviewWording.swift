@@ -116,6 +116,8 @@ enum HostedReviewWording {
     static let browserDraft = "This draft must be managed in GitLab. Open the merge request in your browser to continue."
     static let browserDraftsBlockPosting = "Some drafts must be managed in GitLab before posting this review."
     static let draftEditorOpen = "Save or cancel the open hosted review draft before continuing."
+    static let replyEditorOpen = "Post or cancel the open discussion reply before continuing."
+    static let quitWhileEditingReply = "Post or cancel the discussion reply before quitting Gitter."
     static let quitWhileEditingDraft = "Save or cancel the hosted review draft before quitting Gitter."
     static let gitLabUnsupported = "This GitLab action is unavailable in Gitter. For older GitLab versions, clear the summary to publish supported saved drafts. Use the browser for drafts with GitLab quick actions."
 
@@ -236,6 +238,7 @@ enum HostedReviewWording {
         case .busy: reviewBusy
         case .invalidDraft: invalidDraft
         case .draftEditorOpen: draftEditorOpen
+        case .replyEditorOpen: replyEditorOpen
         case .unsettledSummary: unsettledSummary
         case .reconcile: inspectOutcome
         }
