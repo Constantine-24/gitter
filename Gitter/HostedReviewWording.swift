@@ -44,6 +44,26 @@ enum HostedReviewWording {
     static let outsideDiffFeedback = "Outside Current Diff"
     static let olderRevision = "Older Revision"
     static let noDiscussions = "None yet"
+    static let reply = "Reply"
+    static let replyTitle = "Reply to Discussion"
+    static let replyEditor = "Discussion Reply"
+    static let replyPrompt = "Write a reply…"
+    static let postReply = "Post Reply"
+    static let postingReply = "Posting Reply"
+    static let replyNotPosted = "The reply could not be posted. Your text is still here."
+    static let replyStorage = "Gitter could not update local reply storage. Your text is still here."
+    static let discardReplyPrompt = "Discard the unsent reply?"
+    static let keepEditingReply = "Keep Editing"
+    static let discardReply = "Discard Reply"
+    static let resolveDiscussion = "Resolve"
+    static let reopenDiscussion = "Reopen"
+    static let resolvedDiscussion = "Resolved"
+    static let replyRecoveries = "Reply Copies for Recovery"
+    static let replyRecoveryExplanation = "Check the discussion in your browser before reusing a copy."
+    static let copyReply = "Copy Reply"
+    static let discardReplyCopy = "Discard Copy…"
+    static let discardReplyCopyPrompt = "Discard this local reply copy?"
+    static let confirmDiscardReplyCopy = "Discard Copy"
     static let draft = "Draft"
     static let closed = "Closed"
     static let revision = "Revision"
@@ -162,6 +182,18 @@ enum HostedReviewWording {
 
     static func projectLabel(_ project: HostedProject) -> String {
         "\(project.path) · \(project.baseURL.absoluteString)"
+    }
+
+    static func discussionTarget(_ target: HostedThreadTarget) -> String {
+        "Discussion \(target.displayID)"
+    }
+
+    static func threadOutcome(_ outcome: HostedReviewSession.ThreadOutcome) -> String {
+        switch outcome {
+        case .replyPosted: "Reply posted."
+        case .resolved: "Discussion resolved."
+        case .reopened: "Discussion reopened."
+        }
     }
 
     static func requestLinkHint(_ project: HostedProject) -> String {

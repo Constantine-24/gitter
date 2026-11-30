@@ -54,14 +54,7 @@ struct HostedReviewFeedbackView: View {
         if session.canRetryApproval {
             Button(HostedReviewWording.retryApproval) { session.prepareSubmission(approvalOnly: true) }
         }
-        if session.needsReconciliation {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(HostedReviewWording.inspectOutcome)
-                if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
-                Button(HostedReviewWording.acknowledgeOutcome) { session.acknowledgeReconciliation() }
-                    .disabled(!session.reconciled)
-            }
-        }
+        HostedReviewThreadResults(session: session, browserURL: browserURL)
         if !session.recoveryDrafts.isEmpty {
             DisclosureGroup(HostedReviewWording.recoveryDrafts) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -227,7 +220,7 @@ struct HostedReviewFeedbackView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(HostedReviewWording.discussions).font(.headline)
                 ForEach(feedback.requestThreads) { thread in
-                    HostedDiscussionCard(thread: thread)
+                    HostedDiscussionCard(thread: thread, session: session, browserURL: browserURL)
                 }
             }
         }
@@ -238,7 +231,7 @@ struct HostedReviewFeedbackView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(feedback.unavailableThreads) { thread in
                     let location = thread.root.anchor.map { HostedReviewWording.location($0) }
-                    HostedDiscussionCard(thread: thread, location: location)
+                    HostedDiscussionCard(thread: thread, location: location, session: session, browserURL: browserURL)
                 }
                 ForEach(feedback.unavailableDrafts) { draft in
                     HostedSavedDraftCard(draft: draft, location: draft.anchor.map { HostedReviewWording.location($0) },
@@ -311,6 +304,8 @@ struct HostedSavedDraftCard: View {
 struct HostedDiscussionCard: View {
     let thread: HostedReviewInlineFeedback.Thread
     var location: String? = nil
+    let session: HostedReviewSession
+    let browserURL: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -325,14 +320,105 @@ struct HostedDiscussionCard: View {
                         if note.id == thread.root.id && thread.root.isOutdated {
                             Text(HostedReviewWording.olderRevision).font(.caption).foregroundStyle(.secondary)
                         }
+                        if note.id == thread.root.id && thread.actions?.resolution?.isResolved == true {
+                            Text(HostedReviewWording.resolvedDiscussion).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     HostedFeedbackText(source: note.body)
                 }
             }
+            threadControls
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary, in: .rect(cornerRadius: 6))
+    }
+
+    private var threadControls: some View {
+        let actions = session.snapshot?.request.isOpen == true ? thread.actions : nil
+        let desired = actions?.resolution?.isResolved == false
+        let offersResolution = actions?.canSetResolved(desired) == true
+        return HStack(spacing: 8) {
+            if let actions {
+                Button(HostedReviewWording.reply) { session.beginThreadReply(to: actions) }
+                    .disabled(!session.canReply(to: actions))
+                if offersResolution {
+                    Button(desired ? HostedReviewWording.resolveDiscussion : HostedReviewWording.reopenDiscussion) {
+                        Task { await session.setThreadResolved(desired, on: actions) }
+                    }
+                    .disabled(!session.canSetThreadResolved(desired, on: actions))
+                }
+            }
+            if !offersResolution, let browserURL {
+                Link(HostedReviewWording.openInBrowser, destination: browserURL).font(.caption)
+            }
+        }
+        .controlSize(.small)
+    }
+}
+
+struct HostedReviewThreadResults: View {
+    let session: HostedReviewSession
+    let browserURL: URL?
+    var copy: (String) -> Void = { Clipboard.copy($0) }
+    @State private var discarding: HostedReplyRecovery?
+
+    var body: some View {
+        Group {
+            if let outcome = session.threadOutcome {
+                Label(HostedReviewWording.threadOutcome(outcome), systemImage: "checkmark.circle")
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary, in: .rect(cornerRadius: 6))
+            }
+            if session.needsReconciliation {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(HostedReviewWording.inspectOutcome)
+                    if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
+                    Button(HostedReviewWording.acknowledgeOutcome) { session.acknowledgeReconciliation() }
+                        .disabled(!session.reconciled)
+                }
+            }
+            if !session.replyRecoveries.isEmpty {
+                DisclosureGroup(HostedReviewWording.replyRecoveries) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(HostedReviewWording.replyRecoveryExplanation).font(.callout).foregroundStyle(.secondary)
+                        ForEach(session.replyRecoveries) { recovery in
+                            recoveryCard(recovery)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+            }
+        }
+        .alert(HostedReviewWording.discardReplyCopyPrompt, isPresented: Binding(
+            get: { discarding != nil }, set: { if !$0 { discarding = nil } }
+        ), presenting: discarding) { recovery in
+            Button(HostedReviewWording.confirmDiscardReplyCopy, role: .destructive) {
+                session.clearReplyRecovery(recovery.id)
+            }
+            Button(HostedReviewWording.cancel, role: .cancel) {}
+        }
+    }
+
+    private func recoveryCard(_ recovery: HostedReplyRecovery) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: HostedReviewWording.discussionTarget(recovery.target))
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(verbatim: recovery.body).textSelection(.enabled)
+            HStack {
+                Button(HostedReviewWording.copyReply) { copy(recovery.body) }
+                Button(HostedReviewWording.discardReplyCopy, role: .destructive) { discarding = recovery }
+                    .disabled(session.needsReconciliation || session.isReading)
+            }
+            .controlSize(.small)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: .rect(cornerRadius: 6))
+        .accessibilityElement(children: .contain)
     }
 }
 

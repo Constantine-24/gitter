@@ -30,4 +30,10 @@ struct HostedReviewWordingTests {
         #expect(HostedReviewWording.draftScope(provider: .gitHub, count: 1, approvalOnly: false, postsFeedback: true)
             == "Post 1 inline comment from Gitter.")
     }
+
+    @Test func discussionOutcomesReportTheConfirmedAction() {
+        #expect(HostedReviewWording.threadOutcome(.replyPosted) == "Reply posted.")
+        #expect(HostedReviewWording.threadOutcome(.resolved) == "Discussion resolved.")
+        #expect(HostedReviewWording.threadOutcome(.reopened) == "Discussion reopened.")
+    }
 }
