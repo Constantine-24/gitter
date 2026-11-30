@@ -32,7 +32,7 @@ struct LocalQuitPresentation: Equatable {
         let activity: RemoteActivity
         let token: Int
         let messages: Int
-        var receipt: (detail: String, status: LocalQuitPresentation.Row.Status)?
+        var receipt: (detail: String, status: LocalQuitPresentation.Row.Status, messageCount: Int)?
         var integration: LocalMutationID?
     }
 
@@ -53,11 +53,11 @@ struct LocalQuitPresentation: Equatable {
         environment.registry?.localQuitRequest = self
         for store in stores {
             enroll(store)
-            guard waitsForLocalWork else { continue }
-            let followsLane = store.remoteActivity.map { $0.isWrite || $0.kind == .pull } ?? false
+            let followsLane = store.remoteActivity.map { $0.isWrite || (waitsForLocalWork && $0.kind == .pull) } ?? false
             if followsLane, let activity = store.remoteActivity {
                 lanes.append(Lane(store: store, activity: activity, token: store.laneToken, messages: store.laneMessagesToRead))
             }
+            guard waitsForLocalWork else { continue }
             trackMutation(in: store)
             store.isRetainedForLocalQuit = store.activeLocalMutationID != nil || followsLane
         }
@@ -95,7 +95,15 @@ struct LocalQuitPresentation: Equatable {
     func recordLaneEnding(in store: RepositoryStore, lane: RemoteLane, detail: String, needsAttention: Bool) {
         guard let index = lanes.firstIndex(where: { $0.store === store && $0.token == lane.token }),
               lanes[index].receipt == nil else { return }
-        lanes[index].receipt = (detail, needsAttention ? .attention : .completed)
+        lanes[index].receipt = (detail, needsAttention ? .attention : .completed, store.laneMessagesToRead)
+    }
+
+    /// The write can already have handed its lane to a recovery fetch or lost its window.
+    var writesNeedingAttention: [(store: RepositoryStore, detail: String, messageCount: Int)] {
+        lanes.compactMap { lane in
+            guard lane.activity.isWrite, let receipt = lane.receipt, receipt.status == .attention else { return nil }
+            return (lane.store, receipt.detail, receipt.messageCount)
+        }
     }
 
     func current() -> LocalQuitPresentation {

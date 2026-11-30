@@ -11,6 +11,7 @@ enum QuitFlow {
         /// AppKit termination was scheduled. A superseded or timed-out request can expire before delivery.
         case terminateCalled
         case localWork
+        case remoteWriteNeedsAttention
         /// A quit was already under way; nothing was done.
         case ignoredAlreadyUnderWay
         /// A sheet was still attached at the bound; the app keeps running.
@@ -162,7 +163,7 @@ enum QuitFlow {
         guard intent == token else { return .ignoredAlreadyUnderWay }
         let stores = environment.stores()
         if let refused = refusal(stores) { return refused }
-        if attentionSinceConfirmation() { return .localWork }
+        if let outcome = attentionAtHandoff() { return outcome }
         let open = stores.count { $0.activeSheet != nil || $0.hostedReview?.hasOpenSheet == true }
         QuitGuard.log("quit: asked (\(reason.rawValue)); closing \(open) sheet(s)")
         for store in stores {
@@ -171,12 +172,11 @@ enum QuitFlow {
             store.hostedReview?.cancelSubmission()
         }
 
-        let clock = ContinuousClock()
-        let closing = clock.now
+        let closing = environment.now()
         while environment.sheetsAttached() {
             guard intent == token else { return .ignoredAlreadyUnderWay }
-            if attentionSinceConfirmation() { return .localWork }
-            guard clock.now - closing < environment.bound else {
+            if let outcome = attentionAtHandoff() { return outcome }
+            guard environment.now() - closing < environment.bound else {
                 QuitGuard.log("quit: a sheet did not close")
                 environment.beep()
                 quitEnded()
@@ -186,19 +186,26 @@ enum QuitFlow {
             try? await Task.sleep(for: environment.poll)
         }
 
-        QuitGuard.log("quit: no sheet attached after \(clock.now - closing); terminating")
         guard intent == token else { return .ignoredAlreadyUnderWay }
-        if attentionSinceConfirmation() { return .localWork }
-        awaitingDelegate = true
+        if let outcome = attentionAtHandoff() { return outcome }
+        QuitGuard.log("quit: no sheet attached after \(environment.now() - closing); terminating")
         let asksBefore = delegateAsks
+        var canceledBeforeDelivery: Outcome?
         environment.scheduleTermination {
-            guard intent == token, awaitingDelegate, !attentionSinceConfirmation() else { return }
+            guard intent == token, delegateAsks == asksBefore, !awaitingDelegate else { return }
+            canceledBeforeDelivery = attentionAtHandoff()
+            guard canceledBeforeDelivery == nil else { return }
+            awaitingDelegate = true
             environment.terminate()
         }
-        let terminated = clock.now
+        let scheduled = environment.now()
         while delegateAsks == asksBefore, intent == token {
-            if attentionSinceConfirmation() { return .localWork }
-            guard clock.now - terminated < environment.bound else {
+            // After delivery, the matching delegate must be able to cancel with the result still available.
+            let timedOut = environment.now() - scheduled >= environment.bound
+            if !awaitingDelegate || timedOut, let outcome = attentionAtHandoff() { return outcome }
+            if timedOut {
+                // Treat an unanswered request at the bound as dropped. The delegate has no request ID,
+                // and a later direct Quit must be able to start a fresh request.
                 QuitGuard.log("quit: AppKit did not ask")
                 quitEnded()
                 answerHeldQuitEvents(quitting: false)
@@ -206,13 +213,17 @@ enum QuitFlow {
             }
             try? await Task.sleep(for: environment.poll)
         }
-        return .terminateCalled
+        return canceledBeforeDelivery ?? .terminateCalled
     }
 
-    private static func attentionSinceConfirmation() -> Bool {
-        guard let local, local.confirmed, local.current().phase == .attention else { return false }
-        update(local)
-        return true
+    private static func attentionAtHandoff() -> Outcome? {
+        guard let local else { return nil }
+        if local.waitsForLocalWork {
+            guard local.confirmed, local.current().phase == .attention else { return nil }
+            update(local)
+            return .localWork
+        }
+        return QuitGuard.refuseForCompletedWrites(local) ? .remoteWriteNeedsAttention : nil
     }
 
     static func applicationShouldTerminate(environment: Environment = .live) -> NSApplication.TerminateReply {
@@ -222,7 +233,7 @@ enum QuitFlow {
             return .terminateCancel
         }
         delegateWasAsked()
-        if attentionSinceConfirmation() { return .terminateCancel }
+        if attentionAtHandoff() != nil { return .terminateCancel }
         return QuitGuard.shouldTerminate(environment.stores())
     }
 

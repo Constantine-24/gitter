@@ -520,8 +520,23 @@ enum QuitGuard {
     /// `store`'s lane ending is told without the call-off's own alert — its window is there (on
     /// screen, or hidden: the hidden ending's alert tells it), or that alert has already told it
     /// and its Close then closed the window for real (fix round 1, Important 1).
-    static func hasWindow(_ store: RepositoryStore, in registry: WindowRegistry) -> Bool {
-        registry.window(of: store) != nil || store.laneMessagesTold == store.laneMessagesToRead
+    static func hasWindow(_ store: RepositoryStore, in registry: WindowRegistry, messageCount: Int? = nil) -> Bool {
+        registry.window(of: store) != nil || store.laneMessagesTold == (messageCount ?? store.laneMessagesToRead)
+    }
+
+    /// An ordinary Quit is still at the synchronous handoff, before any terminateLater reply.
+    static func refuseForCompletedWrites(_ request: LocalQuitRequest) -> Bool {
+        let writes = request.writesNeedingAttention
+        guard !writes.isEmpty else { return false }
+        let messages = writes.compactMap { write -> String? in
+            let registry = write.store.registry ?? request.environment.registry ?? AppModel.windows
+            guard !hasWindow(write.store, in: registry, messageCount: write.messageCount) else { return nil }
+            return RemoteWording.quitCalledOffInClosedWindow(repository: write.store.root?.lastPathComponent, told: write.detail)
+        }
+        log("quit: called off, a remote write ended with something to read before AppKit decided")
+        calledOff(reply: { _ in })
+        if !messages.isEmpty { tell(messages.joined(separator: "\n\n")) }
+        return true
     }
 
     static func callingOff(
