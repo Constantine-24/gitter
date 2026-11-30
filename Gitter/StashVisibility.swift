@@ -4,6 +4,8 @@ import Observation
 
 struct StashVisibilityContext: Hashable {
     fileprivate let directory: String
+    fileprivate let gitPointer: StashPointerWitness
+    fileprivate let commonPointer: StashPointerWitness?
 }
 
 struct StashVisibilityAction {
@@ -77,33 +79,87 @@ extension RepositoryStore {
     var liveStashVisibilityContext: StashVisibilityContext? {
         // Git can override the on-disk layout when Gitter inherits these environment variables.
         guard !isClosed, let root, getenv("GIT_DIR") == nil, getenv("GIT_COMMON_DIR") == nil else { return nil }
-        return StashRepositoryIdentity.commonDirectory(at: root).map(StashVisibilityContext.init(directory:))
+        return StashRepositoryIdentity.context(at: root)
+    }
+}
+
+fileprivate struct StashPointerWitness: Hashable {
+    private struct Entry: Hashable {
+        private struct Revision: Hashable {
+            let modifiedSeconds: Int
+            let modifiedNanoseconds: Int
+            let changedSeconds: Int
+            let changedNanoseconds: Int
+
+            init(_ info: stat) {
+                modifiedSeconds = info.st_mtimespec.tv_sec
+                modifiedNanoseconds = info.st_mtimespec.tv_nsec
+                changedSeconds = info.st_ctimespec.tv_sec
+                changedNanoseconds = info.st_ctimespec.tv_nsec
+            }
+        }
+
+        let isDirectory: Bool
+        private let device: dev_t
+        private let inode: ino_t
+        private let revision: Revision?
+
+        init(_ info: stat) {
+            isDirectory = info.st_mode & S_IFMT == S_IFDIR
+            device = info.st_dev
+            inode = info.st_ino
+            // Git routinely changes directory contents. Only pointer files and links need a revision.
+            revision = isDirectory ? nil : Revision(info)
+        }
+    }
+
+    private let marker: Entry
+    private let linkTarget: Entry?
+
+    var isDirectory: Bool { (linkTarget ?? marker).isDirectory }
+
+    init?(at path: String, markerInfo: stat) {
+        marker = Entry(markerInfo)
+        if markerInfo.st_mode & S_IFMT == S_IFLNK {
+            var target = stat()
+            guard stat(path, &target) == 0 else { return nil }
+            linkTarget = Entry(target)
+        } else {
+            linkTarget = nil
+        }
     }
 }
 
 private enum StashRepositoryIdentity {
-    static func commonDirectory(at root: URL) -> String? {
+    static func context(at root: URL) -> StashVisibilityContext? {
         // Read the current .git entry. The watcher uses the layout captured when the window opened.
         let dotGit = root.appending(path: ".git").path
         var entry = stat()
-        guard stat(dotGit, &entry) == 0 else { return nil }
-        let gitDirectory = entry.st_mode & S_IFMT == S_IFDIR
+        guard lstat(dotGit, &entry) == 0,
+            let gitPointer = StashPointerWitness(at: dotGit, markerInfo: entry)
+        else { return nil }
+        let gitDirectory = gitPointer.isDirectory
             ? canonicalDirectory(dotGit)
             : directoryNamed(in: dotGit, after: "gitdir: ", relativeTo: root.path)
         guard let gitDirectory else { return nil }
 
         let marker = gitDirectory + "/commondir"
         let common: String
+        let commonPointer: StashPointerWitness?
         // A broken symlink or failed read must not look like an absent commondir.
         if lstat(marker, &entry) == 0 {
-            guard let target = directoryNamed(in: marker, relativeTo: gitDirectory) else { return nil }
+            guard let witness = StashPointerWitness(at: marker, markerInfo: entry),
+                let target = directoryNamed(in: marker, relativeTo: gitDirectory)
+            else { return nil }
             common = target
+            commonPointer = witness
         } else {
             guard errno == ENOENT else { return nil }
             common = gitDirectory
+            commonPointer = nil
         }
         guard isAccessibleDirectory(common + "/objects"), isAccessibleDirectory(common + "/refs") else { return nil }
-        return common
+        return StashVisibilityContext(directory: common, gitPointer: gitPointer, commonPointer: commonPointer)
     }
 
     private static func directoryNamed(in marker: String, after prefix: String = "", relativeTo base: String) -> String? {

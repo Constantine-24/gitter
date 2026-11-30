@@ -49,6 +49,10 @@ struct StashVisibilityTests {
         #expect(main.stashes == [first])
         #expect(try repo.git("stash", "list", "--format=%H %gd %gs") == reflogBeforeHide)
 
+        try repo.git("pack-refs", "--all")
+        #expect(main.hiddenStashSHAs == [first.sha])
+        #expect(other.hiddenStashSHAs == [first.sha])
+
         try repo.write("f", "second\n")
         try repo.git("stash", "push", "-m", "second")
         await main.refresh()
@@ -144,6 +148,9 @@ struct StashVisibilityTests {
         try "gitdir: ../metadata \r\n\r\n".write(to: gitfile, atomically: true, encoding: .utf8)
         #expect(try repo.git("-C", clone.path, "rev-parse", "--path-format=absolute", "--git-common-dir")
             .hasSuffix("/metadata \n"))
+        #expect(other.stashVisibilityContext == nil)
+        await other.refresh()
+        await waitUntilIdle(other)
         #expect(other.setStashHidden(true, sha: sha))
         #expect(main.setStashHidden(false, sha: sha))
         #expect(main.hiddenStashSHAs.isEmpty)
@@ -263,6 +270,100 @@ struct StashVisibilityTests {
         #expect(current.stashVisibilityContext == nil)
         try retargeted.write(to: gitfile, atomically: true, encoding: .utf8)
         #expect(current.stashVisibilityContext == nil)
+    }
+
+    enum RewrittenPointer: CaseIterable {
+        case atomicGitfile, linkedCommonDirectory, symlinkedGitfile
+    }
+
+    @Test(.timeLimit(.minutes(10)), arguments: RewrittenPointer.allCases)
+    func aPointerRestoredDuringTheReadCannotAttributeAnotherRepositorysStashes(_ pointer: RewrittenPointer) async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        let windows = TestRegistry()
+        defer { windows.remove() }
+        try repo.commit("f", "base\n", "base")
+        try repo.write("f", "saved\n")
+        try repo.git("stash", "push", "-m", "original")
+        let clone = repo.directory.appending(path: "clone")
+        try repo.git("clone", "--no-hardlinks", repo.url.path, clone.path)
+        try repo.git("-C", clone.path, "fetch", repo.url.path, "refs/stash")
+        try repo.git("-C", clone.path, "stash", "store", "-m", "other", "FETCH_HEAD")
+
+        let checkout = repo.directory.appending(path: "retargeted")
+        let marker: URL
+        let original: String
+        let retargeted: String
+        if pointer == .linkedCommonDirectory {
+            try repo.git("worktree", "add", "--detach", checkout.path, "HEAD")
+            let admin = try #require(RepositoryDirectories.resolve(root: checkout)?.gitDirectory)
+            marker = admin.appending(path: "commondir")
+            original = "../..\n"
+            retargeted = clone.appending(path: ".git").path + "\n"
+        } else {
+            try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
+            try "base\n".write(to: checkout.appending(path: "f"), atomically: true, encoding: .utf8)
+            let gitfile = checkout.appending(path: ".git")
+            marker = pointer == .symlinkedGitfile ? repo.directory.appending(path: "gitdir-marker") : gitfile
+            original = "gitdir: ../repo/.git\n"
+            retargeted = "gitdir: ../clone/.git\n"
+            try original.write(to: marker, atomically: true, encoding: .utf8)
+            if pointer == .symlinkedGitfile {
+                try FileManager.default.createSymbolicLink(at: gitfile, withDestinationURL: marker)
+            }
+        }
+
+        let main = await windows.opened(repo)
+        let other = windows.registry.makeStore()
+        await open(other, clone)
+        let backend = TestBackend()
+        let current = windows.registry.makeStore(backend: backend)
+        await open(current, checkout)
+        let first = try #require(main.stashes.first)
+        let second = try #require(other.stashes.first)
+        #expect(first.sha == second.sha)
+        #expect(first.reflogSubject != second.reflogSubject)
+        #expect(current.stashes == [first])
+        let originalAction = try #require(current.sidebarRows.stashVisibilityAction(sha: first.sha))
+        let before = DefaultsDomainSnapshot.read(windows.scratch.suiteName)
+
+        let changed = Recorded(false)
+        let restored = Recorded(false)
+        backend.hook(.snapshot) {
+            if !changed.value {
+                try retargeted.write(to: marker, atomically: pointer == .atomicGitfile, encoding: .utf8)
+                changed.set(true)
+            }
+        }
+        backend.hook(.snapshot, .after) { [weak backend] in
+            if !restored.value {
+                try original.write(to: marker, atomically: pointer == .atomicGitfile, encoding: .utf8)
+                restored.set(true)
+                _ = backend?.hold(.snapshot)
+            }
+        }
+        defer {
+            backend.releaseAll()
+            await waitUntilIdle(current)
+        }
+        try #require(await current.refreshWithFailure() == nil)
+        try #require(changed.value && restored.value)
+        #expect(try String(contentsOf: marker, encoding: .utf8) == original)
+        #expect(current.stashes == [second])
+        #expect(current.stashVisibilityContext == nil)
+        #expect(current.sidebarRows.stashVisibilityAction(sha: second.sha) == nil)
+        #expect(!current.setStashHidden(true, sha: second.sha, in: originalAction.context))
+        #expect(main.hiddenStashSHAs.isEmpty)
+        #expect(other.hiddenStashSHAs.isEmpty)
+        expectUnchanged(before, DefaultsDomainSnapshot.read(windows.scratch.suiteName))
+
+        backend.releaseAll()
+        try #require(await current.refreshWithFailure() == nil)
+        #expect(current.stashes == [first])
+        let fresh = try #require(current.sidebarRows.stashVisibilityAction(sha: first.sha))
+        #expect(current.setStashHidden(true, sha: fresh.sha, in: fresh.context))
+        #expect(main.hiddenStashSHAs == [first.sha])
+        #expect(other.hiddenStashSHAs.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(10)))
