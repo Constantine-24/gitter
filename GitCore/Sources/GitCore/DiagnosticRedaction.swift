@@ -227,17 +227,22 @@ public enum DiagnosticRedaction {
             guard proseDelimiter(scalars[next]) || ",;.:!?".unicodeScalars.contains(scalars[next]) else {
                 return false
             }
-            if let authority, index >= authority,
-               !urlHasHost(in: scalars, startingAt: authority, endingAt: index) {
-                // A quote followed by more userinfo can be literal password punctuation.
-                let tailStart = afterQuotePadding(in: scalars[next...])
-                let tail = scalars[tailStart...].prefix { !$0.properties.isWhitespace && $0 != closing }
-                let schemeStart = tail.drop(while: { ",;.:!?".unicodeScalars.contains($0) }).startIndex
-                if tail.contains("@"), schemeEnd(in: scalars, startingAt: schemeStart) == nil {
-                    return false
-                }
+            guard let authority, index >= authority else { return true }
+            let hasHost = urlHasHost(in: scalars, startingAt: authority, endingAt: index)
+            if hasHost, scalars[authority..<index].contains(where: { "/?\u{23}".unicodeScalars.contains($0) }) {
+                return true
             }
-            return true
+
+            // An apparent host can be the first part of userinfo. When it is already
+            // valid host syntax, require the rest of the address to reach the closing quote.
+            let tailStart = afterQuotePadding(in: scalars[next...])
+            let tail = scalars[tailStart...].prefix { !$0.properties.isWhitespace && $0 != closing }
+            if hasHost, tail.endIndex == scalars.count || scalars[tail.endIndex] != closing { return true }
+            let candidate = tail.drop(while: { ",;.:!?".unicodeScalars.contains($0) })
+            guard let first = candidate.first, !"'\"<".unicodeScalars.contains(first),
+                  schemeEnd(in: scalars, startingAt: candidate.startIndex) == nil
+            else { return true }
+            return !candidate.prefix(while: { !"/?\u{23}".unicodeScalars.contains($0) }).contains("@")
         }
     }
 
@@ -431,10 +436,12 @@ extension DiagnosticRedaction {
     }
 
     private static func positionalArguments(_ command: String, _ arguments: ArraySlice<String>) -> [Int] {
+        // Only required, separate values consume the next operand. Optional values such as
+        // --recurse-submodules=on-demand are part of the option itself.
         let takesValue: [String] = switch command {
         case "remote": ["-t", "-m"]
         case "fetch": ["--upload-pack", "--depth", "--deepen", "--shallow-since", "--shallow-exclude",
-                       "--server-option", "-o", "--filter", "--jobs", "-j"]
+                       "--server-option", "-o", "--filter", "--jobs", "-j", "--negotiation-tip", "--refmap"]
         case "push": ["--receive-pack", "--exec", "--push-option", "-o"]
         case "ls-remote": ["--upload-pack", "--exec", "--server-option", "-o"]
         case "clone": ["-b", "-o", "-u", "--branch", "--origin", "--upload-pack", "--depth",

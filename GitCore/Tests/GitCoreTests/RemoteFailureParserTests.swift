@@ -382,6 +382,18 @@ import Testing
         #expect(DiagnosticRedaction.prose(line) == "git@host: Permission denied (publickey). See https://example.invalid/r")
     }
 
+    @Test func apparentHostBeforeAQuoteCanBeTokenUserinfo() {
+        for userinfo in ["synthetic-marker',x", "synthetic-marker' ,x"] {
+            let line = "fatal: Authentication failed for 'https://\(userinfo)@example.invalid/r'"
+            #expect(RemoteFailureParser.parse(stderr: line) == .authenticationFailed(url: "https://example.invalid/r"))
+            #expect(DiagnosticRedaction.prose(line) == "fatal: Authentication failed for 'https://example.invalid/r'")
+        }
+
+        let separate = "fatal: Authentication failed for 'https://one.invalid',https://u:synthetic-marker@two.invalid/r"
+        #expect(RemoteFailureParser.parse(stderr: separate) == .authenticationFailed(url: "https://one.invalid"))
+        #expect(DiagnosticRedaction.prose(separate) == "fatal: Authentication failed for 'https://one.invalid',https://two.invalid/r")
+    }
+
     @Test func quotedRedirectDoesNotEnterTypedAuthenticationPayload() {
         let line = "fatal: Authentication failed for 'https://u:p'ss@one.invalid/r' (redirected from 'https://v:synthetic-marker@two.invalid/s')"
         #expect(RemoteFailureParser.parse(stderr: line) == .authenticationFailed(url: "https://one.invalid/r"))

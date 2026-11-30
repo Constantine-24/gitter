@@ -367,6 +367,20 @@ final class RecordingLog: CommandLog {
         #expect(entry(arguments: ["fetch", "-m", "origin", raw]).arguments == ["fetch", "-m", "origin", kept])
     }
 
+    @Test func fetchOptionValuesDoNotTakeTheRemoteOperandSlot() {
+        let raw = "https://u:synthetic marker@example.invalid/r"
+        let kept = "https://example.invalid/r"
+        for options in [
+            ["--negotiation-tip", "HEAD"],
+            ["--refmap", "refs/heads/*:refs/remotes/origin/*"],
+            ["--negotiation-tip=HEAD", "--refmap=refs/heads/*:refs/remotes/origin/*"],
+            ["--recurse-submodules"],
+            ["--recurse-submodules=on-demand"],
+        ] {
+            #expect(entry(arguments: ["fetch"] + options + [raw]).arguments == ["fetch"] + options + [kept])
+        }
+    }
+
     @Test func revParseRevisionAndTrailingPathAreLiteral() {
         let revision = "HEAD:icon@2x.png"
         let path = "HEAD:assets@2x.png"
