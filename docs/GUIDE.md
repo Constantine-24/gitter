@@ -72,7 +72,8 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
 - Ahead/behind badges on the branch button and the sidebar's branches: `↑2 ↓3`, "gone" when
   the upstream was deleted, and `↑1 · main` when the upstream is a local branch; the Pull and
   Push buttons carry the same counts
-- Copy a remote's URL from its sidebar menu, with credentials embedded in the address removed
+- **Copy URL** and **Copy Push URL** copy a remote address with recognized login information
+  removed. A usable SSH login can stay
 - **Prune** a remote (Remotes ▸ Prune "origin"…, or the remote's sidebar menu): the sheet lists
   every remote-tracking branch the server no longer has with its full id, the commits only they
   hold — counted once — and a ticked "Keep … as" branch for each ref that alone holds some (Keep
@@ -82,11 +83,11 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
 - **Push** or **Fast-Forward** a branch that is not checked out, from its sidebar menu — never
   forced, and a fast-forward only when the branch has nothing of its own and no worktree uses it;
   **Set Upstream…**, **Change Upstream…** and **Unset Upstream** on any local branch
-- **Add Remote…**, and **Edit URL…**, **Rename…** and **Remove…** on a remote's row: the configured
-  address with embedded credentials removed, and any `insteadOf` rewrite on its own line. The removal
-  sheet lists every ref it deletes with its id, the commits it would strand (keepable), and the
-  branches left with no upstream or pushing elsewhere. A remote with no URL is in the sidebar,
-  marked "no URL", and nothing talks to it until it has one
+- **Add Remote…**, **Edit URL…**, **Rename…** and **Remove…** on a remote's row. Edit URL shows
+  the configured address with recognized login information removed and any `insteadOf` rewrite
+  on its own line. The removal sheet lists every ref it deletes with its id, the commits it would
+  strand (keepable), and the branches left with no upstream or pushing elsewhere. A remote with
+  no URL is in the sidebar, marked "no URL", and nothing talks to it until it has one
 - **Stash** every change or only the selected files, with a message and, if you ask, untracked
   files too (Repository ▸ Stash Changes…, ⌥⌘S, or **Stash…** in the working copy). The sidebar's
   **Stashes** section lists them. Selecting one shows its files and diff read-only, with untracked
@@ -226,22 +227,25 @@ Gitter blocks drafts, replies and summaries with lines that look like Quick Acti
 a fenced code block. Copy the text you want to keep and use **Open in Browser** to finish in
 GitLab.
 
-If Gitter reports that a discussion changed, use **Refresh Hosted Review** and check the thread
-before trying again. If Gitter reports a refusal, the reply text stays in the editor. Copy it
-before closing the editor if you need to refresh and start the reply again. A confirmation
-such as “Reply posted.” remains visible if the follow-up refresh fails.
+If Gitter refuses to post a reply, the reply text stays in the editor. If Gitter asks you to
+refresh, copy the text, close the reply sheet, then use **Refresh Hosted Review** and check the
+discussion before starting a new reply. If another write's outcome is uncertain, follow the
+inspection and acknowledgment steps below before starting the reply again. A confirmation such
+as “Reply posted.” remains visible if the follow-up refresh fails.
 
 If GitLab reports that feedback posted and approval still needs attention, use **Retry Approval…**
 when Gitter offers it. It asks for approval again on the reviewed revision. Otherwise, use **Open
 in Browser** to finish the approval.
 
 If Gitter cannot confirm a write's outcome, use **Refresh Hosted Review** and inspect the
-drafts and discussions. Check the request with **Open in Browser**
-to see what landed, then choose **I Checked the Outcome**. Retry only if the provider still needs
-the action. For an uncertain reply, Gitter keeps the submitted text under **Reply Copies for
-Recovery**. Use **Copy Reply** to retrieve the text for that discussion. Any **Draft Copies for
-Recovery** appear in their own section. Each reply copy stays available after acknowledgment
-until you choose **Discard Copy…** for it.
+drafts and discussions. After an uncertain **Resolve** or **Reopen**, Gitter shows the discussion
+ID and which action was attempted. Check the request with **Open in Browser** to see what landed,
+then choose **I Checked the Outcome**. Retry only if the provider still needs the action.
+
+For an uncertain reply, Gitter keeps the submitted text under **Reply Copies for Recovery**.
+Use **Copy Reply** to retrieve the text for that discussion. Any **Draft Copies for Recovery**
+appear in their own section. Each reply copy stays available after acknowledgment until you
+choose **Discard Copy…** for it.
 
 ### Copy and paste diffs
 
@@ -537,8 +541,9 @@ selected in your window, that window goes back to Working Copy.
 
 A hidden entry remains in Git's stash list. Its row in **Hidden Stashes** still offers
 **Apply and Keep Stash** and **Copy SHA**. Recovery notices can still apply or undo the matching
-entry. If a notice offers **Show Copy**, it opens the original entry and temporarily shows it in
-that window's sidebar until you change the selection.
+entry. **Show Copy** on a recovery notice opens the original entry in the detail pane. When the
+**Stashes** section is expanded, it also shows a temporary row there until you change the
+selection.
 
 **Apply and Keep Stash** restores by the full SHA of the entry you chose, even if another Git
 process moves it to a different position. If a fresh list read finds the entry gone before
@@ -1016,16 +1021,18 @@ different branch, which is then shown as written. When `branch.autoSetupRebase` 
 **Remotes.** **Add Remote…** checks the name as you type — git's rules, plus a leading `-`,
 `HEAD`, `@`, and a remote of that name or nested in one, ignoring case — and refuses a URL that
 begins with `-`, is an `ext::` command or holds a control character; it adds the remote without
-fetching (never `remote add -f`) and then fetches it with Gitter's own fetch. **Edit URL…** shows
-the URLs **as your configuration writes them** — not the `insteadOf`-rewritten one `git remote
--v` prints, which is shown on a line of its own ("git connects to …") — so saving never replaces
-your `https://…` with the rewritten `git@…`. When Gitter removes credentials from the login
-part of an address, the field starts empty and the line beside it shows the redacted address.
-An ambiguous address appears as `[redacted address]` and its copy action is unavailable. Copying
-a remote address keeps a usable SSH login. A push URL can be
-set or cleared; a remote with several fetch or push URLs is shown read-only, with the `git remote
-set-url` to use instead. **Rename…** moves the remote's branches and settings; **Remove…** opens
-the sheet in the table above. Both can stop part-way when another git process holds a lock — git
+fetching (never `remote add -f`) and then fetches it with Gitter's own fetch. **Edit URL…** edits
+the configured address. When an `insteadOf` rule rewrites it, the “git connects to …” line shows
+the address Git uses. If Gitter withholds the full configured address, the field starts empty.
+Leave it blank to keep the configured address. The line beside the field shows the redacted
+address or `[redacted address]` for an ambiguous address. Ambiguous addresses have no copy
+action. Display and copy remove recognized login information and can keep a usable SSH login
+such as `git@`. A URL's path, query and fragment can still appear in full.
+
+A push URL can be set or cleared. Multiple fetch or push URLs are read-only in Gitter. Use
+`git remote set-url` in a terminal to change them. **Rename…** moves the remote's branches and
+settings. **Remove…** opens the sheet in the table above. Both can stop part-way when another git
+process holds a lock — git
 renames the section but not the refs, or unsets the branches' settings but keeps the refs — and
 Gitter reads the repository back and says exactly what was left and how to finish: rename it
 back, or remove it again. A remote with no URL (only a fetch refspec, say) appears in the sidebar
@@ -1073,10 +1080,11 @@ Local branches, remote branches, tags and stashes narrow as you type: every word
 appear, case and accents ignored (`cafe` finds `Café-menu`), a remote branch matches as
 `origin/name` too, and a stash by the title its row shows or the branch it was made on. While you
 filter, Recent is hidden and every section, folder and remote is shown open, with every matching
-stash past the five; a click on a section's or a folder's arrow meanwhile changes nothing, and once
-the field is cleared everything is folded as you left it. A remote shows only with a match. An
-empty section says "No matches", VoiceOver hears the count, and Working Copy and Worktrees are
-never filtered. The text survives a refresh and is cleared when another repository opens.
+stash past the five. Clear the field to return to the previous section and folder layout.
+The **Hidden Stashes** disclosure can still be opened and closed while filtering. A remote shows
+only with a match. An empty section says "No matches", VoiceOver hears the count, and Working
+Copy and Worktrees are never filtered. The text survives a refresh and is cleared when another
+repository opens.
 
 **Compare.** "Compare with "main"" on any local or remote branch's menu compares the branch you
 are on (A) with that one (B); **Compare Branches…** (that menu, and the Repository menu) picks

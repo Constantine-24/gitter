@@ -853,10 +853,8 @@ enum RemoteWording {
                 + "is checked out."
     }
 
-    /// The caption under a remote in the Publish sheet: the address git would push to (its push
-    /// URL, else its fetch URL) as every configured URL is shown — its credential taken out by
-    /// the URL's structure (`RemoteAdminWording.displayURL`, final review I1). The prose
-    /// redactor `plain` stopped at `(`, `'` or a space and showed the password (measured).
+    /// Shows the configured push address, falling back to the fetch address. The display
+    /// redactor reads the complete address to remove recognized userinfo.
     static func publishRemoteCaption(_ remote: Remote) -> String? {
         (remote.pushURL ?? remote.fetchURL).map(RemoteAdminWording.displayURL)
     }
@@ -948,8 +946,8 @@ enum RemoteWording {
     static let copyURLTitle = "Copy URL"
     static let copyPushURLTitle = "Copy Push URL"
 
-    /// The pasteboard gets the address with credentials removed and a usable SSH login kept.
-    /// An ambiguous address disables its copy item.
+    /// Removes recognized userinfo, preserves the path, query and fragment, and keeps a
+    /// usable SSH login. An ambiguous address disables its copy item.
     static func copyableURL(_ url: String) -> String? {
         DiagnosticRedaction.address(url, preservingSSHLogin: true)
     }

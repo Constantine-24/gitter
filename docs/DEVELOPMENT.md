@@ -237,16 +237,16 @@ the Trash-only remainder of a Discard All notice. Other cases include a reload t
 a commit (`InjectedFailureTests`), a window closed during a held commit or push (`HiddenWindowTests`) and
 every request made while a change is held (`RequestsDuringChangeTests`).
 
-`GitCoreTests` ran 1,908 cases in the standalone check after the 0.8.7 stash visibility changes.
-Most of them run real `git` against a temporary repository — the remote tests use local bare repositories standing in
-for a server, with a second clone as "the colleague" who pushes in between — including one
-that greps `GitCore`'s own sources for forbidden force flags. The suite isolates itself from
-your git configuration (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and never
+`GitCoreTests` mostly runs real `git` against temporary repositories. The remote tests use local
+bare repositories to stand in for a server, with a second clone as "the colleague" who pushes
+in between. A test also scans `GitCore`'s sources for forbidden force flags. The suite isolates
+itself from your git configuration (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and never
 touches the network: the transports other than `file` (and a fake ssh one test needs) are refused,
 and an inherited `GIT_SSH_COMMAND` or `GIT_CONFIG_*` is cleared first.
 
-That standalone run reported **111 expected failures**. The deliberate negative controls make
-an assertion fail inside `withKnownIssue` to prove it can fail. The count fell from 117 when six
+The standalone GitCore baseline recorded at the 0.8.7 stash visibility milestone was 1,908
+test cases with **111 expected failures**. The deliberate negative controls make an assertion
+fail inside `withKnownIssue` to prove it can fail. The count fell from 117 when six
 `CommandLogTests` pins for credential leaks became ordinary regression assertions.
 
 - Four come from the two controls in `WorktreeAssertions.swift`, which change a file and then

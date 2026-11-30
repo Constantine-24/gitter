@@ -124,8 +124,9 @@ lines still waiting then may be lost.
   sidebar can retain an SSH login such as `git@`. Git itself receives the original arguments
   and uses the repository's configured credentials.
 - Logs still contain repository paths, branch and remote names, filenames, and text such as stash
-  and reflog messages. Secrets in URL queries, HTTP headers, or arbitrary plaintext printed by
-  hooks or other Git helpers can still appear. Older log entries keep the text originally written.
+  and reflog messages. A URL's path, query and fragment can appear in full. Secrets in HTTP
+  headers or arbitrary plaintext printed by hooks or other Git helpers can still appear.
+  Older log entries keep the text originally written.
 - Gitter redacts failure output before trimming it to 2,048 bytes plus a truncation mark. For
   argument lists longer than 40, it records the first 20 followed by the omitted count.
   Per-command entries omit standard output and include standard error only for failed commands.
