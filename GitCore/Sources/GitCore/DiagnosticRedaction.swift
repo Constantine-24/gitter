@@ -242,7 +242,9 @@ public enum DiagnosticRedaction {
             guard let first = candidate.first, !"'\"<".unicodeScalars.contains(first),
                   schemeEnd(in: scalars, startingAt: candidate.startIndex) == nil
             else { return true }
-            return !candidate.prefix(while: { !"/?\u{23}".unicodeScalars.contains($0) }).contains("@")
+            // A slash can be part of malformed userinfo before any host is visible.
+            let userinfo = hasHost ? candidate.prefix { !"/?\u{23}".unicodeScalars.contains($0) } : candidate
+            return !userinfo.contains("@")
         }
     }
 

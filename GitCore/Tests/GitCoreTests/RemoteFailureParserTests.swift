@@ -394,6 +394,14 @@ import Testing
         #expect(DiagnosticRedaction.prose(separate) == "fatal: Authentication failed for 'https://one.invalid',https://two.invalid/r")
     }
 
+    @Test func aQuoteInsideMalformedUserinfoCanPrecedeAnUnescapedSlash() {
+        for userinfo in ["u:synthetic-marker',x/part", "u:synthetic-marker' ,x/part"] {
+            let line = "fatal: Authentication failed for 'https://\(userinfo)@example.invalid/r'"
+            #expect(RemoteFailureParser.parse(stderr: line) == .authenticationFailed(url: "[redacted address]"))
+            #expect(DiagnosticRedaction.prose(line) == "fatal: Authentication failed for '[redacted address]'")
+        }
+    }
+
     @Test func quotedRedirectDoesNotEnterTypedAuthenticationPayload() {
         let line = "fatal: Authentication failed for 'https://u:p'ss@one.invalid/r' (redirected from 'https://v:synthetic-marker@two.invalid/s')"
         #expect(RemoteFailureParser.parse(stderr: line) == .authenticationFailed(url: "https://one.invalid/r"))
