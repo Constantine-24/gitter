@@ -46,11 +46,21 @@ extension RepositoryStore {
             branch: currentBranchRef, remotes: snapshot?.refs.remotes ?? [])
     }
 
+    /// Pull follows the ref Git marked as HEAD. Swift name equality alone can select
+    /// a canonically equivalent sibling in a reftable repository.
+    var pullGate: RemoteWording.Gate {
+        var gate = remoteGate
+        gate.branch = localBranches.first {
+            $0.isHead && currentBranch?.utf8.elementsEqual($0.name.utf8) == true
+        }
+        return gate
+    }
+
     var fetchBlockedReason: String? {
         isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.fetchBlocked(remoteGate)
     }
     var pullBlockedReason: String? {
-        isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.pullBlocked(remoteGate)
+        isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.pullBlocked(pullGate)
     }
     var pushBlockedReason: String? {
         isLocalQuitPending ? LocalMutationWording.quitPending : RemoteWording.pushBlocked(remoteGate)
@@ -93,7 +103,7 @@ extension RepositoryStore {
     /// The behind count the Pull button may draw, or nil (`PullPlan.behindCountToDisplay`):
     /// none when detached, gone, without an upstream, or tracking a local branch.
     var pullBehindCount: Int? {
-        currentBranchRef.flatMap(PullPlan.behindCountToDisplay(for:))
+        pullGate.branch.flatMap(PullPlan.behindCountToDisplay(for:))
     }
 
     /// The Push item's tooltip while it is enabled: where a push would go.
@@ -166,7 +176,7 @@ extension RepositoryStore {
             showStickyError(reason)
             return
         }
-        guard let branch = currentBranchRef, let upstream = branch.upstream else { return }
+        guard let branch = pullGate.branch, let upstream = branch.upstream else { return }
         let fetchRemote = branch.upstreamRemote
 
         runOnLane(.pull, remote: fetchRemote, holdingMutation: false) { [self] backend, root, lane, progress in
@@ -193,7 +203,7 @@ extension RepositoryStore {
                     stoppedPull: RemoteWording.pullStoppedAfterFetch(fetchRemote),
                     alreadyRefreshed: true)
             }
-            guard let now = currentBranchRef, now.name == branch.name else {
+            guard let now = pullGate.branch, now.name.utf8.elementsEqual(branch.name.utf8) else {
                 return LaneEnding(failure: RemoteWording.pullBranchChanged, alreadyRefreshed: true)
             }
             let upstreamNow = now.upstream ?? upstream
@@ -248,7 +258,7 @@ extension RepositoryStore {
             showStickyError(RemoteWording.pullSlotBusy)
             return
         }
-        guard let now = currentBranchRef else {
+        guard let now = pullGate.branch else {
             // `pullBlocked`'s sentences for no branch to pull into.
             showStickyError(isDetached ? RemoteWording.detachedPull : RemoteWording.noCommitsYet)
             return

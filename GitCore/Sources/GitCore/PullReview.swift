@@ -14,15 +14,32 @@ public struct PullReview: Sendable, Hashable {
 
     public var branchName: String { String(branch.ref.dropFirst("refs/heads/".count)) }
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.root == rhs.root && lhs.branch.ref.utf8.elementsEqual(rhs.branch.ref.utf8)
+            && lhs.upstream.ref.utf8.elementsEqual(rhs.upstream.ref.utf8)
+            && lhs.branch.id == rhs.branch.id && lhs.upstream.id == rhs.upstream.id
+            && lhs.upstreamCommit == rhs.upstreamCommit && lhs.upstreamName == rhs.upstreamName
+            && lhs.ahead == rhs.ahead && lhs.behind == rhs.behind
+    }
+
+    func matchesWorktree(_ path: String) -> Bool {
+        WorktreePaths.resolved(path).utf8.elementsEqual(root.path.utf8)
+    }
+
     public func mismatch(in snapshot: RepoSnapshot) -> PullReviewError? {
-        guard snapshot.root == root else { return .unreadable }
+        guard matchesWorktree(snapshot.root.path) else { return .unreadable }
         let name = snapshot.status.branch
-        guard name == branchName else { return .branchChanged(reviewed: branchName, current: name) }
+        guard let name, name.utf8.elementsEqual(branchName.utf8) else {
+            return .branchChanged(reviewed: branchName, current: name)
+        }
         guard let head = snapshot.refs.localBranches.first(where: \.isHead),
-            head.name == name, head.sha == snapshot.status.headSha else { return .unreadable }
-        guard head.fullUpstreamRef == upstream.ref else { return .upstreamChanged }
-        guard head.sha == branch.id, snapshot.refs.walkedRefs[upstream.ref] == upstream.id else { return .tipsChanged }
-        return nil
+            head.name.utf8.elementsEqual(name.utf8), head.sha == snapshot.status.headSha else { return .unreadable }
+        guard head.fullUpstreamRef?.utf8.elementsEqual(upstream.ref.utf8) == true else { return .upstreamChanged }
+        guard let observed = snapshot.refs.checkedOutTracking, let path = observed.worktreePath,
+            matchesWorktree(path) else { return .unreadable }
+        guard head.sha == branch.id, observed.upstreamObject == upstream.id else { return .tipsChanged }
+        guard let commit = observed.upstreamCommit else { return .unreadable }
+        return commit == upstreamCommit ? nil : .tipsChanged
     }
 }
 

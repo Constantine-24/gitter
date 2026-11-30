@@ -71,9 +71,17 @@ public struct CLIGitBackend: GitBackend {
         let status = Self.markingNestedRepositories(
             in: StatusParser.parse(try await statusData), under: root
         ).with(operationInProgress: try await operation)
-        let refs = Self.withoutBareRepositoryCheckouts(
+        var refs = Self.withoutBareRepositoryCheckouts(
             RefParser.parse(try await refData)
                 .with(remotes: RemoteParser.parse(String(decoding: try await remoteData, as: UTF8.self))))
+        if refs.checkedOutTracking != nil {
+            refs.checkedOutTracking?.worktreePath = try? await pullWorktreePath(at: root)
+        }
+        // A tracking ref may hold an annotated tag. Peel its captured raw ID, including
+        // nested and replaced tags, so refreshing the open sheet observes its effective commit.
+        if let tracking = refs.checkedOutTracking, tracking.upstreamCommit == nil, let raw = tracking.upstreamObject {
+            refs.checkedOutTracking?.upstreamCommit = try? await commitID(of: raw, at: root)
+        }
         let (log, isComplete) = try await commits
         let graph = GraphLayout.layout(log)
 

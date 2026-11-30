@@ -132,6 +132,13 @@ public struct Tag: Sendable, Hashable, Identifiable {
     }
 }
 
+/// The marked branch's upstream object and the worktree Git actually discovered for the snapshot.
+public struct CheckedOutTracking: Sendable, Hashable {
+    var worktreePath: String?
+    let upstreamObject: String?
+    var upstreamCommit: String?
+}
+
 public struct RefCollection: Sendable, Hashable {
     public let localBranches: [Branch]
     public let remoteBranches: [Branch]   // excludes symbolic refs such as "origin/HEAD"
@@ -143,6 +150,7 @@ public struct RefCollection: Sendable, Hashable {
     /// remote part and any other namespace are walked; `FETCH_HEAD` and `ORIG_HEAD` are not). The
     /// three lists above leave some of these out.
     public let walkedRefs: [String: String]
+    var checkedOutTracking: CheckedOutTracking?
 
     /// The configured remotes, in git's order. Derived from `git remote -v` rather than from
     /// the remote branches' names: a name may contain a slash, and a remote nothing has been
@@ -178,19 +186,21 @@ public struct RefCollection: Sendable, Hashable {
     /// `walkedRefs` defaults to empty for hand-built collections; the parser and every copy in
     /// GitCore pass it on.
     public init(localBranches: [Branch], remoteBranches: [Branch], tags: [Tag],
-                remotes: [Remote] = [], walkedRefs: [String: String] = [:]) {
+                remotes: [Remote] = [], walkedRefs: [String: String] = [:],
+                checkedOutTracking: CheckedOutTracking? = nil) {
         self.localBranches = localBranches
         self.remoteBranches = remoteBranches
         self.tags = tags
         self.remotes = remotes
         self.walkedRefs = walkedRefs
+        self.checkedOutTracking = checkedOutTracking
     }
 
     /// A copy carrying the configured remotes. `for-each-ref` cannot know them, so the
     /// snapshot reads `git remote -v` beside it and joins the two here.
     public func with(remotes: [Remote]) -> RefCollection {
         RefCollection(localBranches: localBranches, remoteBranches: remoteBranches,
-                      tags: tags, remotes: remotes, walkedRefs: walkedRefs)
+                      tags: tags, remotes: remotes, walkedRefs: walkedRefs, checkedOutTracking: checkedOutTracking)
     }
 
     public static let empty = RefCollection(localBranches: [], remoteBranches: [], tags: [])

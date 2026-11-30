@@ -43,7 +43,8 @@ public enum RefParser {
         var tags: [Tag] = []
         var walkedRefs: [String: String] = [:]
 
-        for line in records(text) {
+        let rows = records(text)
+        for line in rows {
             let fields = line.split(separator: "\u{0}", omittingEmptySubsequences: false)
             guard fields.count >= 5 else { continue }
 
@@ -131,8 +132,20 @@ public enum RefParser {
         remoteBranches.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         tags.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
+        // String-keyed history refs coalesce Unicode spellings that Git distinguishes.
+        // Look up only the checked-out branch's upstream by bytes in this same listing.
+        var tracking: CheckedOutTracking?
+        if let upstream = localBranches.first(where: \.isHead)?.fullUpstreamRef {
+            let prefix = (upstream + "\u{0}").utf8
+            let row = rows.first { $0.utf8.starts(with: prefix) }
+            let fields = row?.split(separator: "\u{0}", maxSplits: 5, omittingEmptySubsequences: false) ?? []
+            let object = fields.count >= 5 ? String(fields[1]) : nil
+            let commit = fields.count >= 5 && fields[4] == "commit" ? object : nil
+            tracking = CheckedOutTracking(upstreamObject: object, upstreamCommit: commit)
+        }
         return RefCollection(
-            localBranches: localBranches, remoteBranches: remoteBranches, tags: tags, walkedRefs: walkedRefs)
+            localBranches: localBranches, remoteBranches: remoteBranches, tags: tags, walkedRefs: walkedRefs,
+            checkedOutTracking: tracking)
     }
 
     /// The output cut into records: each line, with the lines that follow it and hold no NUL —

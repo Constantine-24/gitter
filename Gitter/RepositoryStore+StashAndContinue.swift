@@ -113,7 +113,7 @@ extension RepositoryStore {
         if activeSheet != nil { return StashWording.blockedBySheet }
         if isMutating { return StashWording.busy }
         switch offer.action {
-        case .pull, .confirmedPull: return RemoteWording.pullRetryBlocked(remoteGate)
+        case .pull, .confirmedPull: return RemoteWording.pullRetryBlocked(pullGate)
         default: return branchSwitchingBlockedReason
         }
     }

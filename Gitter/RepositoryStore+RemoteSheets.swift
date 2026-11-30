@@ -355,7 +355,7 @@ extension RepositoryStore {
         /// `sheet:pull` can honestly mean "open the sheet". Does nothing unless the branch has
         /// diverged, which is the only state the real flow asks in.
         func previewPullSheet() async {
-            guard activeSheet == nil, case .askHowToIntegrate = PullPlan.decide(currentTracking) else { return }
+            guard activeSheet == nil, case .askHowToIntegrate = PullPlan.decide(pullGate.branch?.tracking ?? .none) else { return }
             let started = generation
             do {
                 let review = try await capturePullReview()

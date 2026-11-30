@@ -1961,7 +1961,7 @@ import Testing
         #"result = try await runWithEnvironment(["branch", "--set-upstream-to=refs/remotes/\(rest)", "--end-of-options", branch], cwd: root, extra: [:], allowedExitCodes: Self.anyExitCode)"#,
         #"result = try await runWithEnvironment(["branch", "--set-upstream-to=refs/heads/\(local)", "--end-of-options", branch], cwd: root, extra: [:], allowedExitCodes: Self.anyExitCode)"#,
         #"result = try await runWithEnvironment(["branch", "--unset-upstream", "--end-of-options", branch], cwd: root, extra: [:], allowedExitCodes: Self.anyExitCode)"#,
-        #"let data = try await run(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)%00%(upstream:short)%00%(HEAD)%00%(worktreepath)%00", "--end-of-options"] + refs, cwd: root)"#,
+        #"let data = try await run(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)%00%(upstream:short)%00%(HEAD)%00%(worktreepath)%00", "--end-of-options"] + patterns, cwd: root)"#,
         #"let data = try await run(["rev-parse", "--verify", "-q", "--end-of-options", "\(upstream)^{commit}"], cwd: root, allowedExitCodes: [1])"#,
         #"let data = try await run(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd: root)"#,
         #"let data = try await run(["worktree", "list", "--porcelain", "-z"], cwd: root)"#,
