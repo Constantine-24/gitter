@@ -372,7 +372,7 @@
                     store.pull()
                     _ = await wait(
                         { store.remoteActivity == nil && !store.isMutating }, seconds: 120, what: "pull:\(mode.rawValue): the pull before its sheet")
-                    store.confirmPull(mode)
+                    if let question = store.pullConfirmation { store.confirmPull(mode, question: question) }
                 }
             case "push": store.push()
             case "publish":
@@ -519,7 +519,7 @@
                 _ = await wait({ store.remoteActivity == nil && !store.isMutating }, seconds: 120, what: "stashcontinue: the stash and its retry")
                 if let mode = first.flatMap(PullMode.init(rawValue:)) {
                     // Does nothing without its sheet on screen.
-                    store.confirmPull(mode)
+                    if let question = store.pullConfirmation { store.confirmPull(mode, question: question) }
                 }
             case "commit":
                 // The composer's own path: the subject goes into the draft, then `commit()`.
@@ -645,7 +645,7 @@
                 _ = await wait({ store.activeSheet != nil }, what: "sheet:delete: its sheet")
             case "abort": store.requestAbort()
             // From the tracking on screen, with no fetch and no merge: this step opens a sheet.
-            case "pull": store.previewPullSheet()
+            case "pull": await store.previewPullSheet()
             case "stash": store.requestStash()
             default: log("unknown sheet: \(which ?? "")")
             }
@@ -859,8 +859,8 @@
             case .leaveDetached(let count, let sha, let action):
                 "leaveDetached(unreferencedCommits: \(count), head: \(sha.prefix(7)), "
                     + "then: \(action))"
-            case .pullDiverged(let ahead, let behind, let upstream):
-                "pullDiverged(ahead: \(ahead), behind: \(behind), upstream: \(upstream))"
+            case .pullDiverged(let question):
+                "pullDiverged(ahead: \(question.review.ahead), behind: \(question.review.behind), upstream: \(question.review.upstreamName))"
             case .publish(let branch): "publish(\(branch))"
             // Shas in full: they are the leases, and the shell compares them with git's.
             case .forcePush(

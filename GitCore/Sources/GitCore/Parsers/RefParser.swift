@@ -1,10 +1,10 @@
 import Foundation
 
-/// Parses the output of `git for-each-ref` with the sixteen-field format
+/// Parses the output of `git for-each-ref` with the seventeen-field format
 /// `%(refname) %(objectname) %(HEAD) %(upstream:short) %(objecttype) %(*objectname)`
 /// `%(upstream:track) %(upstream:remotename) %(upstream:remoteref)`
 /// `%(symref) %(push:remotename) %(push:remoteref)`
-/// `%(taggername) %(taggerdate:iso-strict) %(contents:subject) %(worktreepath)`, NUL-separated,
+/// `%(taggername) %(taggerdate:iso-strict) %(contents:subject) %(upstream) %(worktreepath)`, NUL-separated,
 /// into a `RefCollection`.
 ///
 /// The sixth `%(*objectname)` field is the *peeled* object: for an annotated tag it is the
@@ -15,7 +15,8 @@ import Foundation
 /// only: a lightweight tag has no tagger, and its `%(contents:subject)` is the commit's
 /// subject, not the tag's (B18).
 ///
-/// Field 16, `%(worktreepath)` (B3 Task 2, R14), is the worktree a local branch is checked out
+/// Field 16 holds the full configured tracking ref, including a custom fetch destination.
+/// The last field, `%(worktreepath)` (B3 Task 2, R14), is the worktree a local branch is checked out
 /// in — this one included, which is why `checkedOutAt` is left nil for the row `%(HEAD)` marks.
 /// It is the one field that can hold a newline (a worktree's path can; a ref name, an id and the
 /// one-line subject cannot), and git ends each record with a newline, so a record is read as its
@@ -24,8 +25,8 @@ import Foundation
 /// not part of any path.
 ///
 /// Every field after the fifth is optional: a line with only the first five, six, nine, eleven,
-/// twelve or fifteen is still accepted, so output captured before a field was added (and the test
-/// fixtures recorded from it) keeps parsing, with the missing fields simply unset.
+/// twelve or fifteen is still accepted. In the sixteen-field format the last field was
+/// already the worktree path. Older fixtures keep parsing with the missing fields unset.
 ///
 /// `RefParser` knows nothing about which remotes are *configured* — that is `git remote -v`
 /// and `RemoteParser` — so the `RefCollection` it returns has none.
@@ -62,7 +63,8 @@ public enum RefParser {
             let taggerField = fields.count >= 13 ? String(fields[12]) : ""
             let taggerDateField = fields.count >= 14 ? String(fields[13]) : ""
             let subjectField = fields.count >= 15 ? String(fields[14]) : nil
-            let worktreeField = fields.count >= 16 ? String(fields[15]) : ""
+            let fullUpstream = fields.count >= 17 ? String(fields[15]) : ""
+            let worktreeField = fields.count >= 16 ? String(fields[fields.count - 1]) : ""
 
             if refname.hasPrefix(localBranchPrefix) {
                 let name = String(refname.dropFirst(localBranchPrefix.count))
@@ -83,7 +85,8 @@ public enum RefParser {
                            upstreamRef: remoteRefField.isEmpty ? nil : remoteRefField,
                            pushRemote: pushRemote,
                            pushRef: pushRefField.isEmpty ? nil : pushRefField,
-                           checkedOutAt: worktreeField.isEmpty || headMarker == "*" ? nil : worktreeField)
+                           checkedOutAt: worktreeField.isEmpty || headMarker == "*" ? nil : worktreeField,
+                           fullUpstreamRef: fullUpstream.isEmpty ? nil : fullUpstream)
                 )
             } else if refname.hasPrefix(remoteBranchPrefix) {
                 let name = String(refname.dropFirst(remoteBranchPrefix.count))

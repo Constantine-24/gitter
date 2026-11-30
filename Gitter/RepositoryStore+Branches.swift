@@ -61,40 +61,22 @@ extension RepositoryStore {
         perform(action, confirming: UnreferencedCommits(headSha: sha, count: count))
     }
 
-    /// A pull's integration step — the fast-forward straight after the fetch, or the sheet's
-    /// "Merge" — through the same `perform` as every other HEAD-moving action, so every existing
-    /// refusal (`wouldOverwrite`, `indexNotClean`, an operation in progress) and its wording is
-    /// reused as it stands.
-    ///
-    /// `answer` is nil for the fast-forward (no question was asked) and `.merge` for the sheet's
-    /// Merge; the sheet's Rebase is `rebase(_:onto:)`, never this.
-    // internal (not private): used by +Remotes.swift and +RemoteSheets.swift
-    func integratePull(
-        into branch: String, upstream: String, answer: PullMode?, rechecking target: FetchedPullTarget? = nil
-    ) {
-        assert(answer != .rebase, "a pull's Rebase runs on rebase(_:onto:)")
-        perform(.pull(branch: branch, upstream: upstream, answer: answer), rechecking: target)
+    /// Automatic fast-forward after Fetch or Stash and Continue.
+    func integratePull(upstream: String, rechecking target: FetchedPullTarget? = nil) {
+        perform(.pull(upstream: upstream), rechecking: target)
     }
 
-    /// Stash and Continue's second half: `action` again, from scratch, with every gate it had
-    /// the first time — an operation in progress, a detached HEAD holding commits (asked again,
-    /// never taken as answered). A pull is the exception: its fetch had succeeded and only its
-    /// integrate step was refused, so `retryPull` runs no fetch and needs no lane. It decides
-    /// again on the tracking the stash's reload read, and keeps the sheet's Merge or Rebase
-    /// answer while the branch is still diverged from the same upstream; another upstream asks.
-    // internal (not private): used by +StashAndContinue.swift, and by `askAgain()`
+    /// A confirmed Pull retains exactly what the user reviewed. Only an automatic Pull
+    /// may reconsider the integration decision after stashing.
     func retry(_ action: PendingBranchAction) {
         switch action {
-        case .pull(let branch, let upstream, let answer):
-            retryPull(branch: branch, upstream: upstream, answer: answer)
-        // Planned again and put back on screen: a stash never runs a history action without
-        // its confirmation (the plan may differ now — the stash itself changed nothing it
-        // reads, but a terminal may have).
+        case .pull(let upstream):
+            retryPull(upstream: upstream)
         case .history(let kind, let shas):
             requestHistoryAction(kind, shas: shas)
         case .rebaseOnto(let target):
             requestRebaseOnto(target)
-        case .switchTo, .track, .detach, .merge, .createAndSwitch:
+        case .switchTo, .track, .detach, .merge, .createAndSwitch, .confirmedPull:
             perform(action)
         }
     }
@@ -292,34 +274,34 @@ extension RepositoryStore {
             // was a real one — silently declining to remember it would be its own small lie).
             rememberMergeMode(mode, in: defaults)
             return notice(for: outcome, branch: branch)
-        case .pull(_, let upstream, .rebase):
-            // Never performed here: the sheet's Rebase, first time or retried, is
-            // `rebase(_:onto:)` (`+RemoteSheets`).
-            assertionFailure("a pull's rebase onto \(upstream) reached perform")
-            return nil
-        case .pull(_, let upstream, let answer):
-            let target = try await parkedTarget?.verifiedTip(using: backend, at: root) ?? upstream
-            if answer == nil {
-                // A fast-forward was decided on a snapshot, and the upstream may have moved
-                // since — an automatic or manual fetch on the lane, which a retried pull does
-                // not hold. `--ff` on a branch that has diverged would make a merge commit
-                // nobody asked for, so it is asked again here, immediately before git runs: no
-                // commit of HEAD may be missing from the upstream. What remains is one process
-                // spawn's worth of window, the residual `perform`'s detached-HEAD check has.
-                let ahead = try await backend.commitCount(in: "HEAD", notIn: target, at: root)
-                guard ahead == 0 else {
-                    throw BranchActionBlocked(reason: RemoteWording.pullNoLongerFastForward(upstream))
+        case .confirmedPull(let review, let answer):
+            let upstream = review.upstreamName
+            let message: String?
+            switch answer {
+            case .merge:
+                let outcome = try await reporting(.merge, upstream) {
+                    try await backend.mergePull(review, at: root)
                 }
+                message = notice(for: outcome, branch: upstream)
+            case .rebase:
+                let outcome = try await reporting(.rebaseOnto, upstream) {
+                    try await backend.rebasePull(review, at: root)
+                }
+                message = RemoteWording.rebaseNotice(outcome, branch: review.branchName, upstream: upstream)
             }
-            let mode: MergeMode = answer == .merge ? .alwaysMergeCommit : .fastForwardIfPossible
+            rememberPullMode(answer, in: defaults)
+            return message
+        case .pull(let upstream):
+            let target = try await parkedTarget?.verifiedTip(using: backend, at: root) ?? upstream
+            // The fast-forward decision predates this mutation. A fetch on the free lane
+            // may since have given the upstream its own, divergent history.
+            let ahead = try await backend.commitCount(in: "HEAD", notIn: target, at: root)
+            guard ahead == 0 else {
+                throw BranchActionBlocked(reason: RemoteWording.pullNoLongerFastForward(upstream))
+            }
             let outcome = try await reporting(.merge, upstream) {
-                try await backend.merge(target, mode: mode, at: root)
+                try await backend.merge(target, mode: .fastForwardIfPossible, at: root)
             }
-            // The pull mode, never the merge mode, and only for the sheet's explicit Merge: a
-            // pull that fast-forwarded asked the user nothing. Here for the reason
-            // `rememberMergeMode` is above — every refusal is a throw, so reaching this line
-            // means the merge ran.
-            if answer == .merge { rememberPullMode(.merge, in: defaults) }
             return notice(for: outcome, branch: upstream)
         case .history, .rebaseOnto:
             // Never performed here: `retry` sends both to their own request (`+History`), which

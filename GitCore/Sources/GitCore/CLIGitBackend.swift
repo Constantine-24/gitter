@@ -42,12 +42,13 @@ public struct CLIGitBackend: GitBackend {
     // B3 Task 2 appended `%(worktreepath)` (16), last for the same reason: the worktree another
     // branch is checked out in (R14). A path can hold a newline, the one field that can, and
     // `RefParser` joins such a record's continuation lines back (see its doc comment).
+    // The full tracking ref goes before the path so the path remains last in both formats.
     private static let refFormat =
         "%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(objecttype)%00%(*objectname)"
         + "%00%(upstream:track)%00%(upstream:remotename)%00%(upstream:remoteref)"
         + "%00%(symref)%00%(push:remotename)%00%(push:remoteref)"
         + "%00%(taggername)%00%(taggerdate:iso-strict)%00%(contents:subject)"
-        + "%00%(worktreepath)"
+        + "%00%(upstream)%00%(worktreepath)"
     // Internal, not private: `CLIGitBackend+Remotes.swift`'s `commits(in:notIn:limit:)` reads a
     // second log through the same `LogParser`, and two format strings that must match one
     // parser's doc comment verbatim are one too many.

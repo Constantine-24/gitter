@@ -711,7 +711,8 @@ struct HostedReviewSessionTests {
             #expect(store.hostedReview == nil)
             pull.release()
             await waitUntilIdle(store)
-            #expect(store.activeSheet == .pullDiverged(ahead: 1, behind: 1, upstream: "origin/main"))
+            let review = try #require(store.pullConfirmation?.review)
+            #expect(review.upstreamName == "origin/main" && review.ahead == 1 && review.behind == 1)
 
             store.activeSheet = nil
             let fetch = backend.hold(.fetch)

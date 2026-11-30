@@ -431,6 +431,14 @@ public protocol GitRemoteBackend: Sendable {
     /// from being asked about that state.
     func rebase(onto upstream: String, at root: URL) async throws -> RebaseOutcome
 
+    /// Capture the branch and its configured upstream from the post-fetch snapshot, with
+    /// ahead and behind counts calculated from the captured commit IDs.
+    func pullReview(in snapshot: RepoSnapshot) async throws -> PullReview
+
+    /// Check the reviewed refs and tips immediately before integrating the fixed upstream commit.
+    func mergePull(_ review: PullReview, at root: URL) async throws -> MergeOutcome
+    func rebasePull(_ review: PullReview, at root: URL) async throws -> RebaseOutcome
+
     /// The commits reachable from `revision` but not from `base`, newest first, at most
     /// `limit` of them: `git log -n <limit> -z --format=… <base>..<revision> --`.
     ///

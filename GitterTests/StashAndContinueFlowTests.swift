@@ -179,53 +179,6 @@ import Testing
 
     // MARK: - A retried pull keeps its answer (B4 Task 4)
 
-    /// `main` tracking `origin/main` (a local bare repository), whose new commit changing `a.txt`
-    /// has not been fetched yet, and an uncommitted edit of `a.txt`. `diverged`: `main` also has
-    /// a commit of its own, on `b.txt`, so the pull asks Merge or Rebase; otherwise it would
-    /// fast-forward. Returns the remote commit's sha.
-    private static func repoBehindOrigin(diverged: Bool) throws -> (ScratchRepo, remoteSha: String) {
-        let repo = try ScratchRepo()
-        try repo.commit("a.txt", "base\n", "base")
-        let bare = try repo.makeBareRemote()
-        try repo.git("remote", "add", "origin", bare.path)
-        try repo.git("push", "-u", "origin", "main")
-        try repo.commit("a.txt", "remote\n", "remote change")
-        let sha = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
-        try repo.git("push", "origin", "main")
-        try repo.git("reset", "--hard", "HEAD~1")
-        // Unfetched: the pull's own fetch is what brings the commit in.
-        try repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        if diverged { try repo.commit("b.txt", "local\n", "local change") }
-        try repo.write("a.txt", "local edit\n")
-        return (repo, sha)
-    }
-
-    /// A store on `repo` through a `TestBackend` whose `fetch` hook counts every fetch (Ruling 2;
-    /// `Recorded` is a `Mutex<Int>` that a tuple can carry).
-    private static func countingStore(_ repo: ScratchRepo) async
-        -> (RepositoryStore, TestBackend, fetches: Recorded<Int>, cleanup: () -> Void)
-    {
-        let backend = TestBackend()
-        let fetches = Recorded(0)
-        backend.hook(.fetch) { fetches.update { $0 += 1 } }
-        let (store, cleanup) = await openedTestStore(repo, backend: backend)
-        return (store, backend, fetches, cleanup)
-    }
-
-    /// The pull, up to its Merge-or-Rebase sheet: one fetch, and the question about
-    /// `origin/main`.
-    private static func pullUpToTheSheet(
-        _ store: RepositoryStore, fetches: Recorded<Int>,
-        sourceLocation: SourceLocation = #_sourceLocation
-    ) async {
-        store.pull()
-        await waitUntilIdle(store)
-        #expect(
-            store.activeSheet == .pullDiverged(ahead: 1, behind: 1, upstream: "origin/main"),
-            sourceLocation: sourceLocation)
-        #expect(fetches.value == 1, sourceLocation: sourceLocation)
-    }
-
     private static func parents(of revision: String, in repo: ScratchRepo) throws -> Int {
         try repo.git("rev-list", "--parents", "-n", "1", revision)
             .split(separator: " ").count - 1
@@ -235,15 +188,15 @@ import Testing
     /// again and without a second fetch, and Apply and Keep Stash stays the sticky notice beside the
     /// rebase's own (RF1).
     @Test(.timeLimit(.minutes(10))) func aRetriedPullKeepsItsRebaseAnswer() async throws {
-        let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: true)
+        let (repo, remoteSha) = try PullTestFixture.repoBehindOrigin(diverged: true)
         defer { repo.remove() }
-        let (store, _, fetches, cleanup) = await Self.countingStore(repo)
+        let (store, _, fetches, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
 
-        await Self.pullUpToTheSheet(store, fetches: fetches)
+        let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
         try await Self.refusedThenStashedAndContinued(
-            store, expected: .pull(branch: "main", upstream: "origin/main", answer: .rebase), stashesBefore: 0
-        ) { store.confirmPull(.rebase) }
+            store, expected: .confirmedPull(question.review, .rebase), stashesBefore: 0
+        ) { store.confirmPull(.rebase, question: question) }
 
         #expect(store.activeSheet == nil, "the answer was kept, not asked for again")
         #expect(store.lastError == nil)
@@ -258,15 +211,15 @@ import Testing
 
     /// Merge answered: the same, ending with a merge commit.
     @Test(.timeLimit(.minutes(10))) func aRetriedPullKeepsItsMergeAnswer() async throws {
-        let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: true)
+        let (repo, remoteSha) = try PullTestFixture.repoBehindOrigin(diverged: true)
         defer { repo.remove() }
-        let (store, _, fetches, cleanup) = await Self.countingStore(repo)
+        let (store, _, fetches, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
 
-        await Self.pullUpToTheSheet(store, fetches: fetches)
+        let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
         try await Self.refusedThenStashedAndContinued(
-            store, expected: .pull(branch: "main", upstream: "origin/main", answer: .merge), stashesBefore: 0
-        ) { store.confirmPull(.merge) }
+            store, expected: .confirmedPull(question.review, .merge), stashesBefore: 0
+        ) { store.confirmPull(.merge, question: question) }
 
         #expect(store.activeSheet == nil, "the answer was kept, not asked for again")
         #expect(store.lastError == nil)
@@ -279,13 +232,13 @@ import Testing
     /// Control: a pull refused at its fast-forward asked nothing, and its retry fast-forwards
     /// with no sheet, no fetch and no pull mode remembered.
     @Test(.timeLimit(.minutes(10))) func aRetriedFastForwardAsksNothing() async throws {
-        let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: false)
+        let (repo, remoteSha) = try PullTestFixture.repoBehindOrigin(diverged: false)
         defer { repo.remove() }
-        let (store, _, fetches, cleanup) = await Self.countingStore(repo)
+        let (store, _, fetches, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
 
         try await Self.refusedThenStashedAndContinued(
-            store, expected: .pull(branch: "main", upstream: "origin/main", answer: nil), stashesBefore: 0
+            store, expected: .pull(upstream: "origin/main"), stashesBefore: 0
         ) { store.pull() }
 
         #expect(store.activeSheet == nil)
@@ -296,17 +249,17 @@ import Testing
     }
 
     /// RF4: the branch's upstream changed between the answer and the retry. The answer was about
-    /// `origin/main`, so the retry asks again, about the new upstream.
-    @Test(.timeLimit(.minutes(10))) func stashContinuationWithNewConfirmationRequiresAttention() async throws {
-        let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: true)
+    /// `origin/main`, so Stash and Continue stops before filing the changes.
+    @Test(.timeLimit(.minutes(10))) func staleStashContinuationRequiresAttention() async throws {
+        let (repo, remoteSha) = try PullTestFixture.repoBehindOrigin(diverged: true)
         defer { repo.remove() }
-        let (store, _, fetches, cleanup) = await Self.countingStore(repo)
+        let (store, _, fetches, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
 
-        await Self.pullUpToTheSheet(store, fetches: fetches)
-        store.confirmPull(.rebase)
+        let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
+        store.confirmPull(.rebase, question: question)
         await waitUntilIdle(store)
-        #expect(store.offeredStashAndContinue?.action == .pull(branch: "main", upstream: "origin/main", answer: .rebase))
+        #expect(store.offeredStashAndContinue?.action == .confirmedPull(question.review, .rebase))
 
         try repo.git("branch", "other", remoteSha)
         try repo.git("branch", "--set-upstream-to=other", "main")
@@ -318,8 +271,9 @@ import Testing
         store.setLocalQuitPending(true)
         await waitUntilIdle(store)
 
-        #expect(store.stashes.count == 1)
-        #expect(store.activeSheet == .pullDiverged(ahead: 1, behind: 1, upstream: "other"))
+        #expect(store.stashes.isEmpty)
+        #expect(store.lastError != nil)
+        #expect(store.activeSheet == nil)
         // Rebasing onto `other` would also leave one parent and the same subject: the sha is
         // what proves nothing ran (Ruling 11).
         #expect(store.headSha == head, "nothing ran")
@@ -328,13 +282,13 @@ import Testing
         #expect(fetches.value == 1)
         let outcome = try #require(store.localMutationOutcome(for: id))
         #expect(outcome.disposition == .needsAttention)
-        #expect(outcome.confirmation == .pullDiverged(ahead: 1, behind: 1, upstream: "other"))
+        #expect(outcome.confirmation == nil)
     }
 
     @Test(.timeLimit(.minutes(10))) func stashContinuationKeepsTheOriginalIdentity() async throws {
         let (repo, sha) = try Self.repoWithAFeatureOnOrigin()
         defer { repo.remove() }
-        let (store, backend, _, cleanup) = await Self.countingStore(repo)
+        let (store, backend, _, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
         defer { await releaseAndSettle([backend], [store]) }
 
@@ -367,7 +321,7 @@ import Testing
         try repo.commit("a.txt", "base\n", "base")
         try repo.commit("b.txt", "second\n", "second")
         try repo.write("a.txt", "edited\n")
-        let (store, backend, _, cleanup) = await Self.countingStore(repo)
+        let (store, backend, _, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
         defer { await releaseAndSettle([backend], [store]) }
 
@@ -402,17 +356,17 @@ import Testing
     }
 
     /// Ruling 9: the answer was about `main`. A terminal switching to another branch that tracks
-    /// the same upstream, and is diverged from it too, gets the question, not `main`'s answer.
-    @Test(.timeLimit(.minutes(10))) func aRetriedPullAsksAgainOnAnotherBranch() async throws {
-        let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: true)
+    /// the same upstream still invalidates the saved answer before any stash is filed.
+    @Test(.timeLimit(.minutes(10))) func aRetriedPullRefusesAnotherBranchBeforeStashing() async throws {
+        let (repo, remoteSha) = try PullTestFixture.repoBehindOrigin(diverged: true)
         defer { repo.remove() }
-        let (store, _, fetches, cleanup) = await Self.countingStore(repo)
+        let (store, _, fetches, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
 
-        await Self.pullUpToTheSheet(store, fetches: fetches)
-        store.confirmPull(.rebase)
+        let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
+        store.confirmPull(.rebase, question: question)
         await waitUntilIdle(store)
-        #expect(store.offeredStashAndContinue?.action == .pull(branch: "main", upstream: "origin/main", answer: .rebase))
+        #expect(store.offeredStashAndContinue?.action == .confirmedPull(question.review, .rebase))
 
         // The edit of `a.txt` comes along; only `c.txt` is committed.
         try repo.git("switch", "-c", "feature")
@@ -425,9 +379,10 @@ import Testing
         store.stashAndContinue()
         await waitUntilIdle(store)
 
-        #expect(store.stashes.count == 1)
+        #expect(store.stashes.isEmpty)
         #expect(store.currentBranch == "feature")
-        #expect(store.activeSheet == .pullDiverged(ahead: 2, behind: 1, upstream: "origin/main"))
+        #expect(store.activeSheet == nil)
+        #expect(store.lastError == RemoteWording.pullReviewFailure(.branchChanged(reviewed: "main", current: "feature")))
         #expect(store.headSha == head, "feature was not rebased")
         #expect(throws: (any Error).self) { try repo.git("merge-base", "--is-ancestor", remoteSha, "HEAD") }
         #expect(fetches.value == 1)
@@ -458,11 +413,11 @@ import Testing
         let forced = try repo.git("commit-tree", "\(base)^{tree}", "-p", base, "-m", "forced")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let (store, backend, _, cleanup) = await Self.countingStore(repo)
+        let (store, backend, _, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
         store.pull()
         await waitUntilIdle(store)
-        #expect(store.offeredStashAndContinue?.action == .pull(branch: "main", upstream: "origin/main", answer: nil))
+        #expect(store.offeredStashAndContinue?.action == .pull(upstream: "origin/main"))
         let head = try #require(store.headSha)
 
         // A concurrent fetch landing as late as it can: at the retry's first git call after the
@@ -503,16 +458,16 @@ import Testing
     /// clicked while the stash runs takes the lane, and the retry, which needs only the mutation
     /// slot, still runs while the fetch is held.
     @Test(.timeLimit(.minutes(10))) func aFetchStartedDuringTheStashDoesNotPreemptTheRetry() async throws {
-        let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: true)
+        let (repo, remoteSha) = try PullTestFixture.repoBehindOrigin(diverged: true)
         defer { repo.remove() }
-        let (store, backend, fetches, cleanup) = await Self.countingStore(repo)
+        let (store, backend, fetches, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
         defer { await releaseAndSettle([backend], [store]) }
 
-        await Self.pullUpToTheSheet(store, fetches: fetches)
-        store.confirmPull(.rebase)
+        let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
+        store.confirmPull(.rebase, question: question)
         await waitUntilIdle(store)
-        #expect(store.offeredStashAndContinue?.action == .pull(branch: "main", upstream: "origin/main", answer: .rebase))
+        #expect(store.offeredStashAndContinue?.action == .confirmedPull(question.review, .rebase))
 
         let stash = backend.hold(.stashAll)
         store.stashAndContinue()
@@ -539,19 +494,19 @@ import Testing
     /// Continue is not turned off by it (the pull's own gate is), and the retry runs under the
     /// held fetch.
     @Test(.timeLimit(.minutes(10))) func aPullOfferIsReadyWhileTheLaneIsBusy() async throws {
-        let (repo, remoteSha) = try Self.repoBehindOrigin(diverged: true)
+        let (repo, remoteSha) = try PullTestFixture.repoBehindOrigin(diverged: true)
         defer { repo.remove() }
-        let (store, backend, fetches, cleanup) = await Self.countingStore(repo)
+        let (store, backend, fetches, cleanup) = await PullTestFixture.countingStore(repo)
         defer { cleanup() }
         defer { await releaseAndSettle([backend], [store]) }
 
-        await Self.pullUpToTheSheet(store, fetches: fetches)
+        let question = try await PullTestFixture.pullUpToTheSheet(store, fetches: fetches)
         let fetch = backend.hold(.fetch)
         store.fetch()
         #expect(await waitUntil("the fetch parked") { fetch.waiting })
-        store.confirmPull(.rebase)
+        store.confirmPull(.rebase, question: question)
         #expect(await waitUntil("the refusal") { !store.isMutating && store.offeredStashAndContinue != nil })
-        #expect(store.offeredStashAndContinue?.action == .pull(branch: "main", upstream: "origin/main", answer: .rebase))
+        #expect(store.offeredStashAndContinue?.action == .confirmedPull(question.review, .rebase))
 
         #expect(store.pullBlockedReason != nil, "the lane is busy")
         #expect(store.stashAndContinueBlockedReason == nil)
@@ -573,10 +528,10 @@ import Testing
     private static func pullOfferThen(
         _ repo: ScratchRepo, _ move: () throws -> Void
     ) async throws -> (RepositoryStore, cleanup: () -> Void) {
-        let (store, _, _, cleanup) = await Self.countingStore(repo)
+        let (store, _, _, cleanup) = await PullTestFixture.countingStore(repo)
         store.pull()
         await waitUntilIdle(store)
-        #expect(store.offeredStashAndContinue?.action == .pull(branch: "main", upstream: "origin/main", answer: nil))
+        #expect(store.offeredStashAndContinue?.action == .pull(upstream: "origin/main"))
         try move()
         await store.refresh()
         await waitUntilIdle(store)
@@ -599,7 +554,7 @@ import Testing
     /// The helpers' control: with nothing moved the offer is ready, so `expectBlockedBeforeStashing`
     /// records its issues (and the stash it could not prevent is filed).
     @Test(.timeLimit(.minutes(10))) func theBlockedCheckFailsForAPullThatCanStillStart() async throws {
-        let (repo, _) = try Self.repoBehindOrigin(diverged: false)
+        let (repo, _) = try PullTestFixture.repoBehindOrigin(diverged: false)
         defer { repo.remove() }
         let (store, cleanup) = try await Self.pullOfferThen(repo) {}
         defer { cleanup() }
@@ -611,7 +566,7 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(10))) func aPullOfferOnADetachedHeadIsBlockedBeforeStashing() async throws {
-        let (repo, _) = try Self.repoBehindOrigin(diverged: false)
+        let (repo, _) = try PullTestFixture.repoBehindOrigin(diverged: false)
         defer { repo.remove() }
         let (store, cleanup) = try await Self.pullOfferThen(repo) { try repo.git("checkout", "--detach") }
         defer { cleanup() }
@@ -621,7 +576,7 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(10))) func aPullOfferWhoseUpstreamIsGoneIsBlockedBeforeStashing() async throws {
-        let (repo, _) = try Self.repoBehindOrigin(diverged: false)
+        let (repo, _) = try PullTestFixture.repoBehindOrigin(diverged: false)
         defer { repo.remove() }
         let (store, cleanup) = try await Self.pullOfferThen(repo) {
             try repo.git("update-ref", "-d", "refs/remotes/origin/main")
@@ -634,7 +589,7 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(10))) func aPullOfferWithNoUpstreamIsBlockedBeforeStashing() async throws {
-        let (repo, _) = try Self.repoBehindOrigin(diverged: false)
+        let (repo, _) = try PullTestFixture.repoBehindOrigin(diverged: false)
         defer { repo.remove() }
         let (store, cleanup) = try await Self.pullOfferThen(repo) { try repo.git("branch", "--unset-upstream") }
         defer { cleanup() }

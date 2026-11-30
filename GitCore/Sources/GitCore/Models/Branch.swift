@@ -19,6 +19,8 @@ public struct Branch: Sendable, Hashable, Identifiable {
     public let upstreamRemote: String?
     /// The upstream's full name on that remote, e.g. "refs/heads/main".
     public let upstreamRef: String?
+    /// The configured tracking ref in this repository, exactly as %(upstream) names it.
+    public let fullUpstreamRef: String?
     /// Where a `git push` of this branch would go — `%(push:remotename)`, which is **not**
     /// `upstreamRemote`: `branch.<name>.pushRemote` and `remote.pushDefault` send the push to
     /// a different repository than the one the branch fetches from, and `remote.pushDefault`
@@ -62,7 +64,7 @@ public struct Branch: Sendable, Hashable, Identifiable {
     public init(name: String, sha: String, isHead: Bool, upstream: String?,
                 tracking: Tracking = .none, upstreamRemote: String? = nil,
                 upstreamRef: String? = nil, pushRemote: String? = nil,
-                pushRef: String? = nil, checkedOutAt: String? = nil) {
+                pushRef: String? = nil, checkedOutAt: String? = nil, fullUpstreamRef: String? = nil) {
         self.name = name
         self.sha = sha
         self.isHead = isHead
@@ -70,6 +72,7 @@ public struct Branch: Sendable, Hashable, Identifiable {
         self.tracking = tracking
         self.upstreamRemote = upstreamRemote
         self.upstreamRef = upstreamRef
+        self.fullUpstreamRef = fullUpstreamRef
         self.pushRemote = pushRemote
         self.pushRef = pushRef
         self.checkedOutAt = checkedOutAt
@@ -79,7 +82,7 @@ public struct Branch: Sendable, Hashable, Identifiable {
     func with(checkedOutAt path: String?) -> Branch {
         Branch(name: name, sha: sha, isHead: isHead, upstream: upstream, tracking: tracking,
                upstreamRemote: upstreamRemote, upstreamRef: upstreamRef, pushRemote: pushRemote,
-               pushRef: pushRef, checkedOutAt: path)
+               pushRef: pushRef, checkedOutAt: path, fullUpstreamRef: fullUpstreamRef)
     }
 }
 

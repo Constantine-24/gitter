@@ -14,73 +14,31 @@ extension RepositoryStore {
 
     // MARK: - Pull
 
-    /// Answers the pull sheet. Merge is the existing `merge(.alwaysMergeCommit)`; Rebase is
-    /// `rebase(onto:)` with the upstream spelled as the full remote-tracking ref. Either way the
-    /// remembered pull mode is written only after it ran.
-    ///
-    /// Refused if the branch no longer tracks the upstream the sheet asked about: the counts on
-    /// it are about that pair, and a terminal can switch branches while it is up.
-    func confirmPull(_ mode: PullMode) {
-        guard case .pullDiverged(_, _, let upstream) = activeSheet else { return }
-        // `mutate` drops a call silently while the slot is held; the answer to a question must
-        // not vanish like that. Checked **before** the sheet is taken down: the question is
-        // still the right one, and leaving it up is what lets the user answer it again once
-        // the other change has finished.
+    func capturePullReview() async throws -> PullReview {
+        guard let snapshot else { throw PullReviewError.unreadable }
+        return try await backend.pullReview(in: snapshot)
+    }
+
+    var pullConfirmation: PullConfirmation? {
+        guard case .pullDiverged(let question) = activeSheet else { return nil }
+        return question
+    }
+
+    func confirmPull(_ mode: PullMode, question: PullConfirmation) {
+        guard pullConfirmation == question, pullReviewFailure == nil, !isLocalQuitPending else { return }
         guard !isMutating else {
             showStickyError(RemoteWording.pullAnswerSlotBusy)
             return
         }
         guard dismissSheetForMutation() else { return }
-        guard let branch = currentBranchRef, branch.upstream == upstream else {
-            showStickyError(RemoteWording.pullSheetStale)
-            return
-        }
-        switch mode {
-        case .merge:
-            integratePull(into: branch.name, upstream: upstream, answer: .merge)
-        case .rebase:
-            rebase(branch, onto: upstream)
-        }
+        retry(.confirmedPull(question.review, mode))
     }
 
-    /// The Rebase answer. Refused first while an operation is in progress, like every action
-    /// that moves HEAD; then `GitRemoteBackend.rebase` refuses a dirty tree before git runs
-    /// (`.treeNotClean`, the existing sentence). A rebase that stops is `.conflicts`: the
-    /// existing operation note and Abort sheet take over, and nothing more is said here.
-    // internal (not private): used by +Remotes.swift (`retryPull`)
-    func rebase(_ branch: Branch, onto upstream: String) {
-        if let reason = branchSwitchingBlockedReason {
-            mutate { _, _ in throw BranchActionBlocked(reason: reason) }
-            return
-        }
-        let target = Self.fullUpstreamRef(of: branch) ?? upstream
-        let name = branch.name
-        mutate(result: { backend, root in
-            do {
-                return try await Self.reporting(.rebaseOnto, upstream) {
-                    try await backend.rebase(onto: target, at: root)
-                }
-            } catch {
-                // A dirty tree: Stash and Continue retries the pull with this answer kept
-                // (`retryPull`), so a branch still diverged from this upstream is rebased
-                // without the sheet asking again.
-                throw StashAndContinue.offering(
-                    error, for: .pull(branch: name, upstream: upstream, answer: .rebase))
-            }
-        }, onSuccess: { [self] outcome in
-            Self.rememberPullMode(.rebase, in: defaults)
-            select(.workingCopy)
-            if let notice = RemoteWording.rebaseNotice(outcome, branch: name, upstream: upstream) {
-                showNotice(notice)
-            }
-        })
-    }
-
-    /// The upstream as a full ref name — `refs/remotes/origin/main`, or `refs/heads/main` for a
-    /// local upstream — built from `%(upstream:short)`, which git prints as the shortest
+    /// Use the exact tracking ref. Older snapshots have only `%(upstream:short)`, the shortest
     /// *unambiguous* spelling: `origin/main` normally, `remotes/origin/main` when a local branch
     /// or tag of that name would shadow it.
     static func fullUpstreamRef(of branch: Branch) -> String? {
+        if let full = branch.fullUpstreamRef { return full }
         guard let upstream = branch.upstream else { return nil }
         if upstream.hasPrefix("refs/") { return upstream }
         if upstream.hasPrefix("remotes/") || upstream.hasPrefix("heads/") {
@@ -396,11 +354,16 @@ extension RepositoryStore {
         /// Puts the pull sheet up from the tracking already on screen — no fetch, no merge — so
         /// `sheet:pull` can honestly mean "open the sheet". Does nothing unless the branch has
         /// diverged, which is the only state the real flow asks in.
-        func previewPullSheet() {
-            guard let branch = currentBranchRef, let upstream = branch.upstream,
-                case .askHowToIntegrate(let ahead, let behind) = PullPlan.decide(branch.tracking)
-            else { return }
-            activeSheet = .pullDiverged(ahead: ahead, behind: behind, upstream: upstream)
+        func previewPullSheet() async {
+            guard activeSheet == nil, case .askHowToIntegrate = PullPlan.decide(currentTracking) else { return }
+            let started = generation
+            do {
+                let review = try await capturePullReview()
+                guard generation == started, activeSheet == nil else { return }
+                activeSheet = .pullDiverged(PullConfirmation(review: review))
+            } catch {
+                if generation == started { showStickyError(Self.describe(error)) }
+            }
         }
     #endif
 }

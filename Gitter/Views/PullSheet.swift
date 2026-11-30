@@ -8,14 +8,9 @@ import SwiftUI
 /// button — titled after the choice — carries no shortcut. The remembered choice is
 /// preselected, and Merge when nothing is remembered: it is the answer that rewrites nothing.
 ///
-/// The counts are the store's, read on the tracking **after** the pull's fetch. What confirming
-/// checks is in `confirmPull`: the branch must still track the upstream this sheet names, and
-/// a busy mutation slot is refused with the sheet left up. The live line below only says the
-/// same thing before the click.
 struct PullSheet: View {
-    let ahead: Int
-    let behind: Int
-    let upstream: String
+    let question: PullConfirmation
+    private var review: PullReview { question.review }
 
     @Environment(RepositoryStore.self) private var store
     /// What the user has picked here, or nil while the sheet still shows the remembered mode —
@@ -25,43 +20,29 @@ struct PullSheet: View {
 
     private var mode: PullMode { chosen ?? store.rememberedPullMode }
 
-    private var branchName: String { store.currentBranchRef?.name ?? store.headLabel }
-
-    /// Why this sheet no longer describes the repository, or nil — re-read from the store's
-    /// snapshot, which the watcher keeps current while the sheet is up.
-    private var staleReason: String? {
-        guard let branch = store.currentBranchRef, branch.upstream == upstream else {
-            return RemoteWording.pullSheetNoLongerApplies(upstream)
-        }
-        guard branch.tracking == .counts(ahead: ahead, behind: behind) else {
-            return RemoteWording.pullSheetCountsChanged(branch.tracking)
-        }
-        return nil
-    }
+    private var staleReason: String? { store.pullReviewFailure.map(RemoteWording.pullReviewFailure) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(RemoteWording.pullSheetTitle(upstream))
+            Text(RemoteWording.pullSheetTitle(review.upstreamName))
                 .font(.headline)
 
             Text(
                 RemoteWording.pullSheetSummary(
-                    branch: branchName, upstream: upstream, ahead: ahead, behind: behind)
+                    branch: review.branchName, upstream: review.upstreamName, ahead: review.ahead, behind: review.behind)
             )
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
 
             Picker(selection: Binding(get: { mode }, set: { chosen = $0 })) {
-                option(.merge, RemoteWording.mergeExplanation(ahead: ahead, behind: behind))
-                option(.rebase, RemoteWording.rebaseExplanation(ahead: ahead))
+                option(.merge, RemoteWording.mergeExplanation(ahead: review.ahead, behind: review.behind))
+                option(.rebase, RemoteWording.rebaseExplanation(ahead: review.ahead))
             } label: {
                 EmptyView()
             }
             .pickerStyle(.radioGroup)
 
-            ForEach(
-                [staleReason, store.sheetBusyReason].compactMap { $0 }, id: \.self
-            ) { line in
+            if let line = staleReason ?? store.sheetBusyReason {
                 Text(line)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -74,7 +55,7 @@ struct PullSheet: View {
                 let act: @MainActor () -> Void = { confirm() }
                 Button(RemoteWording.pullModeTitle(mode), action: act)
                     .harnessButton(RemoteWording.pullModeTitle(mode), action: act)
-                    .disabled(store.sheetBusyReason != nil)
+                    .disabled(staleReason != nil || store.sheetBusyReason != nil)
                 let cancel: @MainActor () -> Void = { store.activeSheet = nil }
                 Button("Cancel", action: cancel)
                     .harnessButton("Cancel", action: cancel)
@@ -102,7 +83,6 @@ struct PullSheet: View {
 
     private func confirm() {
         guard store.sheetBusyReason == nil else { return }
-        // `confirmPull` reads this very sheet for the upstream and clears it itself.
-        store.confirmPull(mode)
+        store.confirmPull(mode, question: question)
     }
 }

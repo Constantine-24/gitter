@@ -9,6 +9,14 @@ import Foundation
 /// a remote. The upstream is whatever the last fetch left in `refs/remotes/*`.
 extension CLIGitBackend {
     public func rebase(onto upstream: String, at root: URL) async throws -> RebaseOutcome {
+        try await rebase(onto: upstream, review: nil, at: root)
+    }
+
+    public func rebasePull(_ review: PullReview, at root: URL) async throws -> RebaseOutcome {
+        try await rebase(onto: review.upstreamCommit, review: review, at: root)
+    }
+
+    private func rebase(onto upstream: String, review: PullReview?, at root: URL) async throws -> RebaseOutcome {
         // A ref name or a full object name, nothing else — the guard `commits(in:notIn:)` uses.
         // git reads its argument as a revision: `origin/main~1` is accepted (measured) and would
         // rebase onto a commit the sheet never named.
@@ -47,9 +55,11 @@ extension CLIGitBackend {
         // answer that cannot lose work.
         let unstaged = try await worktreeDiffersFromIndex(at: root)
         let staged = try await indexDiffersFromHead(at: root)
+        // Stash and Continue is a response to a valid Pull blocked by tracked changes.
+        // Verify even a dirty tree before offering it, then use the fixed ID for Git.
+        if let review { try await verifyPull(review, at: root) }
         if unstaged || staged { throw BranchOperationError.treeNotClean }
-
-        let headBefore = try await headSHA(at: root)
+        let headBefore = if let review { review.branch.id } else { try await headSHA(at: root) }
         return try await runRebase(onto: upstream, headBefore: headBefore, at: root)
     }
 

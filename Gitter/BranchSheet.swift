@@ -20,10 +20,8 @@ enum BranchSheet: Identifiable, Hashable {
     /// HEAD is detached and holds `unreferencedCommits` commits that no branch, tag or
     /// remote-tracking ref can reach. `then` is the action that was asked for and has NOT run.
     case leaveDetached(unreferencedCommits: Int, headSha: String, then: PendingBranchAction)
-    /// A pull found both sides with commits of their own — counted on the tracking read
-    /// **after** its fetch — and asks Merge or Rebase. `upstream` is git's short spelling
-    /// (`origin/main`); the answer is refused if the branch no longer tracks it.
-    case pullDiverged(ahead: Int, behind: Int, upstream: String)
+    /// The diverged branch and upstream as they were reviewed after fetching.
+    case pullDiverged(PullConfirmation)
     /// The current branch has no push remote and there is more than one remote to choose from.
     case publish(branch: String)
     /// What a force push would take off `remoteRef` on `remote`: the remote-tracking ref's
@@ -167,7 +165,7 @@ enum BranchSheet: Identifiable, Hashable {
     /// replace an open sheet only when it is this — a fresher copy of itself.
     func asksTheSameQuestion(as other: BranchSheet) -> Bool {
         switch (self, other) {
-        case (.pullDiverged(_, _, let a), .pullDiverged(_, _, let b)): a == b
+        case (.pullDiverged(let a), .pullDiverged(let b)): a.review == b.review
         case (.publish(let a), .publish(let b)): a == b
         case (
             .forcePush(let a, _, let r, let ra, _, _, _), .forcePush(let b, _, let s, let rb, _, _, _)
@@ -183,6 +181,12 @@ enum BranchSheet: Identifiable, Hashable {
         default: false
         }
     }
+}
+
+/// Even if a fresh Pull finds the same commits, only the currently presented buttons can answer it.
+struct PullConfirmation: Hashable {
+    let id = UUID()
+    let review: PullReview
 }
 
 /// Every presentation gets a new identity, even when the clipboard and repository have not changed.
@@ -211,18 +215,10 @@ enum PendingBranchAction: Hashable {
     case detach(String)
     case merge(String, MergeMode)
     case createAndSwitch(name: String, startPoint: String?)
-    /// A pull's integrate step into `branch`, with the Merge-or-Rebase sheet's `answer`: nil
-    /// when no question was asked (a fast-forward), `.merge` or `.rebase`. Stash and Continue
-    /// keeps it, so a retried pull still on the same branch and still diverged from the same
-    /// upstream runs that answer without asking again (`retryPull`); the branch is recorded
-    /// because the offer outlives reloads, and a terminal may switch to another branch that
-    /// tracks the same upstream. Through `perform` only without an answer (a fast-forward
-    /// `merge`) or with `.merge` (`merge --no-ff`), which records the **pull** mode rather than
-    /// the merge sheet's — a fast-forward pull was no choice at all, and must not change what the
-    /// merge sheet comes up on; `.rebase` runs on `rebase(_:onto:)`. Never parked behind the
-    /// detached-HEAD confirmation: a pull needs a branch, and whether it merges or rebases, the
-    /// branch keeps every commit it held.
-    case pull(branch: String, upstream: String, answer: PullMode?)
+    /// An automatic fast-forward can reconsider tracking after Stash and Continue.
+    case pull(upstream: String)
+    /// A user's explicit answer can integrate only the two reviewed tips.
+    case confirmedPull(PullReview, PullMode)
     /// Cherry-pick or revert of these commits (full object ids, as selected): never parked
     /// behind the detached-HEAD confirmation — both only add commits on top of HEAD. Here for
     /// Stash and Continue, whose `retry` plans it again and puts its sheet back up.
@@ -241,7 +237,7 @@ enum PendingBranchAction: Hashable {
         switch self {
         case .switchTo, .track, .detach: true
         // A merge only ever moves HEAD forward, so whatever HEAD reaches now it still reaches.
-        case .merge, .pull: false
+        case .merge, .pull, .confirmedPull: false
         // Never run through `perform`: they plan, ask and run on their own path, and neither
         // moves HEAD away from what it holds — a pick or revert adds commits on top, a rebase
         // of a detached HEAD leaves it detached (the old tip in ORIG_HEAD and the reflog).
@@ -267,7 +263,8 @@ enum PendingBranchAction: Hashable {
         case .detach(let revision): "check out \(revision)"
         case .merge(let branch, _): "merge \"\(branch)\""
         case .createAndSwitch(let name, _): "create \"\(name)\" and switch to it"
-        case .pull(_, let upstream, _): "pull from \"\(upstream)\""
+        case .confirmedPull(let review, _): "pull from \"\(review.upstreamName)\""
+        case .pull(let upstream): "pull from \"\(upstream)\""
         case .history(let action, let shas): HistoryWording.attempt(action, count: shas.count)
         case .rebaseOnto(let target): HistoryWording.rebaseAttempt(target)
         }

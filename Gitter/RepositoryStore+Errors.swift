@@ -19,6 +19,7 @@ extension RepositoryStore {
 
     // internal (not private): used by RepositoryStore+Refresh.swift and +Detail.swift
     static func describe(_ error: Error) -> String {
+        if let reviewError = error as? PullReviewError { return RemoteWording.pullReviewFailure(reviewError) }
         if let gitError = error as? GitError {
             switch gitError {
             case .commandFailed(let exitCode, let stderr):
