@@ -53,13 +53,15 @@ struct LocalQuitPresentation: Equatable {
         environment.registry?.localQuitRequest = self
         for store in stores {
             enroll(store)
-            let followsLane = store.remoteActivity.map { $0.isWrite || (waitsForLocalWork && $0.kind == .pull) } ?? false
-            if followsLane, let activity = store.remoteActivity {
+            let followedActivity = store.remoteActivity.flatMap { activity in
+                activity.isWrite || (waitsForLocalWork && activity.kind == .pull) ? activity : nil
+            }
+            if let activity = followedActivity {
                 lanes.append(Lane(store: store, activity: activity, token: store.laneToken, messages: store.laneMessagesToRead))
             }
             guard waitsForLocalWork else { continue }
             trackMutation(in: store)
-            store.isRetainedForLocalQuit = store.activeLocalMutationID != nil || followsLane
+            store.isRetainedForLocalQuit = store.activeLocalMutationID != nil || followedActivity != nil
         }
     }
 

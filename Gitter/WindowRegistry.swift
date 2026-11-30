@@ -777,7 +777,7 @@ enum HiddenEnding: Equatable {
             message = nil
         }
         guard let message else { return .close }
-        return .alert(repository.map { "\($0): \(message)" } ?? message)
+        return .alert(RemoteWording.repositoryResult(message, repository: repository))
     }
 }
 

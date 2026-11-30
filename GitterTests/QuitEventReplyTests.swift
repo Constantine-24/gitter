@@ -39,6 +39,19 @@ extension QuitFlowTests {
         /// appended by the tests' reply seam).
         var events: [String] = []
 
+        /// The fake in place of AppKit, and how to put AppKit back.
+        static func install() -> (RecordingReplies, restore: @MainActor () -> Void) {
+            let fake = RecordingReplies()
+            QuitFlow.replies = fake
+            return (
+                fake,
+                {
+                    QuitFlow.answerHeldQuitEvents(quitting: false)
+                    QuitFlow.replies = AppleEventReplies()
+                }
+            )
+        }
+
         func suspendCurrent() -> NSAppleEventManager.SuspensionID? {
             guard handsOutIDs else { return nil }
             next += 1
@@ -55,22 +68,9 @@ extension QuitFlowTests {
     @MainActor @Suite(.leavesTheRealDefaultsAlone) struct QuitEventReplyTests {
         static let calledOff = Int32(userCanceledErr)
 
-        /// The fake in place of AppKit, and how to put AppKit back.
-        private func installRecording() -> (RecordingReplies, restore: @MainActor () -> Void) {
-            let fake = RecordingReplies()
-            QuitFlow.replies = fake
-            return (
-                fake,
-                {
-                    QuitFlow.answerHeldQuitEvents(quitting: false)
-                    QuitFlow.replies = AppleEventReplies()
-                }
-            )
-        }
-
         @Test func aCalledOffQuitAnswersEveryHeldEventOnceWithUserCanceled() {
             #expect(Self.calledOff == -128)
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
 
             QuitFlow.holdCurrentQuitEvent()
@@ -87,7 +87,7 @@ extension QuitFlowTests {
         }
 
         @Test func aQuitThatGoesAheadAnswersTheHeldEventWithZero() {
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
 
             QuitFlow.holdCurrentQuitEvent()
@@ -99,7 +99,7 @@ extension QuitFlowTests {
 
         /// ⌘Q, the menu's Quit, the harness `quit`: no event is being handled (A4).
         @Test func withNoEventNothingIsHeldAndNothingAnswered() {
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             fake.handsOutIDs = false
 
@@ -112,7 +112,7 @@ extension QuitFlowTests {
 
         /// RF1: an event held after a call-off belongs to the next outcome, and only to it.
         @Test func eachOutcomeAnswersOnlyTheEventsHeldBeforeIt() {
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
 
             QuitFlow.holdCurrentQuitEvent()
@@ -140,7 +140,7 @@ extension QuitFlowTests {
 
         @Test(.timeLimit(.minutes(10))) func sheetsThatNeverDetachAnswerTheHeldEventCalledOff() async {
             defer { QuitFlow.quitEnded() }
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             let recorder = Recorder()
             recorder.attached = true
@@ -156,7 +156,7 @@ extension QuitFlowTests {
             summaryUnsettled: Bool
         ) async throws {
             defer { QuitFlow.quitEnded() }
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             let (store, _, cleanup) = makeTestStore()
             defer { cleanup() }
@@ -208,7 +208,7 @@ extension QuitFlowTests {
 
         @Test(.timeLimit(.minutes(10))) func aTerminateAppKitNeverAsksAboutAnswersTheHeldEventCalledOff() async {
             defer { QuitFlow.quitEnded() }
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             let recorder = Recorder()
             recorder.asksOnTerminate = false
@@ -224,7 +224,7 @@ extension QuitFlowTests {
         /// The flow's own success hands the quit to `QuitGuard`, whose outcome answers it.
         @Test(.timeLimit(.minutes(10))) func aQuitAppKitAsksAboutLeavesTheHeldEventForQuitGuard() async {
             defer { QuitFlow.quitEnded() }
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             let recorder = Recorder()
 
@@ -239,7 +239,7 @@ extension QuitFlowTests {
         /// first one's outcome.
         @Test(.timeLimit(.minutes(10))) func anEventDuringAQuitUnderWayIsHeldForItsOutcome() async {
             defer { QuitFlow.quitEnded() }
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             defer { AppModel.windows.endAppTermination() }
 
@@ -255,7 +255,7 @@ extension QuitFlowTests {
 
         @Test func quitGuardCallingOffAnswersTheHeldEventsWithUserCanceled() {
             defer { QuitFlow.quitEnded() }
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             defer { AppModel.windows.endAppTermination() }
 
@@ -273,7 +273,7 @@ extension QuitFlowTests {
         /// Answered before the reply to AppKit, which may end the process.
         @Test func quitGuardGoingAheadAnswersTheHeldEventWithZeroBeforeTheReply() {
             defer { QuitFlow.quitEnded() }
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             defer { AppModel.windows.endAppTermination() }
 
@@ -288,7 +288,7 @@ extension QuitFlowTests {
         /// `.terminateNow`: with every lane free the quit goes ahead at once.
         @Test func aQuitWithEveryLaneFreeAnswersTheHeldEventWithZero() {
             defer { QuitFlow.quitEnded() }
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             defer { AppModel.windows.endAppTermination() }
 
@@ -304,7 +304,7 @@ extension QuitFlowTests {
         /// nothing held it answers nothing. The delegate is made bare — never
         /// `applicationWillFinishLaunching`, which would install the real Apple Event handler.
         @Test func applicationWillTerminateAnswersAHeldEventWithZero() {
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
             let delegate = AppDelegate()
             let goes = Notification(name: NSApplication.willTerminateNotification)
@@ -320,7 +320,7 @@ extension QuitFlowTests {
 
         /// The fake's control: the comparison these tests rest on can fail.
         @Test func control_wrongExpectedAnswersAreCaught() {
-            let (fake, restore) = installRecording()
+            let (fake, restore) = RecordingReplies.install()
             defer { restore() }
 
             QuitFlow.holdCurrentQuitEvent()

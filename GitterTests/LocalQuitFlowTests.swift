@@ -79,8 +79,13 @@ extension QuitFlowTests.LocalQuitFlowTests {
                 presentLocal: { self.state = $0; self.choose = $1 }, dismissLocal: { self.state = nil })
         }
 
-        func attach(_ repo: ScratchRepo) async -> (RepositoryStore, TestBackend) {
+        func makeRepo(_ name: String = "repo") throws -> ScratchRepo {
+            let repo = try ScratchRepo(name)
             repos.append(repo)
+            return repo
+        }
+
+        func attach(_ repo: ScratchRepo) async -> (RepositoryStore, TestBackend) {
             let (store, backend, window) = await HiddenWindowTests.attachedStore(repo, in: registry)
             backends.append(backend)
             attached.append(window)
@@ -88,7 +93,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         }
 
         func heldCommit() async throws -> (store: RepositoryStore, hold: StuckCall) {
-            let repo = try ScratchRepo()
+            let repo = try makeRepo()
             try repo.commit("a.txt", "base\n", "base")
             try repo.write("a.txt", "edited\n")
             let (store, backend) = await attach(repo)
@@ -111,13 +116,8 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         let (store, hold) = try await fixture.heldCommit()
-        let replies = QuitFlowTests.RecordingReplies()
-        QuitFlow.replies = replies
-        defer {
-            QuitFlow.answerHeldQuitEvents(quitting: false)
-            QuitFlow.replies = AppleEventReplies()
-            AppModel.windows.endAppTermination()
-        }
+        let (replies, restore) = QuitFlowTests.RecordingReplies.install()
+        defer { restore(); AppModel.windows.endAppTermination() }
         QuitFlow.holdCurrentQuitEvent()
         #expect(await QuitFlow.run(.appleEvent, environment: fixture.environment) == .localWork)
         try #require(await waitUntil("the waiting choice") { fixture.state?.phase == .waiting })
@@ -216,7 +216,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         let local = try await fixture.heldCommit()
-        let repo = try ScratchRepo("remote")
+        let repo = try fixture.makeRepo("remote")
         try HiddenWindowTests.refusingRemote(repo)
         let (remote, backend) = await fixture.attach(repo)
         let push = backend.hold(.push)
@@ -247,7 +247,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         let local = try await fixture.heldCommit()
-        let repo = try ScratchRepo("pull")
+        let repo = try fixture.makeRepo("pull")
         try HeldTransport.remoteOneCommitBehind(repo)
         let sha = try repo.git("rev-parse", "HEAD")
         try repo.git("push", "origin", "main")
@@ -272,7 +272,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
     @Test(.timeLimit(.minutes(10))) func confirmedLocalHousekeepingWaitsForItsReceipt() async throws {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
-        let repo = try ScratchRepo()
+        let repo = try fixture.makeRepo()
         try HeldTransport.remoteOneCommitBehind(repo)
         let (store, backend) = await fixture.attach(repo)
         store.requestRenameRemote("origin")
@@ -298,6 +298,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         defer { await fixture.finish() }
         let local = try await fixture.heldCommit()
         let repo = try ResolverStoreTests.stoppedMerge()
+        fixture.repos.append(repo)
         let (store, _) = await fixture.attach(repo)
         _ = try #require(await ResolverDraftGuardTests.changedDraft(store, "a.txt"))
         let drafts = store.resolverDrafts
@@ -326,7 +327,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         let local = try await fixture.heldCommit()
-        let repo = try ScratchRepo("verification")
+        let repo = try fixture.makeRepo("verification")
         try HeldTransport.remoteOneCommitBehind(repo)
         let (remote, backend) = await fixture.attach(repo)
         let push = backend.hold(.push)
@@ -350,7 +351,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         let local = try await fixture.heldCommit()
-        let repo = try ScratchRepo("already-closed")
+        let repo = try fixture.makeRepo("already-closed")
         try HiddenWindowTests.refusingRemote(repo)
         let (remote, backend) = await fixture.attach(repo)
         let push = backend.hold(.push)
@@ -370,11 +371,11 @@ extension QuitFlowTests.LocalQuitFlowTests {
     @Test(.timeLimit(.minutes(10))) func ordinaryQuitFencesWritesFromSheetDrainThroughRemoteQuestion() async throws {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
-        let repo = try ScratchRepo()
+        let repo = try fixture.makeRepo()
         try repo.commit("a", "base\n", "base")
         try repo.write("a", "edit\n")
         let (idle, backend) = await fixture.attach(repo)
-        let remote = try ScratchRepo("pushing")
+        let remote = try fixture.makeRepo("pushing")
         try HeldTransport.remoteOneCommitBehind(remote)
         let (pushing, pushBackend) = await fixture.attach(remote)
         let push = pushBackend.hold(.push)
@@ -389,6 +390,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let attached = Recorded(true)
         var polled = false
         var environment = fixture.environment
+        environment.now = { .now }
         environment.sheetsAttached = { polled = true; return attached.value }
         fixture.answerAppKit = { [unowned fixture] in
             #expect(QuitFlow.applicationShouldTerminate(environment: fixture.environment) == .terminateLater)
@@ -421,13 +423,13 @@ extension QuitFlowTests.LocalQuitFlowTests {
     func directRemoteQuitParksPullIntegrationUntilCanceled(_ change: ParkedPullChange) async throws {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
-        let pushingRepo = try ScratchRepo("pushing")
+        let pushingRepo = try fixture.makeRepo("pushing")
         try HeldTransport.remoteOneCommitBehind(pushingRepo)
         let (pushing, pushBackend) = await fixture.attach(pushingRepo)
         let push = pushBackend.hold(.push)
         pushing.push()
         try #require(await waitUntil("push is active") { push.waiting })
-        let repo = try ScratchRepo("pulling")
+        let repo = try fixture.makeRepo("pulling")
         try HeldTransport.remoteOneCommitBehind(repo)
         let ahead = try repo.git("rev-parse", "HEAD")
         try repo.git("push", "origin", "main")
@@ -484,14 +486,10 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         defer { AppModel.windows.endAppTermination() }
-        let replies = QuitFlowTests.RecordingReplies()
-        QuitFlow.replies = replies
-        defer {
-            QuitFlow.answerHeldQuitEvents(quitting: false)
-            QuitFlow.replies = AppleEventReplies()
-        }
+        let (replies, restore) = QuitFlowTests.RecordingReplies.install()
+        defer { restore() }
         let local = try await fixture.heldCommit()
-        let repo = try ScratchRepo("refusing")
+        let repo = try fixture.makeRepo("refusing")
         try HiddenWindowTests.refusingRemote(repo)
         let (remote, backend) = await fixture.attach(repo)
         let push = backend.hold(.push)
@@ -542,12 +540,8 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         defer { AppModel.windows.endAppTermination() }
-        let replies = QuitFlowTests.RecordingReplies()
-        QuitFlow.replies = replies
-        defer {
-            QuitFlow.answerHeldQuitEvents(quitting: false)
-            QuitFlow.replies = AppleEventReplies()
-        }
+        let (replies, restore) = QuitFlowTests.RecordingReplies.install()
+        defer { restore() }
         var queued: [() -> Void] = []
         var timedOut = fixture.environment
         timedOut.registry = fixture.registry.registry
@@ -592,7 +586,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
     @Test(.timeLimit(.minutes(10))) func worktreeOpenKeepsTheWritingWindowAndRoutesAnExistingDestination() async throws {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
-        let repo = try ScratchRepo()
+        let repo = try fixture.makeRepo()
         try repo.commit("a", "base\n", "base")
         let other = repo.directory.appending(path: "linked")
         try repo.git("worktree", "add", "-b", "linked", other.path)
@@ -632,7 +626,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         let local = try await fixture.heldCommit()
-        let repo = try ScratchRepo("pull")
+        let repo = try fixture.makeRepo("pull")
         try HeldTransport.remoteOneCommitBehind(repo)
         try repo.git("push", "origin", "main")
         let (store, backend) = await fixture.attach(repo)
@@ -663,7 +657,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         let local = try await fixture.heldCommit()
-        let repo = try ScratchRepo("push")
+        let repo = try fixture.makeRepo("push")
         try HeldTransport.remoteOneCommitBehind(repo)
         let (store, backend) = await fixture.attach(repo)
         let push = backend.hold(.push)
@@ -742,7 +736,12 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let fixture = WaitFixture()
         defer { await fixture.finish() }
         defer { AppModel.windows.endAppTermination() }
-        let repo = try ScratchRepo("pushing")
+        let prior = QuitGuard.environment
+        var alerts: [String] = []
+        QuitGuard.environment = .init(present: { alert, _, _ in alerts.append(alert.informativeText) },
+                                      reply: { _ in Issue.record("Unexpected deferred reply") })
+        defer { QuitGuard.environment = prior }
+        let repo = try fixture.makeRepo("pushing")
         if ending == .refreshFailed {
             try HeldTransport.remoteOneCommitBehind(repo)
         } else {
@@ -750,7 +749,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         }
         var unrelatedRead: (RepositoryStore, StuckCall)?
         if ending == .clean {
-            let reading = try ScratchRepo("reading")
+            let reading = try fixture.makeRepo("reading")
             try HeldTransport.remoteOneCommitBehind(reading)
             try reading.git("remote", "set-url", "origin", reading.directory.appending(path: "missing.git").path)
             let (reader, backend) = await fixture.attach(reading)
@@ -806,6 +805,13 @@ extension QuitFlowTests.LocalQuitFlowTests {
         await waitUntilSettled(store)
         let expected = ending == .rejected ? previous : head
         #expect(try repo.git("ls-remote", "origin", "refs/heads/main").hasPrefix(expected.trimmingCharacters(in: .newlines)))
+        if ending == .refreshFailed {
+            let receipt = try #require(store.lastLaneMessageToRead)
+            #expect(receipt.localizedCaseInsensitiveContains("pushed") && receipt.contains("verification unavailable"))
+            #expect(alerts == ["pushing: \(receipt)"])
+        } else {
+            #expect(alerts.isEmpty)
+        }
         if ending == .clean {
             #expect(decisions == [.terminateNow] && outcome == .terminateCalled)
         } else {
@@ -827,13 +833,9 @@ extension QuitFlowTests.LocalQuitFlowTests {
         QuitGuard.environment = .init(present: { _, _, _ in Issue.record("Unexpected quit prompt") },
                                       reply: { deferred.append($0) })
         defer { QuitGuard.environment = prior }
-        let replies = QuitFlowTests.RecordingReplies()
-        QuitFlow.replies = replies
-        defer {
-            QuitFlow.answerHeldQuitEvents(quitting: false)
-            QuitFlow.replies = AppleEventReplies()
-        }
-        let repo = try ScratchRepo("refusing")
+        let (replies, restore) = QuitFlowTests.RecordingReplies.install()
+        defer { restore() }
+        let repo = try fixture.makeRepo("refusing")
         try HiddenWindowTests.refusingRemote(repo)
         let (store, backend) = await fixture.attach(repo)
         let hold = backend.hold(.push)
@@ -861,6 +863,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         hold.release()
         await waitUntilSettled(store)
         if deliverBeforeNextPoll {
+            try #require(pollsAfterRejection == 0 && QuitFlow.isUnderWay && store.isLocalQuitPending && replies.answers.isEmpty)
             queued[0]()
             #expect(fixture.terminations == 0 && !QuitFlow.isUnderWay)
             first.cancel() // Wake the suspended poll after the callback completed.
@@ -883,7 +886,7 @@ extension QuitFlowTests.LocalQuitFlowTests {
         #expect(fixture.terminations == 1 && replies.answers == [.init(1, -128), .init(2, -128), .init(3, 0)])
     }
 
-    enum DelegateHandoff: CaseIterable { case closed, hidden, hiddenThenClosed, recoveryFetch }
+    enum DelegateHandoff: CaseIterable { case closed, hidden, hiddenThenClosed, recoveryFetch, recoverySettled, rejectionAndFailedSnapshot }
 
     @Test(.timeLimit(.minutes(10)), arguments: DelegateHandoff.allCases)
     func delegateCancelsForTheOriginalOwnerAfterTerminationDelivery(_ handoff: DelegateHandoff) async throws {
@@ -896,10 +899,10 @@ extension QuitFlowTests.LocalQuitFlowTests {
         QuitGuard.environment = .init(present: { alert, _, _ in alerts.append(alert.informativeText) },
                                       reply: { deferred.append($0) })
         defer { QuitGuard.environment = prior }
-        let other = try ScratchRepo("other")
+        let other = try fixture.makeRepo("other")
         try other.commit("a", "other", "other")
         let (otherStore, _) = await fixture.attach(other)
-        let repo = try ScratchRepo("originating-repository")
+        let repo = try fixture.makeRepo("originating-repository")
         try HiddenWindowTests.refusingRemote(repo)
         let (store, backend) = await fixture.attach(repo)
         let push = backend.hold(.push)
@@ -914,10 +917,19 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let attempt = Task { await QuitFlow.run(.menu, environment: environment) }
         try #require(await waitUntil("AppKit received the request") { fixture.terminations == 1 })
         if handoff == .closed { fixture.registry.registry.windowClosed(store) }
-        if handoff == .recoveryFetch { store.cancelRemoteActivity() }
+        let recovering = handoff == .recoveryFetch || handoff == .recoverySettled
+        if recovering { store.cancelRemoteActivity() }
+        if handoff == .rejectionAndFailedSnapshot {
+            backend.fail(.snapshot, with: GitError.commandFailed(exitCode: 1, stderr: "post-push verification failed"))
+        }
         push.release()
-        if handoff == .recoveryFetch {
+        if recovering {
             try #require(await waitUntil("quiet verification fetch entered the successor lane") { recovery.waiting })
+            backend.fail(.snapshot, with: GitError.commandFailed(exitCode: 1, stderr: "recovery snapshot unavailable"))
+            if handoff == .recoverySettled {
+                recovery.release()
+                await waitUntilSettled(store)
+            }
         } else {
             await waitUntilSettled(store)
         }
@@ -935,17 +947,136 @@ extension QuitFlowTests.LocalQuitFlowTests {
         let decision = QuitFlow.applicationShouldTerminate(environment: fixture.environment)
         #expect(decision == .terminateCancel)
         #expect(deferred.isEmpty && !QuitFlow.isUnderWay && !otherStore.isLocalQuitPending)
+        if handoff == .rejectionAndFailedSnapshot {
+            #expect(detail.contains("refused by the test") && detail.contains("post-push verification failed"))
+            #expect(store.lastError?.contains("refused by the test") == true && store.lastError != detail)
+        }
         if handoff == .closed {
             #expect(alerts.count == 1 && alerts.first?.contains("originating-repository") == true && alerts.first?.contains(detail) == true)
+        } else if recovering || handoff == .rejectionAndFailedSnapshot {
+            #expect(alerts == ["originating-repository: \(detail)"])
         } else {
             #expect(alerts.isEmpty)
         }
         if handoff == .recoveryFetch { #expect(store.remoteActivity?.kind == .fetch && store.lastError == detail) }
         recovery.release()
         await waitUntilSettled(store)
+        if recovering {
+            #expect(detail.contains("may or may not have been updated"))
+            #expect(store.lastError?.contains("recovery snapshot unavailable") == true)
+        }
         if decision == .terminateLater {
             await waitUntil("previously deferred AppKit decision finished") { !deferred.isEmpty }
         }
         _ = await attempt.value
+    }
+}
+
+extension QuitFlowTests.LocalQuitFlowTests {
+    @Test(.timeLimit(.minutes(10)), arguments: [false, true], [false, true])
+    func publishedBranchWithUnsetUpstreamKeepsItsWarning(actionableNotice: Bool, failedSnapshot: Bool) async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let repo = try fixture.makeRepo("publishing")
+        try HeldTransport.remoteOneCommitBehind(repo)
+        try repo.git("switch", "-c", "topic")
+        let (store, backend) = await fixture.attach(repo)
+        let recovery = Notice(text: "Open the added worktree", actions: [.openWorktree(repo.url.path)])
+        if actionableNotice { store.show(recovery) }
+        let push = backend.hold(.push)
+        store.push()
+        try #require(await waitUntil("publish reached the backend") { push.waiting })
+        // The server accepts topic, but git cannot write branch.topic.merge locally.
+        try Data().write(to: repo.url.appending(path: ".git/config.lock"))
+        if failedSnapshot {
+            backend.fail(.snapshot, with: GitError.commandFailed(exitCode: 1, stderr: "publish snapshot unavailable"))
+        }
+        let prior = QuitGuard.environment
+        var alerts: [String] = []
+        QuitGuard.environment = .init(present: { alert, _, _ in alerts.append(alert.informativeText) },
+                                      reply: { _ in Issue.record("Unexpected deferred reply") })
+        defer { QuitGuard.environment = prior }
+        var environment = fixture.environment
+        environment.now = { .now }
+        environment.bound = .seconds(60)
+        fixture.answerAppKit = {}
+        let attempt = Task { await QuitFlow.run(.menu, environment: environment) }
+        try #require(await waitUntil("AppKit received terminate") { fixture.terminations == 1 })
+        push.release()
+        await waitUntilSettled(store)
+        let detail = try #require(store.lastLaneMessageToRead)
+        #expect(detail.localizedCaseInsensitiveContains("upstream"))
+        let head = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .newlines)
+        #expect(try repo.git("ls-remote", "origin", "refs/heads/topic").hasPrefix(head))
+        let published = try #require(actionableNotice ? store.notice : store.stickyNotice)
+        if failedSnapshot {
+            let verification = try #require(store.lastError)
+            #expect(verification.contains("publish snapshot unavailable"))
+            #expect(detail == published.text + "\n" + verification)
+        } else {
+            #expect(detail == published.text)
+        }
+        #expect(QuitFlow.applicationShouldTerminate(environment: environment) == .terminateCancel)
+        if actionableNotice {
+            store.dismissNotice() // After the transient warning fades, the alert still carries the result.
+            #expect(store.stickyNotice == recovery && alerts == ["publishing: \(detail)"])
+        } else {
+            #expect(store.stickyNotice == published && alerts.isEmpty)
+        }
+        _ = await attempt.value
+    }
+
+    @Test(.timeLimit(.minutes(10))) func unansweredDeliveryReportsBothRemovedWritersAtExpiry() async throws {
+        let fixture = WaitFixture()
+        defer { await fixture.finish() }
+        let (replies, restore) = QuitFlowTests.RecordingReplies.install()
+        defer { restore() }
+        let prior = QuitGuard.environment
+        var alerts: [String] = []
+        QuitGuard.environment = .init(present: { alert, _, _ in alerts.append(alert.informativeText) },
+                                      reply: { _ in Issue.record("Unexpected deferred reply") })
+        defer { QuitGuard.environment = prior }
+        var writers: [(String, RepositoryStore, StuckCall)] = []
+        for name in ["first", "second"] {
+            let repo = try fixture.makeRepo(name)
+            try HiddenWindowTests.refusingRemote(repo)
+            let origin = try repo.git("remote", "get-url", "origin").trimmingCharacters(in: .newlines)
+            let hook = URL(fileURLWithPath: origin).appending(path: "hooks/pre-receive")
+            try Data("#!/bin/sh\necho 'Refused by \(name)' >&2\nexit 1\n".utf8).write(to: hook)
+            let (store, backend) = await fixture.attach(repo)
+            let push = backend.hold(.push)
+            store.push()
+            try #require(await waitUntil("writer entered Git") { push.waiting })
+            writers.append((name, store, push))
+        }
+        var environment = fixture.environment
+        let bound = Duration.seconds(60)
+        let expired = Recorded(false)
+        var deliver: (() -> Void)?
+        environment.now = { .now + (expired.value ? bound : .zero) }
+        environment.bound = bound
+        environment.scheduleTermination = { deliver = $0; $0() }
+        fixture.answerAppKit = {}
+        QuitFlow.holdCurrentQuitEvent()
+        let attempt = Task { await QuitFlow.run(.appleEvent, environment: environment) }
+        try #require(await waitUntil("terminate delivered without a delegate decision") { fixture.terminations == 1 })
+        var reports: [String] = []
+        var details: [String] = []
+        for (name, store, push) in writers {
+            fixture.registry.registry.windowClosed(store)
+            push.release()
+            try #require(await waitUntil("writer removed") { !fixture.registry.registry.stores.contains { $0 === store } })
+            let detail = try #require(store.lastLaneMessageToRead)
+            #expect(detail.contains("Refused by \(name)"))
+            details.append(detail)
+            reports.append(RemoteWording.quitCalledOffInClosedWindow(repository: name, told: detail))
+        }
+        try #require(Set(details).count == 2 && replies.answers.isEmpty && QuitFlow.isUnderWay)
+        expired.set(true)
+        #expect(await attempt.value == .remoteWriteNeedsAttention)
+        #expect(alerts == [reports.joined(separator: "\n\n")])
+        deliver?()
+        #expect(fixture.terminations == 1 && replies.answers == [.init(1, -128)])
+        #expect(!QuitFlow.isUnderWay && writers.allSatisfy { !$0.1.isLocalQuitPending })
     }
 }

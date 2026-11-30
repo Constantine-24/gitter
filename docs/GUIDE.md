@@ -1205,10 +1205,11 @@ the fetch phase of a pull, is stopped and waited for without asking. **Wait** le
 finish. A failure, warning or ten-minute timeout calls off Quit so you can read the result. A
 failure or warning that arrives during the local wait also calls off Quit.
 
-If a remote write was already running when you asked to quit, a failure or warning calls off Quit
-even as Gitter closes ordinary sheets or waits for macOS to decide whether to quit. Read the result
-in the banner for the repository where the write ran, or in an alert if you closed that window.
-A clean result lets Gitter continue through the usual Quit checks.
+If a remote write was already running when you asked to quit and ends with a problem before the
+usual draft and network checks, Gitter calls off Quit. This includes a successful write whose
+result Gitter could not verify. Read the result in the repository window. If its banner or notice
+cannot keep the full result on screen, or you closed the window, an alert names the repository
+and gives the details. A clean result lets Gitter continue through the usual Quit checks.
 
 **The quit Apple Event** (the Dock's Quit, a logout, a shutdown) is answered once Gitter has decided.
 A quit called off answers `userCanceledErr` (−128), so a logout learns that Gitter stopped it. A

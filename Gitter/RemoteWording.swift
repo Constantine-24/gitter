@@ -399,6 +399,10 @@ enum RemoteWording {
         return "\(whose) ended with something to read:\n\n\(told)"
     }
 
+    static func repositoryResult(_ message: String, repository: String?) -> String {
+        repository.map { "\($0): \(message)" } ?? message
+    }
+
     /// The alert for a hidden window whose work ended with something to read (E3 Task 5,
     /// `HiddenEnding.alert`): its text is the informative text, **Show** brings the window back
     /// with its banner, **Close** closes it for real.
