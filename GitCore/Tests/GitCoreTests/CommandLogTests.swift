@@ -339,6 +339,14 @@ final class RecordingLog: CommandLog {
                 == ["-c", "remote.origin.url=2x.png", "cat-file", "blob", operand])
     }
 
+    @Test(arguments: [[], ["--push"]])
+    func editRemoteURLRedactsTheCompleteAddress(options: [String]) {
+        let prefix = ["remote", "set-url"] + options + ["--end-of-options", "origin"]
+        let address = "https://u:synthetic marker@example.invalid/repo"
+
+        #expect(entry(arguments: prefix + [address]).arguments == prefix + ["https://example.invalid/repo"])
+    }
+
     @Test func theRemoteOperandIsDistinctFromRefspecsAndTextualOptions() {
         let address = "git@example.invalid:team@2024/x.git"
         let refspec = "refs/heads/tags@other:refs/heads/tags@other"

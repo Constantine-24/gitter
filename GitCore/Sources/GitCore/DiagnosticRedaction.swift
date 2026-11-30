@@ -403,13 +403,10 @@ extension DiagnosticRedaction {
         var roles: [Int: ArgumentRole] = [:]
         var start = 0
         while start < arguments.endIndex, arguments[start].hasPrefix("-") {
-            switch arguments[start] {
-            case "-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env":
-                if start + 1 < arguments.endIndex {
-                    roles[start + 1] = arguments[start] == "-c" ? .configAssignment : .literal
-                }
+            if arguments[start] == "-c", start + 1 < arguments.endIndex {
+                roles[start + 1] = .configAssignment
                 start += 2
-            default:
+            } else {
                 start += 1
             }
         }
@@ -420,7 +417,7 @@ extension DiagnosticRedaction {
         switch command {
         case "cat-file", "rev-parse":
             for index in operands.indices { roles[index] = .literal }
-        case "fetch", "push", "ls-remote", "clone":
+        case "fetch", "push", "ls-remote":
             let positions = positionalArguments(command, operands)
             for index in positions.dropFirst() { roles[index] = .literal }
             let options = operands.prefix { $0 != "--" && $0 != "--end-of-options" }
@@ -430,14 +427,16 @@ extension DiagnosticRedaction {
                 roles[remote] = .address
             }
         case "remote":
-            let positions = positionalArguments(command, operands)
-            if let subcommand = positions.first, ["add", "set-url"].contains(arguments[subcommand]) {
-                for index in positions.dropFirst(2) { roles[index] = .address }
+            // The URL writes take a name and an address after the terminator, with an optional
+            // push selector. Renaming has its own progress option before the terminator.
+            let options = operands.dropFirst().prefix { $0 != "--" && $0 != "--end-of-options" }
+            if options.isEmpty || options.elementsEqual(["--push"]),
+               arguments.endIndex - options.endIndex == 3 {
+                roles[options.endIndex + 2] = .address
             }
         case "config":
             let positions = positionalArguments(command, operands)
             if let key = positions.first, isRemoteURLKey(arguments[key]),
-               !operands.contains(where: { $0.hasPrefix("--get") || $0.hasPrefix("--unset") }),
                let value = positions.dropFirst().first {
                 roles[value] = .address
             }
@@ -453,14 +452,10 @@ extension DiagnosticRedaction {
         // Only required, separate values consume the next operand. Optional values such as
         // --recurse-submodules=on-demand are part of the option itself.
         let takesValue: [String] = switch command {
-        case "remote": ["-t", "-m"]
         case "fetch": ["--upload-pack", "--depth", "--deepen", "--shallow-since", "--shallow-exclude",
                        "--server-option", "-o", "--filter", "--jobs", "-j", "--negotiation-tip", "--refmap"]
         case "push": ["--receive-pack", "--exec", "--push-option", "-o"]
         case "ls-remote": ["--upload-pack", "--exec", "--server-option", "-o"]
-        case "clone": ["-b", "-o", "-u", "--branch", "--origin", "--upload-pack", "--depth",
-                       "--shallow-since", "--shallow-exclude", "--filter", "--server-option",
-                       "--reference", "--reference-if-able", "--separate-git-dir", "--template", "-c", "--config"]
         default: ["--default", "--type"]
         }
         var result: [Int] = []
