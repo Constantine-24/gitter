@@ -18,8 +18,8 @@ import AppKit
 /// | push, publish, force push, delete on a remote | asks: **Wait** (default) lets it finish — stopping every read on any lane — then quits, unless a lane that had a write has ended since the quit was asked with a banner, a sheet or a notice with a warning in it, which is then left on screen and the quit called off; and unless it is still running after `waitBound`, when the quit is called off with a banner saying so; **Stop and Quit** stops it and quits when the lane frees; **Don't Quit** calls the quit off |
 ///
 /// A write running when Quit is requested keeps its receipt by store and lane token. The write
-/// may finish under a question and hand its lane to a verification fetch. Wait checks the
-/// receipt before stopping reads, then checks again as the work finishes.
+/// may finish under a question and hand its lane to a verification fetch. Draft decisions and
+/// Don't Quit preserve the result, and Wait checks it before stopping reads and as work finishes.
 ///
 /// Once the user has decided to quit (every row but "Don't Quit"), `beginTerminating()` stops
 /// anything new from starting on the lane — the automatic fetch, a pull's merge, a cancelled
@@ -33,14 +33,14 @@ import AppKit
 ///
 /// A window closed while its store writes is hidden, not closed (E3 Task 5): the question fronts it
 /// (`frontWindowToAsk`), and a hidden store's failure under Wait is told by its own hidden ending's
-/// alert, not a second time by the call-off — whether that alert is answered before or after Wait
-/// (`callingOff`, `hasWindow`).
+/// alert. The receipt's message count prevents a second alert if the original alert already
+/// reported the result before the window closed.
 ///
 /// **Drafts first** (Task 7): before any of this, drafts with changes in any window are asked
 /// about once, counted across every window (`changedDraftCount`): Cancel calls the quit off,
 /// Discard and Quit lets the lanes decide as in the table, on the same held reply and against
-/// the lanes as they were at the quit; nothing drops the drafts but the quit itself, so a
-/// call-off after it keeps them.
+/// the lanes as they were at the quit. Discard and Quit leaves the drafts in their windows until
+/// termination actually proceeds.
 ///
 /// **Not covered:** a SIGTERM (`kill`, a logout that force-quits) never reaches
 /// `applicationShouldTerminate`, and git is left running as before. A confirmed clipboard apply specifically
@@ -125,9 +125,7 @@ enum QuitGuard {
         stores.filter { !$0.isClosed }.reduce(0) { $0 + $1.changedDraftPaths.count }
     }
 
-    /// What every store's lane was when the quit was asked (⌘Q), before any question: the drafts
-    /// question's answer is compared against it, so "since the quit was asked" stays true however
-    /// long that question was up (fix round 1, I3).
+    /// Message-count baseline for guard callers without the token-specific `LocalQuitRequest`.
     struct AskedLanes: Equatable {
         /// Per store, whether its lane ran a write.
         let writes: [Bool]
@@ -178,9 +176,8 @@ enum QuitGuard {
 
     /// The lanes' part of the quit (the table above). `askedAtQuit`: the reply is already
     /// `.terminateLater` — after the drafts question — so quitting now is a reply of true too,
-    /// and the lanes are judged against what they were at the quit: a write running then that has
-    /// ended since with something to read calls the quit off, its banner left on screen, as
-    /// Wait's call-off does; a write running then is counted as asked about.
+    /// and the original write can call Quit off with its captured receipt. The snapshot supplies
+    /// the earlier lane counts when the caller has no request.
     @discardableResult
     private static func decideLanes(
         _ stores: [RepositoryStore], askedAtQuit: AskedLanes?, request: LocalQuitRequest?
@@ -306,7 +303,7 @@ enum QuitGuard {
                 "quit drafts question: \(discard ? ConflictWording.discardAndQuit : ConflictWording.cancel)")
             guard discard else {
                 log("quit: Cancel, the drafts are kept")
-                callOff()
+                callOff(reportingWritesFrom: request)
                 return
             }
             log("quit: Discard and Quit")
@@ -377,7 +374,7 @@ enum QuitGuard {
                     callOffIfToldSince: nil)
             case .dontQuit:
                 log("quit: Don't Quit")
-                callOff()
+                callOff(reportingWritesFrom: request)
             }
         }
         // As a sheet on the window showing the store with the write (or on the sheet it already
@@ -617,7 +614,8 @@ enum QuitGuard {
         reply(true)
     }
 
-    private static func callOff() {
+    private static func callOff(reportingWritesFrom request: LocalQuitRequest? = nil) {
+        if refuseForCompletedWrites(request, replyPending: true) { return }
         calledOff(reply: replyToAppKit)
     }
 

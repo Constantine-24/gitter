@@ -748,7 +748,7 @@ extension QuitFlowTests {
             #expect(!a.isHidden && !a.isClosed && !QuitFlow.isUnderWay)
         }
 
-        enum ReceiptTiming: CaseIterable { case draftAnswer, waitAnswer, duringWait }
+        enum ReceiptTiming: CaseIterable { case draftAnswer, waitAnswer, duringWait, cancelDraft, dontQuit }
 
         @Test(.timeLimit(.minutes(10)), arguments: ReceiptTiming.allCases)
         func aDeferredQuitPreservesTheOriginalWriteAndItsVerificationFetch(_ timing: ReceiptTiming) async throws {
@@ -762,7 +762,9 @@ extension QuitFlowTests {
             defer { test.remove() }
             let (store, backend, window) = await HiddenWindowTests.attachedStore(remote, in: test)
             let draftOwner = await test.opened(conflicted)
-            if timing == .draftAnswer { _ = try #require(await ResolverDraftGuardTests.changedDraft(draftOwner)) }
+            let asksAboutDrafts = timing == .draftAnswer || timing == .cancelDraft
+            if asksAboutDrafts { _ = try #require(await ResolverDraftGuardTests.changedDraft(draftOwner)) }
+            let drafts = draftOwner.resolverDrafts
             let (events, restoreEvents) = RecordingReplies.install()
             defer { restoreEvents() }
             let (questions, restore) = install()
@@ -771,7 +773,14 @@ extension QuitFlowTests {
             let push = backend.hold(.push)
             let fetch = backend.hold(.fetch)
             let fetched = Recorded(false)
-            backend.hook(.fetch, .after) { fetched.set(true) }
+            let newerError = "verification snapshot unavailable"
+            let finishVerificationBeforeAnswer = timing == .cancelDraft
+            backend.hook(.fetch, .after) { [weak backend] in
+                if finishVerificationBeforeAnswer {
+                    backend?.fail(.snapshot, with: GitError.commandFailed(exitCode: 1, stderr: newerError))
+                }
+                fetched.set(true)
+            }
             store.push()
             try #require(await waitUntil("the original push") { push.waiting })
             let original = store.laneToken
@@ -787,10 +796,15 @@ extension QuitFlowTests {
             QuitFlow.holdCurrentQuitEvent()
             #expect(QuitFlow.applicationShouldTerminate(environment: environment) == .terminateLater)
             QuitFlow.holdCurrentQuitEvent()
-            let buttons = timing == .draftAnswer ? ["Cancel", "Discard and Quit"] : ["Wait", "Stop and Quit", "Don't Quit"]
+            let buttons = asksAboutDrafts ? ["Cancel", "Discard and Quit"] : ["Wait", "Stop and Quit", "Don't Quit"]
             try #require(questions.buttons == [buttons])
             let answer = try #require(questions.answers.first)
-            if timing == .duringWait { answer(.alertFirstButtonReturn) }
+            let response: NSApplication.ModalResponse = switch timing {
+                case .draftAnswer: .alertSecondButtonReturn
+                case .dontQuit: .alertThirdButtonReturn
+                default: .alertFirstButtonReturn
+            }
+            if timing == .duringWait { answer(response) }
 
             store.cancelRemoteActivity()
             push.release()
@@ -799,16 +813,25 @@ extension QuitFlowTests {
             } else {
                 try #require(await waitUntil("the verification fetch took over the lane") { fetch.waiting })
                 try #require(store.remoteActivity?.kind == .fetch && store.laneToken != original)
-                answer(timing == .draftAnswer ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+                if finishVerificationBeforeAnswer {
+                    fetch.release()
+                    await waitUntilSettled(store)
+                    let banner = try #require(store.lastError)
+                    try #require(fetched.value && banner.contains(newerError) && !banner.contains(detail))
+                }
+                answer(response)
             }
             #expect(questions.replies == [false], "the write's result calls off the deferred Quit")
             #expect(events.events == ["answer(1, -128)", "answer(2, -128)", "reply(false)"])
             #expect(questions.details.dropFirst() == ["writing: \(detail)"])
-            #expect(laneAtReply == .fetch, "the successor fetch is running by the time AppKit is answered")
-            #expect(store.remoteActivity?.kind == .fetch && store.laneToken != original)
+            if finishVerificationBeforeAnswer {
+                #expect(laneAtReply == nil && store.lastError?.contains(newerError) == true)
+            } else {
+                #expect(laneAtReply == .fetch, "the successor fetch is running by the time AppKit is answered")
+                #expect(store.remoteActivity?.kind == .fetch && store.laneToken != original)
+                fetch.release()
+            }
             #expect(!store.isLocalQuitPending && !QuitFlow.isUnderWay)
-
-            fetch.release()
             await waitUntilSettled(store)
             #expect(fetched.value, "the successor fetch actually completed its Git call")
             if questions.replies.isEmpty {
@@ -817,6 +840,7 @@ extension QuitFlowTests {
             #expect(questions.replies == [false])
             #expect(events.answers == [.init(1, -128), .init(2, -128)])
             #expect(test.registry.window(of: store) === window)
+            #expect(draftOwner.resolverDrafts == drafts && windows.fronted.isEmpty)
         }
 
         /// Two windows' stores, three files with changes: one question with the sum; Cancel ends
@@ -902,47 +926,54 @@ extension QuitFlowTests {
             #expect([a.resolverDrafts, c.resolverDrafts] == drafts, "Don't Quit keeps every draft")
         }
 
-        /// The lanes are judged as they were when the quit was asked (fix round 1, I3): a push
-        /// running at ⌘Q that ends rejected while the drafts question is up calls the quit off
-        /// after Discard and Quit — its banner left on screen, as Wait's call-off does — rather than
-        /// quitting with the lane now free. The drafts are kept.
+        /// A rejected push calls off deferred Quit after Discard and Quit with its original banner and draft intact.
         @Test(.timeLimit(.minutes(10))) func aWriteEndingUnderTheDraftsQuestionStillCallsTheQuitOff() async throws {
             let conflicted = try ResolverStoreTests.stoppedMerge()
             defer { conflicted.remove() }
             let refusing = try ScratchRepo("refusing")
             defer { refusing.remove() }
             try HiddenWindowTests.refusingRemote(refusing)
-            let (a, aCleanup) = await openedTestStore(conflicted)
-            defer { aCleanup() }
-            let backend = TestBackend()
-            let (b, bCleanup) = await openedTestStore(refusing, backend: backend)
-            defer { bCleanup() }
-            defer { await releaseAndSettle([backend], [b]) }
+            let ref = try refusing.git("ls-remote", "origin", "refs/heads/main")
+            try #require(!ref.isEmpty)
+            let bytes = try ResolverStoreTests.file(conflicted, "a.txt")
+            let test = TestRegistry(hiddenWindows: HiddenWindowRecorder().environment)
+            defer { test.remove() }
+            let a = await test.opened(conflicted)
+            let (b, backend, window) = await HiddenWindowTests.attachedStore(refusing, in: test)
             _ = try #require(await ResolverDraftGuardTests.changedDraft(a))
             let drafts = a.resolverDrafts
-            let gate = backend.hold(.push)
-            b.push()
-            #expect(await waitUntil("the push parked") { gate.waiting })
-            let toReadBefore = b.laneMessagesToRead
+            let (events, restoreEvents) = RecordingReplies.install()
+            defer { restoreEvents() }
             let (questions, restore) = install()
             defer { restore() }
+            defer { await releaseAndSettle([backend], [a, b]) }
+            let gate = backend.hold(.push)
+            b.push()
+            try #require(await waitUntil("the push parked") { gate.waiting })
+            let environment = QuitFlow.Environment(
+                stores: { test.registry.stores }, sheetsAttached: { false },
+                terminate: {}, beep: {}, registry: test.registry)
+            questions.onReply = { events.events.append("reply(\($0))") }
 
-            QuitFlow.delegateWasAsked()
-            #expect(QuitGuard.shouldTerminate([a, b]) == .terminateLater)
+            QuitFlow.holdCurrentQuitEvent()
+            #expect(QuitFlow.applicationShouldTerminate(environment: environment) == .terminateLater)
             try #require(questions.titles == [ConflictWording.closeQuestion(1)])
 
-            // The push ends, rejected, while the drafts question is up.
             gate.release()
-            await waitUntil("the rejected push") { b.remoteActivity == nil && b.laneMessagesToRead != toReadBefore }
-            #expect(QuitGuard.decision([a, b].map(\.remoteActivity)) == .now, "the lanes alone would quit now")
+            await waitUntilSettled(b)
+            let detail = "\"origin\" refused the push (pre-receive hook declined). Nothing was pushed.\nremote: refused by the test"
+            try #require(b.lastLaneMessageToRead == detail)
+            #expect(try refusing.git("ls-remote", "origin", "refs/heads/main") == ref)
 
             let answer = try #require(questions.answers.first)
             answer(.alertSecondButtonReturn)
-            #expect(questions.replies == [false], "called off, not quit")
+            #expect(questions.replies == [false])
+            #expect(events.events == ["answer(1, -128)", "reply(false)"])
             #expect(!QuitFlow.isUnderWay)
-            #expect(!questions.titles.contains(RemoteWording.quitDuringWriteTitle(RemoteActivity(kind: .push, remote: "origin"))))
-            #expect(b.lastLaneMessageToRead != nil, "the rejection is there to read")
+            #expect(questions.titles == [ConflictWording.closeQuestion(1)])
+            #expect(b.stickyError == detail && test.registry.window(of: b) === window)
             #expect(a.resolverDrafts == drafts)
+            #expect(try ResolverStoreTests.file(conflicted, "a.txt") == bytes)
         }
 
         /// With every lane free, Discard and Quit quits: a reply of true, on the held path. The
