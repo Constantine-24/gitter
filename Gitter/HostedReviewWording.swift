@@ -188,6 +188,11 @@ enum HostedReviewWording {
         "Discussion \(target.displayID)"
     }
 
+    static func resolutionAttempt(_ attempt: HostedResolutionAttempt) -> String {
+        let action = attempt.desired ? "Resolve attempted" : "Reopen attempted"
+        return "\(discussionTarget(attempt.target)) · \(action)"
+    }
+
     static func threadOutcome(_ outcome: HostedReviewSession.ThreadOutcome) -> String {
         switch outcome {
         case .replyPosted: "Reply posted."
@@ -273,6 +278,20 @@ enum HostedReviewWording {
         case .replyEditorOpen: replyEditorOpen
         case .unsettledSummary: unsettledSummary
         case .reconcile: inspectOutcome
+        }
+    }
+
+    static func replyIssue(_ issue: HostedReviewSession.Issue?, provider: HostedProvider) -> String {
+        guard let issue else { return replyNotPosted }
+        switch issue {
+        case .draftStorage:
+            return replyStorage
+        case .review(.threadChanged), .review(.revisionChanged):
+            return "Copy your reply text, close this sheet, and refresh the review before trying again."
+        case .reconcile:
+            return "Copy your reply text, close this sheet, and refresh the review. Check the discussion in your browser and choose \(acknowledgeOutcome) before starting a new reply."
+        default:
+            return self.issue(issue, provider: provider)
         }
     }
 

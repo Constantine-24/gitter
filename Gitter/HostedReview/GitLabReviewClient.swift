@@ -57,15 +57,16 @@ struct GitLabReviewClient: HostedReviewClient {
                   Feedback.normalizedBody(note.body) == Feedback.normalizedBody(text)
             else { throw HostedReviewError.ambiguous }
         case let .setResolved(desired):
-            guard actions.canSetResolved(desired), actions.resolution?.gitHubThreadID == nil else {
-                throw HostedReviewError.unsupported
-            }
+            guard actions.canSetResolved(desired), let resolution = actions.resolution,
+                  resolution.gitHubThreadID == nil, let previousNoteIDs = resolution.gitLabResolvableNoteIDs,
+                  !previousNoteIDs.isEmpty else { throw HostedReviewError.unsupported }
             let payload = try encode(["resolved": desired])
             let response = try await http.dispatchThreadMutation("PUT", path: path, body: payload)
             guard response.status == 200, let discussion = try? decode(Discussion.self, response.data),
                   discussion.id == discussionID, discussion.individualNote == false,
                   let root = discussion.notes.first, root.id == rootNoteID, root.system == false,
-                  discussion.resolvableNoteStates?.allSatisfy({ $0 == desired }) == true
+                  let states = discussion.resolvableNoteStates, previousNoteIDs.isSubset(of: states.keys),
+                  states.values.allSatisfy({ $0 == desired })
             else { throw HostedReviewError.ambiguous }
         }
     }
@@ -447,9 +448,9 @@ struct GitLabReviewClient: HostedReviewClient {
                   thread.individualNote == false, let root = thread.notes.first,
                   root.id > 0, noteCounts[root.id] == 1, root.system == false else { return nil }
             let resolution = thread.resolvableNoteStates.map { states in
-                let isResolved = states.allSatisfy { $0 }
+                let isResolved = states.values.allSatisfy { $0 }
                 return HostedThreadActions.Resolution(gitHubThreadID: nil, isResolved: isResolved,
-                                               canResolve: !isResolved, canReopen: isResolved)
+                    canResolve: !isResolved, canReopen: isResolved, gitLabResolvableNoteIDs: Set(states.keys))
             }
             return (id, HostedThreadActions(
                 target: .init(project: project, number: number, id: .gitLab(discussionID: id, rootNoteID: root.id)),
@@ -700,21 +701,21 @@ private extension GitLabReviewClient {
         let resolvable: Bool?
         let resolved: Bool?
 
-        var resolvableNoteStates: [Bool]? {
-            var states: [Bool] = []
+        var resolvableNoteStates: [Int: Bool]? {
+            var states: [Int: Bool] = [:]
             var seen = Set<Int>()
             for note in notes where note.system != true {
                 guard note.system == false, note.id > 0, seen.insert(note.id).inserted,
                       let isResolvable = note.resolvable else { return nil }
                 if isResolvable {
                     guard let state = note.resolved else { return nil }
-                    states.append(state)
+                    states[note.id] = state
                 } else if note.resolved == true {
                     return nil
                 }
             }
             guard !states.isEmpty, resolvable != false else { return nil }
-            if let resolved, resolved != states.allSatisfy({ $0 }) { return nil }
+            if let resolved, resolved != states.values.allSatisfy({ $0 }) { return nil }
             return states
         }
 

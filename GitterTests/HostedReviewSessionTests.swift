@@ -140,15 +140,26 @@ struct HostedReviewSessionTests {
         }
         let firstEditor = try #require(first.threadReply)
         let secondEditor = try #require(second.threadReply)
+        let connection = try #require(first.connection)
+        let scope = HostedDraftScope(project: firstEditor.actions.target.project, accountID: connection.identity.id, number: 1)
+        let winningReply = "Winner e\u{301}\r\n"
         let block = SessionReadBlock()
         await client.holdThreadWrite(at: block)
-        let posting = Task { await first.postThreadReply("Winner", presented: firstEditor) }
+        let posting = Task { await first.postThreadReply(winningReply, presented: firstEditor) }
         await block.waitUntilStarted()
+
+        let checkpoint = try? services.drafts.load(scope)
+        let copy = checkpoint?.replyRecoveries?.first
+        #expect(checkpoint?.uncertainty != nil)
+        #expect(copy?.id != nil)
+        #expect(copy?.id == checkpoint?.uncertainty)
+        #expect(copy?.target == firstEditor.actions.target)
+        #expect(copy?.body.utf8.elementsEqual(winningReply.utf8) == true)
 
         #expect(!(await second.postThreadReply("Contender", presented: secondEditor)))
         #expect(second.issue == .busy)
         #expect(second.threadReply?.id == secondEditor.id)
-        #expect(await client.threadWrites == [.reply("Winner")])
+        #expect(await client.threadWrites == [.reply(winningReply)])
 
         await client.failNextSnapshot()
         await block.release()
@@ -158,7 +169,7 @@ struct HostedReviewSessionTests {
         #expect(!first.needsReconciliation)
         #expect(first.threadReply == nil)
         #expect(!(await second.postThreadReply("Stale editor", presented: secondEditor)))
-        #expect(await client.threadWrites == [.reply("Winner")])
+        #expect(await client.threadWrites == [.reply(winningReply)])
     }
 
     @Test(arguments: ["root", "revision", "account", "closed", "storage", "forbidden"])
@@ -221,6 +232,95 @@ struct HostedReviewSessionTests {
         #expect(await session.setThreadResolved(false, on: refreshed))
         #expect(await client.threadWrites == [.setResolved(false)])
         #expect(session.threadOutcome == .reopened)
+        #expect(session.resolutionAttempt == nil)
+        #expect(!session.needsReconciliation)
+    }
+
+    @Test(arguments: [false, true]) func uncertainResolutionKeepsItsExactAttemptUntilAcknowledged(desired: Bool) async throws {
+        let client = SessionReviewClient()
+        await client.setThreadResolved(!desired)
+        let services = makeServices(client: client)
+        let first = try makeSession(client: client, services: services)
+        await first.readTask?.value
+        first.selectRequest(1)
+        await first.readTask?.value
+        let actions = try #require(first.snapshot?.threadActions["17"])
+        let connection = try #require(first.connection)
+        let scope = HostedDraftScope(project: actions.target.project, accountID: connection.identity.id, number: 1)
+        await client.completeThreadWrite(with: .ambiguous)
+        #expect(!(await first.setThreadResolved(desired, on: actions)))
+        #expect(first.threadOutcome == nil)
+        #expect(await client.threadWrites == [.setResolved(desired)])
+        let record = try services.drafts.load(scope)
+        let attempt = try #require(record.resolutionAttempt)
+        #expect(attempt.target == actions.target)
+        #expect(attempt.desired == desired)
+        #expect(attempt.id == record.uncertainty)
+
+        let restarted = try makeSession(client: client, services: services)
+        await restarted.readTask?.value
+        await client.setIdentityOffline(true)
+        restarted.selectRequest(1)
+        await restarted.readTask?.value
+        #expect(restarted.resolutionAttempt == attempt)
+        #expect(restarted.needsReconciliation)
+        #expect(!restarted.reconciled)
+        restarted.acknowledgeReconciliation()
+        #expect(restarted.resolutionAttempt == attempt)
+
+        await client.setIdentityOffline(false)
+        restarted.refresh()
+        await restarted.readTask?.value
+        #expect(restarted.resolutionAttempt == attempt)
+        #expect(restarted.reconciled)
+        restarted.acknowledgeReconciliation()
+        #expect(restarted.resolutionAttempt == nil)
+        #expect(!restarted.needsReconciliation)
+        let cleared = try services.drafts.load(scope)
+        #expect(cleared.resolutionAttempt == nil)
+        #expect(cleared.uncertainty == nil)
+        #expect(await client.threadWrites == [.setResolved(desired)])
+    }
+
+    @Test func unreadableRecoveryRemainsVisibleWhenIdentityIsOffline() async throws {
+        let client = SessionReviewClient()
+        let services = makeServices(client: client)
+        let session = try makeSession(client: client, services: services)
+        await session.readTask?.value
+        let project = try #require(session.project)
+        let connection = try #require(session.connection)
+        let scope = HostedDraftScope(project: project, accountID: connection.identity.id, number: 1)
+        try services.drafts.save(HostedDraftRecord(), for: scope)
+        let saved = try #require(FileManager.default.contentsOfDirectory(at: scratch.url,
+            includingPropertiesForKeys: nil).first)
+        try Data("{".utf8).write(to: saved)
+
+        await client.setIdentityOffline(true)
+        session.selectRequest(1)
+        await session.readTask?.value
+
+        #expect(session.issue == .draftStorage)
+        #expect(await client.offlineIdentityChecks == 1)
+        #expect(!session.canEdit)
+    }
+
+    @Test func staleReplyContextCannotCloseTheNewEditor() async throws {
+        let session = try makeSession(client: SessionReviewClient())
+        await session.readTask?.value
+        session.selectRequest(1)
+        await session.readTask?.value
+        let actions = try #require(session.snapshot?.threadActions["17"])
+        session.beginThreadReply(to: actions)
+        let oldEditor = try #require(session.threadReply)
+        session.cancelThreadReply(oldEditor)
+
+        session.beginThreadReply(to: actions)
+        let newEditor = try #require(session.threadReply)
+        #expect(newEditor.id != oldEditor.id)
+        session.cancelThreadReply(oldEditor)
+        #expect(session.threadReply?.id == newEditor.id)
+        session.cancelThreadReply(newEditor)
+        #expect(session.threadReply == nil)
     }
 
     @Test func olderDraftRecordDecodesWithoutReplyRecovery() throws {
@@ -229,6 +329,7 @@ struct HostedReviewSessionTests {
         #expect(record.drafts.first?.body.utf8.elementsEqual("Existing **draft** e\u{301}".utf8) == true)
         #expect(record.summary.utf8.elementsEqual("Existing e\u{301} summary".utf8))
         #expect(record.replyRecoveries == nil)
+        #expect(record.resolutionAttempt == nil)
     }
 
     @Test func unsettledSummaryKeepsItsRequestUntilResolved() async throws {
@@ -1177,6 +1278,8 @@ private actor SessionReviewClient: HostedReviewClient {
     private var threadResolved = false
     private var threadRequestOpen = true
     private var activeAccount = SessionReviewClient.account
+    private var identityIsOffline = false
+    private(set) var offlineIdentityChecks = 0
     private(set) var threadWrites: [HostedThreadOperation] = []
     private(set) var submissions: [Submission] = []
 
@@ -1201,7 +1304,14 @@ private actor SessionReviewClient: HostedReviewClient {
     func setThreadRequestClosed() { threadRequestOpen = false }
     func changeAccount() { activeAccount = HostedIdentity(id: "other", username: "other") }
 
-    func identity() async throws -> HostedIdentity { activeAccount }
+    func setIdentityOffline(_ offline: Bool) { identityIsOffline = offline }
+    func identity() async throws -> HostedIdentity {
+        if identityIsOffline {
+            offlineIdentityChecks += 1
+            throw HostedReviewError.transport
+        }
+        return activeAccount
+    }
 
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] { pending }
 

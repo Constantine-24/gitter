@@ -31,6 +31,15 @@ struct HostedReviewWordingTests {
             == "Post 1 inline comment from Gitter.")
     }
 
+    @Test func replySheetGuidesUsersThroughRefreshWhileProtectingTheirText() {
+        for cause in [HostedReviewError.threadChanged, .revisionChanged] {
+            #expect(HostedReviewWording.replyIssue(.review(cause), provider: .gitHub)
+                == "Copy your reply text, close this sheet, and refresh the review before trying again.")
+        }
+        #expect(HostedReviewWording.replyIssue(.reconcile, provider: .gitHub) ==
+            "Copy your reply text, close this sheet, and refresh the review. Check the discussion in your browser and choose I Checked the Outcome before starting a new reply.")
+    }
+
     @Test func discussionOutcomesReportTheConfirmedAction() {
         #expect(HostedReviewWording.threadOutcome(.replyPosted) == "Reply posted.")
         #expect(HostedReviewWording.threadOutcome(.resolved) == "Discussion resolved.")

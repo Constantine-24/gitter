@@ -55,11 +55,14 @@ import Testing
         #expect(snapshot.verdicts == [.comment, .approve, .requestChanges])
     }
 
-    @Test(arguments: [200, 403, 206]) func authorizesReplyFromRestRootAndResolutionFromExactGraphQLRoot(status: Int) async throws {
+    @Test(arguments: ["matching", "forbidden", "partial", "wrong-viewer"])
+    func authorizesReplyFromRestRootAndResolutionFromExactGraphQLRoot(access: String) async throws {
+        let status = access == "forbidden" ? 403 : 200
+        let viewer = access == "wrong-viewer" ? 28 : 42
         let root = comment.replacingOccurrences(of: #""id":20"#, with: #""id":20,"node_id":"rest-root""#)
         let reply = #"{"id":24,"body":"First reply","path":"new.swift","commit_id":"\#(headSHA)","in_reply_to_id":20,"node_id":"rest-reply"}"#
         let orphan = #"{"id":25,"body":"Missing root","path":"new.swift","commit_id":"\#(headSHA)","in_reply_to_id":99}"#
-        let partial = status == 206 ? #","errors":[{"message":"partial"}]"# : ""
+        let partial = access == "partial" ? #","errors":[{"message":"partial"}]"# : ""
         let fixture = GitHubReviewFixture([
             .init(path: "user", json: reviewer),
             .init(path: "pulls/7", json: pull()),
@@ -67,7 +70,7 @@ import Testing
             .init(path: "pulls/7/comments", page: 1, json: "[\(reply),\(root),\(orphan)]"),
             .init(path: "pulls/7/reviews", page: 1, json: "[]"),
             .init(method: "POST", path: "graphql", json: """
-                {"data":{"viewer":{"databaseId":42},"repository":{"nameWithOwner":"upstream/project","pullRequest":{"number":7,"reviewThreads":{
+                {"data":{"viewer":{"databaseId":\(viewer)},"repository":{"nameWithOwner":"upstream/project","pullRequest":{"number":7,"reviewThreads":{
                     "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
                     {"id":"thread-reply","isResolved":true,"viewerCanResolve":false,"viewerCanUnresolve":true,
                      "comments":{"nodes":[{"id":"rest-reply"}]}},
@@ -87,7 +90,7 @@ import Testing
         #expect(inline.unavailableThreads.first(where: { $0.id == "99" })?.actions == nil)
         #expect(actions.target == HostedThreadTarget(project: project, number: 7, id: .gitHub(rootCommentID: 20)))
         #expect(snapshot.threadActions["99"] == nil)
-        if status == 200 {
+        if access == "matching" {
             #expect(actions.resolution == .init(gitHubThreadID: "thread-root", isResolved: false,
                                                 canResolve: true, canReopen: false))
         } else {
@@ -190,6 +193,49 @@ import Testing
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect((body["query"] as? String)?.contains(" { \(field)(input:") == true)
         #expect(body["variables"] as? [String: String] == ["id": "thread-A"])
+    }
+
+    @Test(arguments: [false, true]) func wrongGraphQLMutationThreadIDIsAmbiguous(desired: Bool) async throws {
+        let actions = HostedThreadActions(target: .init(project: project, number: 7, id: .gitHub(rootCommentID: 20)),
+            resolution: .init(gitHubThreadID: "expected-thread", isResolved: !desired, canResolve: desired, canReopen: !desired))
+        let field = desired ? "resolveReviewThread" : "unresolveReviewThread"
+        let wrong = #"{"data":{"\#(field)":{"thread":{"id":"other-thread","isResolved":\#(desired)}}}}"#
+        let fixture = GitHubReviewFixture([.init(method: "POST", path: "graphql", json: wrong)])
+
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "42")
+        }
+        #expect(await fixture.requests.map(\.path) == ["graphql"])
+    }
+
+    @Test func usesForwardGraphQLCursorsAndStopsAtTheSupplementPageLimit() async throws {
+        let pages = (1...5).map { page in
+            let nodes = page == 2
+                ? #"{"id":"matched-thread","isResolved":false,"viewerCanResolve":true,"comments":{"nodes":[{"id":"rest-root"}]}}"#
+                : ""
+            let json = """
+                {"data":{"viewer":{"databaseId":42},"repository":{"nameWithOwner":"upstream/project","pullRequest":{
+                    "number":7,"reviewThreads":{"pageInfo":{"hasNextPage":\(page < 5),"endCursor":"cursor-\(page)"},"nodes":[\(nodes)]}
+                }}}}
+                """
+            return GitHubReviewFixture.Reply(method: "POST", path: "graphql", json: json)
+        }
+        let fixture = GitHubReviewFixture(pages)
+        let threads = GitHubReviewThreads(http: fixture.client.http)
+
+        let matches = await threads.resolutions(owner: "upstream", repo: "project", number: 7,
+                                               accountID: "42", rootNodeIDs: ["rest-root"])
+
+        #expect(matches["rest-root"]?.gitHubThreadID == "matched-thread")
+        let requests = await fixture.requests
+        #expect(requests.count == 4)
+        let cursors = try requests.map { request in
+            let data = try #require(request.body)
+            let query = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let variables = try #require(query["variables"] as? [String: Any])
+            return variables["cursor"] as? String
+        }
+        #expect(cursors == [nil, "cursor-1", "cursor-2", "cursor-3"])
     }
 
     @Test func flagsGitHubsFileLimitEvenWhenThereIsNoNextLink() async throws {

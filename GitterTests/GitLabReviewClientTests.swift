@@ -150,7 +150,8 @@ import Testing
         let actions = try #require(snapshot.threadActions["thread"])
         #expect(actions.target == HostedThreadTarget(project: Self.project, number: 4,
                                                      id: .gitLab(discussionID: "thread", rootNoteID: 45)))
-        #expect(actions.resolution == .init(gitHubThreadID: nil, isResolved: false, canResolve: true, canReopen: false))
+        #expect(actions.resolution == .init(gitHubThreadID: nil, isResolved: false, canResolve: true, canReopen: false,
+                                            gitLabResolvableNoteIDs: [45]))
         #expect(snapshot.threadActions["unresolved"]?.resolution == nil)
         #expect(snapshot.discussions.map(\.id) == ["45", "46", "47", "48", "49", "51", "52"])
     }
@@ -177,7 +178,8 @@ import Testing
     @Test(arguments: [false, true]) func explicitlySetsAndVerifiesGitLabDiscussionResolution(desired: Bool) async throws {
         let actions = HostedThreadActions(
             target: .init(project: Self.project, number: 4, id: .gitLab(discussionID: "thread", rootNoteID: 45)),
-            resolution: .init(gitHubThreadID: nil, isResolved: !desired, canResolve: desired, canReopen: !desired))
+            resolution: .init(gitHubThreadID: nil, isResolved: !desired, canResolve: desired, canReopen: !desired,
+                              gitLabResolvableNoteIDs: [45]))
         func returnedDiscussion(_ resolved: Bool) -> String {
             let root = Self.publishedNote(id: 45, body: "A discussion")
                 .replacingOccurrences(of: #""system":false"#, with: #""system":false,"resolvable":true,"resolved":\#(resolved)"#)
@@ -224,6 +226,7 @@ import Testing
             #expect(actions.resolution?.isResolved == false)
             #expect(actions.canSetResolved(true))
             #expect(!actions.canSetResolved(false))
+            #expect(actions.resolution?.gitLabResolvableNoteIDs == [45, 46])
         } else {
             #expect(actions.resolution == nil)
         }
@@ -232,11 +235,13 @@ import Testing
     @Test(arguments: [false, true]) func refusesPartialGitLabResolutionEvenWhenRootMatches(desired: Bool) async throws {
         let actions = HostedThreadActions(
             target: .init(project: Self.project, number: 4, id: .gitLab(discussionID: "thread", rootNoteID: 45)),
-            resolution: .init(gitHubThreadID: nil, isResolved: !desired, canResolve: desired, canReopen: !desired))
+            resolution: .init(gitHubThreadID: nil, isResolved: !desired, canResolve: desired, canReopen: !desired,
+                              gitLabResolvableNoteIDs: [45, 46]))
         let root = Self.resolvableNote(id: 45, resolved: desired)
         let partial = Self.resolvableNote(id: 46, resolved: !desired)
         let complete = Self.resolvableNote(id: 46, resolved: desired)
         let fixture = GitLabFixture([
+            response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root)],"resolvable":true,"resolved":\#(desired)}"#),
             response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(partial)]}"#),
             response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(complete)],"resolved":\#(!desired)}"#),
             response(.thread, #"{"id":"thread","individual_note":false,"notes":[\#(root),\#(complete)],"resolved":\#(desired)}"#),
@@ -248,8 +253,11 @@ import Testing
         await #expect(throws: HostedReviewError.ambiguous) {
             try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
         }
+        await #expect(throws: HostedReviewError.ambiguous) {
+            try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
+        }
         try await fixture.client.mutateThread(.setResolved(desired), on: actions, accountID: "12")
-        #expect(await fixture.mutations().map(\.method) == ["PUT", "PUT", "PUT"])
+        #expect(await fixture.mutations().map(\.method) == ["PUT", "PUT", "PUT", "PUT"])
     }
 
     @Test func rejectsSnapshotWhenTargetRevisionChangesWithSameHead() async throws {

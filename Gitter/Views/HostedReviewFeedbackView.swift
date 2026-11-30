@@ -373,6 +373,11 @@ struct HostedReviewThreadResults: View {
             }
             if session.needsReconciliation {
                 VStack(alignment: .leading, spacing: 6) {
+                    if let attempt = session.resolutionAttempt {
+                        Text(verbatim: HostedReviewWording.resolutionAttempt(attempt))
+                            .font(.callout.weight(.medium))
+                            .textSelection(.enabled)
+                    }
                     Text(HostedReviewWording.inspectOutcome)
                     if let browserURL { Link(HostedReviewWording.openInBrowser, destination: browserURL) }
                     Button(HostedReviewWording.acknowledgeOutcome) { session.acknowledgeReconciliation() }

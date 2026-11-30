@@ -144,6 +144,16 @@ struct HostedThreadActions: Hashable, Sendable {
         let isResolved: Bool
         let canResolve: Bool
         let canReopen: Bool
+        let gitLabResolvableNoteIDs: Set<Int>?
+
+        init(gitHubThreadID: String?, isResolved: Bool, canResolve: Bool, canReopen: Bool,
+             gitLabResolvableNoteIDs: Set<Int>? = nil) {
+            self.gitHubThreadID = gitHubThreadID
+            self.isResolved = isResolved
+            self.canResolve = canResolve
+            self.canReopen = canReopen
+            self.gitLabResolvableNoteIDs = gitLabResolvableNoteIDs
+        }
     }
 
     let target: HostedThreadTarget

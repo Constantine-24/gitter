@@ -225,6 +225,18 @@ struct HostedThreadViewTests {
         #expect(await fixture.client.writes.isEmpty)
     }
 
+    @Test(arguments: [false, true]) func recoveryPromptIdentifiesTheResolutionAttemptWithoutASnapshot(desired: Bool) async throws {
+        let fixture = try await Fixture(resolutionDesired: desired)
+        defer { fixture.close() }
+        #expect(fixture.session.snapshot == nil)
+        #expect(fixture.session.needsReconciliation)
+        let label = desired ? "Discussion 17 · Resolve attempted" : "Discussion 17 · Reopen attempted"
+        #expect(!elements(label, in: fixture.window, roles: [.staticText]).isEmpty)
+        #expect(element("Open in Browser", in: fixture.window) != nil)
+        #expect(element("I Checked the Outcome", in: fixture.window)?.isAccessibilityEnabled?() == false)
+        #expect(await fixture.client.writes.isEmpty)
+    }
+
     @Test func discardingTheSecondAcknowledgedRecoveryLeavesTheFirstExactCopy() async throws {
         let originals = ["**First** e\u{301}\n", "Second `copy`"]
         let fixture = try await Fixture(recoveryBodies: originals, recoveriesAcknowledged: true)
@@ -267,13 +279,20 @@ struct HostedThreadViewTests {
         #expect(await fixture.client.writes.isEmpty)
     }
 
-    private func elements(_ name: String, in window: NSWindow, prefix: Bool = false) -> [AnyObject] {
+    private func elements(
+        _ name: String, in window: NSWindow, prefix: Bool = false,
+        roles: Set<NSAccessibility.Role> = [.button, .link, .disclosureTriangle]
+    ) -> [AnyObject] {
         window.contentView?.layoutSubtreeIfNeeded()
         func visit(_ root: Any) -> [AnyObject] {
             let node = root as AnyObject
             var matches: [AnyObject] = []
-            if let role = node.accessibilityRole?(), [.button, .link, .disclosureTriangle].contains(role) {
-                let titles = [node.accessibilityLabel?(), node.accessibilityTitle?()].compactMap { $0 }
+            if let role = node.accessibilityRole?(), roles.contains(role) {
+                var titles = [node.accessibilityLabel?(), node.accessibilityTitle?()].compactMap { $0 }
+                if role == .staticText {
+                    let textValue: (() -> String?)? = node.accessibilityValue
+                    if let value = textValue?() { titles.append(value) }
+                }
                 if titles.contains(where: { prefix ? $0.hasPrefix(name) : $0 == name }) { matches.append(node) }
             }
             return matches + (node.accessibilityChildren?() ?? []).flatMap(visit)
@@ -303,7 +322,7 @@ struct HostedThreadViewTests {
         let store: RepositoryStore
         private let cleanup: () -> Void
 
-        init(recoveryBodies: [String] = [], recoveriesAcknowledged: Bool = false) async throws {
+        init(recoveryBodies: [String] = [], recoveriesAcknowledged: Bool = false, resolutionDesired: Bool? = nil) async throws {
             let (store, _, cleanup) = makeTestStore()
             self.store = store
             self.cleanup = cleanup
@@ -317,14 +336,20 @@ struct HostedThreadViewTests {
             let project = try #require(session.projects.first)
             session.selectProject(project)
             await session.readTask?.value
-            if !recoveryBodies.isEmpty {
+            if !recoveryBodies.isEmpty || resolutionDesired != nil {
                 let scope = HostedDraftScope(project: project, accountID: Client.account.id, number: 1)
                 let copies = recoveryBodies.enumerated().map { index, body in
                     HostedReplyRecovery(id: UUID(), target: .init(project: project, number: 1, id: .gitHub(rootCommentID: 17 + index)),
                                         body: body)
                 }
-                let uncertainty = recoveriesAcknowledged ? nil : copies.last?.id
-                try services.drafts.save(HostedDraftRecord(uncertainty: uncertainty, replyRecoveries: copies), for: scope)
+                let attempt = resolutionDesired.map { desired in
+                    HostedResolutionAttempt(id: UUID(),
+                        target: .init(project: project, number: 1, id: .gitHub(rootCommentID: 17)), desired: desired)
+                }
+                let uncertainty = recoveriesAcknowledged ? nil : (attempt?.id ?? copies.last?.id)
+                let record = HostedDraftRecord(uncertainty: uncertainty,
+                    replyRecoveries: copies.isEmpty ? nil : copies, resolutionAttempt: attempt)
+                try services.drafts.save(record, for: scope)
                 await client.failNextSnapshot()
             }
             session.selectRequest(1)

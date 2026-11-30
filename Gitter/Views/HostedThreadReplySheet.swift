@@ -59,9 +59,7 @@ struct HostedThreadReplySheet: View {
     }
 
     private var issue: String {
-        guard let issue = session.presentedIssue else { return HostedReviewWording.replyNotPosted }
-        if issue == .draftStorage { return HostedReviewWording.replyStorage }
-        return HostedReviewWording.issue(issue, provider: context.actions.target.project.provider)
+        HostedReviewWording.replyIssue(session.presentedIssue, provider: context.actions.target.project.provider)
     }
 
     private func requestClose() {

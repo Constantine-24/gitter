@@ -111,6 +111,10 @@ final class HostedReviewSession {
     var drafts: [HostedDraft] { project?.provider == .gitHub ? local.drafts : loaded?.remoteDrafts ?? [] }
     var recoveryDrafts: [HostedDraft] { local.recoveryDrafts ?? [] }
     var replyRecoveries: [HostedReplyRecovery] { local.replyRecoveries ?? [] }
+    var resolutionAttempt: HostedResolutionAttempt? {
+        guard let attempt = local.resolutionAttempt, attempt.id == local.uncertainty else { return nil }
+        return attempt
+    }
     var selectedFile: HostedFile? {
         snapshot?.files.first { Data($0.displayPath.utf8) == selectedPath }
     }
@@ -294,7 +298,10 @@ final class HostedReviewSession {
             }
             do {
                 // Recovery text belongs to this local scope even when the provider read fails.
-                if let target, let record = try? loadLocal(for: target) { setLocal(record) }
+                if let target {
+                    do { setLocal(try loadLocal(for: target)) }
+                    catch { setIssue(error) }
+                }
                 let client = try await verifiedClient(for: connection)
                 async let requests: [HostedRequest]? = needsRoster ? client.openRequests(in: project) : nil
                 if let target {
@@ -342,6 +349,7 @@ final class HostedReviewSession {
                 return
             }
             current.uncertainty = nil
+            current.resolutionAttempt = nil
             try saveLocal(current, for: target)
             reconciledUncertainty = nil
             issue = nil
@@ -379,8 +387,8 @@ final class HostedReviewSession {
         threadReply = ThreadReply(actions: actions, revision: snapshot.revision, writeGeneration: local.writeGeneration)
     }
 
-    func cancelThreadReply(_ presented: ThreadReply? = nil) {
-        guard !isWriting, let threadReply, presented == nil || threadReply.id == presented?.id else { return }
+    func cancelThreadReply(_ presented: ThreadReply) {
+        guard !isWriting, threadReply?.id == presented.id else { return }
         self.threadReply = nil
         if issue == .replyEditorOpen { issue = nil }
         applyPendingConnectionChanges()
@@ -646,12 +654,13 @@ final class HostedReviewSession {
     /// account/request blocked until the user checks the provider and refreshes.
     private func markBeforeWrite(
         _ record: HostedDraftRecord, for target: Target, recovering drafts: [HostedDraft] = [],
-        reply: HostedReplyRecovery? = nil
+        reply: HostedReplyRecovery? = nil, resolution: HostedResolutionAttempt? = nil
     ) throws {
         var marked = record
-        let attempt = reply?.id ?? UUID()
+        let attempt = reply?.id ?? resolution?.id ?? UUID()
         marked.uncertainty = attempt
         marked.writeGeneration = attempt
+        marked.resolutionAttempt = resolution
         recordRecovery(drafts, in: &marked)
         if let reply {
             var copies = marked.replyRecoveries ?? []
@@ -675,6 +684,7 @@ final class HostedReviewSession {
         var updated = record
         updated.writeGeneration = local.writeGeneration
         if uncertain { updated.uncertainty = local.uncertainty }
+        updated.resolutionAttempt = uncertain ? local.resolutionAttempt : nil
         if uncertain || keepRecovery { updated.recoveryDrafts = local.recoveryDrafts }
         try saveLocal(updated, for: target)
     }
@@ -733,20 +743,23 @@ final class HostedReviewSession {
             try Task.checkCancellation()
 
             let recovery: HostedReplyRecovery?
+            let resolution: HostedResolutionAttempt?
             let outcome: ThreadOutcome
             switch operation {
             case let .reply(text):
                 recovery = HostedReplyRecovery(id: UUID(), target: actions.target, body: text)
+                resolution = nil
                 outcome = .replyPosted
             case let .setResolved(desired):
                 guard actions.resolution == displayed.resolution, actions.canSetResolved(desired) else {
                     throw HostedReviewError.threadChanged
                 }
                 recovery = nil
+                resolution = HostedResolutionAttempt(id: UUID(), target: actions.target, desired: desired)
                 outcome = desired ? .resolved : .reopened
             }
 
-            try markBeforeWrite(record, for: target, reply: recovery)
+            try markBeforeWrite(record, for: target, reply: recovery, resolution: resolution)
             do {
                 try await client.mutateThread(operation, on: actions, accountID: target.connection.identity.id)
             } catch {
