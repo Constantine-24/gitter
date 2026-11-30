@@ -319,6 +319,8 @@ import Testing
     @Test(arguments: [
         ("fatal: Authentication failed for 'https://u:p'ss@[::1]:443/r'", "https://[::1]:443/r"),
         ("fatal: Authentication failed for 'https://u:p ss@example.invalid/r'", "https://example.invalid/r"),
+        ("fatal: Authentication failed for 'https://u:p' ss@example.invalid/r'", "https://example.invalid/r"),
+        ("fatal: Authentication failed for 'https://u:p',ss@example.invalid/r'", "https://example.invalid/r"),
         ("fatal: Authentication failed for 'https://u:p/ss@example.invalid/r'", "[redacted address]"),
         ("u:p(ss)@example.invalid: Permission denied (publickey).", "example.invalid"),
         ("u:p'ss@example.invalid: Permission denied (publickey).", "example.invalid"),
@@ -361,6 +363,39 @@ import Testing
                 == "see https://example.invalid/r?notify=a@b#ping@team  and mail a@b")
         #expect(RemoteFailureParser.redactingCredentials("see https://u:p@one.invalid/r,https://a:b@two.invalid/s")
                 == "see https://one.invalid/r,https://two.invalid/s")
+    }
+
+    @Test func completeAmbiguousAddressesAreWithheldButOrdinaryAtPathsSurvive() {
+        for raw in ["https://u:p@ss/part/synthetic-marker@example.invalid/r", "u:synthetic-marker@{broken}:r"] {
+            #expect(DiagnosticRedaction.address(raw) == nil)
+            #expect(DiagnosticRedaction.address(raw, preservingSSHLogin: true) == nil)
+        }
+        #expect(DiagnosticRedaction.address("HEAD@{1}:icon@2x.png") == "HEAD@{1}:icon@2x.png")
+        #expect(DiagnosticRedaction.address("https://u:p@ssh/part/icon@2x/r") == "https://ssh/part/icon@2x/r")
+        #expect(DiagnosticRedaction.address("https://example.invalid/part/icon@2x.png") == "https://example.invalid/part/icon@2x.png")
+        #expect(DiagnosticRedaction.address("https://u:p@example.invalid/part/icon@2x.png") == "https://example.invalid/part/icon@2x.png")
+        #expect(DiagnosticRedaction.address("https://u:p@ssh/part/r?notify=person@example.invalid") == "https://ssh/part/r?notify=person@example.invalid")
+    }
+
+    @Test func sshDenialProseStillRedactsAnAddressInItsSuffix() {
+        let line = "git@host: Permission denied (publickey). See https://u:synthetic-marker@example.invalid/r"
+        #expect(DiagnosticRedaction.prose(line) == "git@host: Permission denied (publickey). See https://example.invalid/r")
+    }
+
+    @Test func quotedRedirectDoesNotEnterTypedAuthenticationPayload() {
+        let line = "fatal: Authentication failed for 'https://u:p'ss@one.invalid/r' (redirected from 'https://v:synthetic-marker@two.invalid/s')"
+        #expect(RemoteFailureParser.parse(stderr: line) == .authenticationFailed(url: "https://one.invalid/r"))
+        #expect(DiagnosticRedaction.prose(line) == "fatal: Authentication failed for 'https://one.invalid/r' (redirected from 'https://two.invalid/s')")
+    }
+
+    @Test func twoAddressesWithinOneQuoteAreBothRedacted() {
+        let line = "'https://a:x@one.invalid/r https://b:synthetic-marker@two.invalid/s'"
+        #expect(DiagnosticRedaction.prose(line) == "'https://one.invalid/r https://two.invalid/s'")
+        #expect(DiagnosticRedaction.prose("'https://a:x@one.invalid or https://b:p ss@two.invalid/r and https://c:p@three.invalid/s'")
+                == "'https://one.invalid or https://two.invalid/r and https://three.invalid/s'")
+        #expect(DiagnosticRedaction.prose("'https://u:p' ss@one.invalid/r'") == "'https://one.invalid/r'")
+        #expect(DiagnosticRedaction.prose("'  https://u:p@one.invalid/r https://u:p@two.invalid/r'")
+                == "'  https://one.invalid/r https://two.invalid/r'")
     }
 
     @Test func boundedProseKeepsSCPPathAndRemovesSCPPunctuation() {

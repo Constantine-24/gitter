@@ -259,11 +259,11 @@ public enum RemoteFailureParser {
     }
 
     private static func quotedAddress(in line: String, after prefix: String) -> String? {
-        guard let raw = quoted(in: line, after: prefix) else { return nil }
-        return DiagnosticRedaction.address(raw) ?? DiagnosticRedaction.redactedAddress
+        guard let marker = line.range(of: prefix) else { return nil }
+        return DiagnosticRedaction.quotedAddress(in: line[marker.upperBound...])
     }
 
-    /// The last quote on the line can close an address that itself contains a quote.
+    /// A git remote name is the field between single quotes.
     private static func quoted(in line: String, after prefix: String) -> String? {
         guard let start = line.range(of: prefix),
             let open = line[start.upperBound...].firstIndex(of: "'"),

@@ -359,6 +359,23 @@ final class RecordingLog: CommandLog {
                 == ["remote", "add", "--", "origin", "https://example.invalid/repo"])
     }
 
+    @Test func remoteOperandsAfterFetchJobsAndMultipleOptionsAreRedacted() {
+        let raw = "https://u:synthetic-marker@example.invalid/r"
+        let kept = "https://example.invalid/r"
+        #expect(entry(arguments: ["fetch", "--jobs", "2", raw]).arguments == ["fetch", "--jobs", "2", kept])
+        #expect(entry(arguments: ["fetch", "-j", "2", raw]).arguments == ["fetch", "-j", "2", kept])
+        #expect(entry(arguments: ["fetch", "-m", "origin", raw]).arguments == ["fetch", "-m", "origin", kept])
+    }
+
+    @Test func revParseRevisionAndTrailingPathAreLiteral() {
+        let revision = "HEAD:icon@2x.png"
+        let path = "HEAD:assets@2x.png"
+        let verify = ["rev-parse", "--verify", "--end-of-options", revision]
+        let withPath = ["rev-parse", revision, "--", path]
+        #expect(entry(arguments: verify).arguments == verify)
+        #expect(entry(arguments: withPath).arguments == withPath)
+    }
+
     @Test func redirectAndDenialProseKeepTheSurroundingWords() {
         let tail = "https://u:p(ss)@example.invalid?"
         let padding = String(repeating: " ", count: CommandLogEntry.stderrLimit - 12)

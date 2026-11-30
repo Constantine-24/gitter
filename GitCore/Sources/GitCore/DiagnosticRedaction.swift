@@ -32,16 +32,11 @@ public enum DiagnosticRedaction {
         let host = scalars[hostStart..<end]
         guard validHost(host, permitsPort: true) else { return nil }
 
-        // A single-label host followed by an @domain can also be read as an
-        // unescaped authority separator inside a password.
+        // A later @domain can mark the end of malformed userinfo when the apparent host
+        // has no domain of its own. Look through the path, stopping before a query or fragment.
         if let at, !host.contains("."), !host.contains("["), end < scalars.count,
-           scalars[start..<at].contains(":") {
-            let tail = scalars[(end + 1)...].prefix { !"/?\u{23}".unicodeScalars.contains($0) }
-            if let tailAt = tail.lastIndex(of: "@"), !tail[..<tailAt].contains("="),
-               tail[(tailAt + 1)...].contains("."),
-               validHost(tail[(tailAt + 1)...], permitsPort: true) {
-                return nil
-            }
+           scalars[start..<at].contains(":"), hasAnotherHost(in: scalars, after: end) {
+            return nil
         }
 
         guard let at else { return string(scalars) }
@@ -52,18 +47,31 @@ public enum DiagnosticRedaction {
         return string(scalars[..<start] + scalars[hostStart...])
     }
 
+    private static func hasAnotherHost(in scalars: [Unicode.Scalar], after separator: Int) -> Bool {
+        let tail = scalars[(separator + 1)...]
+        let segments = if scalars[separator] == "/" {
+            tail.prefix { !"?\u{23}".unicodeScalars.contains($0) }.split(separator: "/")
+        } else {
+            [tail.prefix { !"/?\u{23}".unicodeScalars.contains($0) }]
+        }
+        return segments.contains { segment in
+            guard let at = segment.lastIndex(of: "@"), !segment[..<at].contains("=") else { return false }
+            let endpoint = segment[(at + 1)...]
+            return endpoint.contains(".") && validHost(endpoint, permitsPort: true)
+        }
+    }
+
     private static func scp(_ scalars: [Unicode.Scalar], preservingSSHLogin: Bool) -> String? {
         let segment = scalars.prefix { $0 != "/" }
         guard let firstAt = segment.firstIndex(of: "@") else { return string(scalars) }
         let beforeAt = scalars[..<firstAt]
-        guard !beforeAt.isEmpty, beforeAt.count != 1 || beforeAt.first != ":",
-              !scalars[skipMarks(in: scalars, at: firstAt + 1)...].starts(with: "{".unicodeScalars)
-        else {
-            return string(scalars)
+        guard !beforeAt.isEmpty, beforeAt.count != 1 || beforeAt.first != ":" else { return string(scalars) }
+        let hostStart = skipMarks(in: scalars, at: firstAt + 1)
+        if hostStart < scalars.count, scalars[hostStart] == "{" {
+            return beforeAt.contains(":") ? nil : string(scalars)
         }
 
         // Find the SSH host before looking at any @ in the remote path.
-        let hostStart = skipMarks(in: scalars, at: firstAt + 1)
         if let colon = scpPathSeparator(in: scalars, hostStart: hostStart),
            validHost(scalars[hostStart..<colon], permitsPort: false), colon + 1 < scalars.count {
             return preservingSSHLogin && login(beforeAt) ? string(scalars) : string(scalars[hostStart...])
@@ -136,23 +144,28 @@ public enum DiagnosticRedaction {
     }
 
     private static func redactedLine(_ line: [Unicode.Scalar]) -> String {
+        if let denial = sshDenialAddress(in: string(line)) {
+            let indentation = string(line.prefix { $0.properties.isWhitespace })
+            return indentation + denial.address + redactedText(Array(denial.suffix.unicodeScalars))
+        }
+        return redactedText(line)
+    }
+
+    private static func redactedText(_ line: [Unicode.Scalar]) -> String {
         var result = String.UnicodeScalarView()
         var index = 0
-        if let denial = sshDenialAddress(in: string(line)) {
-            return string(line.prefix { $0.properties.isWhitespace }) + denial.address + denial.suffix
-        }
         while index < line.count {
             let start = skipMarks(in: line, at: index)
             if start < line.count, "'\"<".unicodeScalars.contains(line[start]) {
                 let opener = line[start]
                 let body = skipMarks(in: line, at: start + 1)
                 if let end = quoteEnd(in: line, startingAt: body, closing: opener == "<" ? ">" : opener) {
-                    let raw = string(line[body..<end])
-                    let kept = address(raw) ?? redactedAddress
+                    let raw = line[body..<end]
                     let pathField = schemeEnd(in: line, startingAt: body) == nil && isPathField(line[..<start])
-                    if pathField || kept != raw {
+                    let kept = pathField ? string(raw) : redactedQuote(in: line, startingAt: body, endingAt: end)
+                    if pathField || kept != string(raw) {
                         result.append(contentsOf: line[index..<body])
-                        result.append(contentsOf: (pathField ? raw : kept).unicodeScalars)
+                        result.append(contentsOf: kept.unicodeScalars)
                         result.append(line[end])
                         index = end + 1
                         continue
@@ -205,11 +218,85 @@ public enum DiagnosticRedaction {
     }
 
     private static func quoteEnd(in scalars: [Unicode.Scalar], startingAt start: Int, closing: Unicode.Scalar) -> Int? {
-        scalars[start...].indices.first { index in
+        let body = afterQuotePadding(in: scalars[start...])
+        let authority = schemeEnd(in: scalars, startingAt: body)
+        return scalars[start...].indices.first { index in
             guard scalars[index] == closing else { return false }
             let next = skipMarks(in: scalars, at: index + 1)
-            return next == scalars.count || proseDelimiter(scalars[next]) || ",;.:!?".unicodeScalars.contains(scalars[next])
+            guard next < scalars.count else { return true }
+            guard proseDelimiter(scalars[next]) || ",;.:!?".unicodeScalars.contains(scalars[next]) else {
+                return false
+            }
+            if let authority, index >= authority,
+               !urlHasHost(in: scalars, startingAt: authority, endingAt: index) {
+                // A quote followed by more userinfo can be literal password punctuation.
+                let tailStart = afterQuotePadding(in: scalars[next...])
+                let tail = scalars[tailStart...].prefix { !$0.properties.isWhitespace && $0 != closing }
+                let schemeStart = tail.drop(while: { ",;.:!?".unicodeScalars.contains($0) }).startIndex
+                if tail.contains("@"), schemeEnd(in: scalars, startingAt: schemeStart) == nil {
+                    return false
+                }
+            }
+            return true
         }
+    }
+
+    static func quotedAddress(in text: Substring) -> String? {
+        let scalars = Array(text.unicodeScalars)
+        guard let open = scalars.firstIndex(of: "'"),
+              let close = quoteEnd(in: scalars, startingAt: open + 1, closing: "'") else { return nil }
+        let start = open + 1
+        let end = quotedURLBoundary(in: scalars, startingAt: start, endingAt: close)?.end ?? close
+        return address(string(scalars[start..<end])) ?? redactedAddress
+    }
+
+    private static func redactedQuote(in scalars: [Unicode.Scalar], startingAt start: Int,
+                                      endingAt end: Int) -> String {
+        var result = ""
+        var current = start
+        while let boundary = quotedURLBoundary(in: scalars, startingAt: current, endingAt: end) {
+            result += address(string(scalars[current..<boundary.end])) ?? redactedAddress
+            result += redactedText(Array(scalars[boundary.end..<boundary.next]))
+            current = boundary.next
+        }
+        result += address(string(scalars[current..<end])) ?? redactedAddress
+        return result
+    }
+
+    // A later scheme at a word boundary identifies another address. Before the first
+    // host, whitespace can still belong to userinfo.
+    private static func quotedURLBoundary(in scalars: [Unicode.Scalar], startingAt start: Int,
+                                          endingAt end: Int) -> (end: Int, next: Int)? {
+        let body = afterQuotePadding(in: scalars[start..<end])
+        guard let authority = schemeEnd(in: scalars, startingAt: body), authority < end else { return nil }
+        var firstSeparator: Int?
+        var cursor = authority
+        while cursor < end {
+            if scalars[cursor].properties.isWhitespace || ",;".unicodeScalars.contains(scalars[cursor]) {
+                let next = afterQuotePadding(in: scalars[(cursor + 1)..<end])
+                if next < end, schemeEnd(in: scalars, startingAt: next) != nil {
+                    return (firstSeparator ?? cursor, next)
+                }
+                if firstSeparator == nil, urlHasHost(in: scalars, startingAt: authority, endingAt: cursor) {
+                    firstSeparator = cursor
+                }
+                cursor = next
+            } else {
+                cursor += 1
+            }
+        }
+        return nil
+    }
+
+    private static func afterQuotePadding(in scalars: ArraySlice<Unicode.Scalar>) -> Int {
+        scalars.firstIndex { !$0.properties.isWhitespace && !isTransparent($0) } ?? scalars.endIndex
+    }
+
+    private static func urlHasHost(in scalars: [Unicode.Scalar], startingAt start: Int, endingAt end: Int) -> Bool {
+        let hostEnd = scalars[start..<end].firstIndex { "/?\u{23}".unicodeScalars.contains($0) } ?? end
+        let at = scalars[start..<hostEnd].lastIndex(of: "@")
+        let hostStart = skipMarks(in: scalars, at: at.map { $0 + 1 } ?? start)
+        return hostStart <= hostEnd && validHost(scalars[hostStart..<hostEnd], permitsPort: true)
     }
 
     private static func scpEnd(in line: [Unicode.Scalar], start: Int, plainEnd: Int) -> Int {
@@ -312,14 +399,15 @@ extension DiagnosticRedaction {
         roles[start] = .literal
         let operands = arguments[(start + 1)...]
         switch command {
-        case "cat-file":
+        case "cat-file", "rev-parse":
             for index in operands.indices { roles[index] = .literal }
         case "fetch", "push", "ls-remote", "clone":
             let positions = positionalArguments(command, operands)
             for index in positions.dropFirst() { roles[index] = .literal }
-            if command == "fetch" && operands.contains("--multiple") {
+            let options = operands.prefix { $0 != "--" && $0 != "--end-of-options" }
+            if command == "fetch" && (options.contains("--multiple") || options.contains("-m")) {
                 for remote in positions { roles[remote] = .address }
-            } else if let remote = positions.first, command != "fetch" || !operands.contains("--all") {
+            } else if let remote = positions.first, command != "fetch" || !options.contains("--all") {
                 roles[remote] = .address
             }
         case "remote":
@@ -346,7 +434,7 @@ extension DiagnosticRedaction {
         let takesValue: [String] = switch command {
         case "remote": ["-t", "-m"]
         case "fetch": ["--upload-pack", "--depth", "--deepen", "--shallow-since", "--shallow-exclude",
-                       "--server-option", "-o", "--filter"]
+                       "--server-option", "-o", "--filter", "--jobs", "-j"]
         case "push": ["--receive-pack", "--exec", "--push-option", "-o"]
         case "ls-remote": ["--upload-pack", "--exec", "--server-option", "-o"]
         case "clone": ["-b", "-o", "-u", "--branch", "--origin", "--upload-pack", "--depth",
