@@ -114,6 +114,112 @@ struct StashVisibilityTests {
     }
 
     @Test(.timeLimit(.minutes(10)))
+    func gitfilePreservesTrailingSpaceInTheDirectoryName() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        let windows = TestRegistry()
+        defer { windows.remove() }
+        try repo.commit("f", "base\n", "base")
+        try repo.write("f", "saved\n")
+        try repo.git("stash", "push", "-m", "first")
+        let metadata = repo.directory.appending(path: "metadata")
+        try repo.git("init", "--separate-git-dir", metadata.path)
+        let clone = repo.directory.appending(path: "clone")
+        let spacedMetadata = repo.directory.appending(path: "metadata ")
+        try repo.git("clone", "--no-hardlinks", "--separate-git-dir", spacedMetadata.path, repo.url.path, clone.path)
+        try repo.git("-C", clone.path, "fetch", repo.url.path, "refs/stash")
+        try repo.git("-C", clone.path, "stash", "store", "-m", "second", "FETCH_HEAD")
+        let gitfile = clone.appending(path: ".git")
+        try "gitdir: ../metadata \n".write(to: gitfile, atomically: true, encoding: .utf8)
+        #expect(try repo.git("-C", clone.path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            .hasSuffix("/metadata \n"))
+
+        let main = await windows.opened(repo)
+        let other = windows.registry.makeStore()
+        await open(other, clone)
+        let sha = try #require(main.stashes.first?.sha)
+        #expect(other.stashes.map(\.sha) == [sha])
+        #expect(main.setStashHidden(true, sha: sha))
+        #expect(other.hiddenStashSHAs.isEmpty)
+        try "gitdir: ../metadata \r\n\r\n".write(to: gitfile, atomically: true, encoding: .utf8)
+        #expect(try repo.git("-C", clone.path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            .hasSuffix("/metadata \n"))
+        #expect(other.setStashHidden(true, sha: sha))
+        #expect(main.setStashHidden(false, sha: sha))
+        #expect(main.hiddenStashSHAs.isEmpty)
+        #expect(other.hiddenStashSHAs == [sha])
+    }
+
+    @Test(.timeLimit(.minutes(10)))
+    func openWindowFollowsRetargetedGitfileAndRefusesDamagedGitfile() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        let windows = TestRegistry()
+        defer { windows.remove() }
+        try repo.commit("f", "base\n", "base")
+        try repo.write("f", "saved\n")
+        try repo.git("stash", "push", "-m", "first")
+        let clone = repo.directory.appending(path: "clone")
+        try repo.git("clone", "--no-hardlinks", repo.url.path, clone.path)
+        try repo.git("-C", clone.path, "fetch", repo.url.path, "refs/stash")
+        try repo.git("-C", clone.path, "stash", "store", "-m", "second", "FETCH_HEAD")
+
+        let checkout = repo.directory.appending(path: "retargeted")
+        try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
+        try "base\n".write(to: checkout.appending(path: "f"), atomically: true, encoding: .utf8)
+        let gitfile = checkout.appending(path: ".git")
+        try "gitdir: ../repo/.git\n".write(to: gitfile, atomically: true, encoding: .utf8)
+        let main = await windows.opened(repo)
+        let other = windows.registry.makeStore()
+        await open(other, clone)
+        let current = windows.registry.makeStore()
+        await open(current, checkout)
+        let first = try #require(main.stashes.first)
+        let second = try #require(other.stashes.first)
+        #expect(second.sha == first.sha)
+        #expect(second.reflogSubject != first.reflogSubject)
+        #expect(current.stashes == [first])
+        #expect(current.canSetStashVisibility)
+        #expect(main.setStashHidden(true, sha: first.sha))
+        #expect(current.hiddenStashSHAs == [first.sha])
+        #expect(other.hiddenStashSHAs.isEmpty)
+
+        let retargeted = "gitdir: ../clone/.git\n"
+        try retargeted.write(to: gitfile, atomically: true, encoding: .utf8)
+        await current.refresh()
+        await waitUntilIdle(current)
+        #expect(current.stashes == [second])
+        #expect(current.canSetStashVisibility)
+        #expect(current.hiddenStashSHAs.isEmpty)
+        #expect(current.setStashHidden(true, sha: second.sha))
+        #expect(other.hiddenStashSHAs == [second.sha])
+        #expect(main.hiddenStashSHAs == [first.sha])
+        #expect(main.setStashHidden(false, sha: first.sha))
+        #expect(current.hiddenStashSHAs == [second.sha])
+
+        let before = DefaultsDomainSnapshot.read(windows.scratch.suiteName)
+        try "gitdir: ../missing/.git\n".write(to: gitfile, atomically: true, encoding: .utf8)
+        #expect(current.stashes == [second])
+        #expect(!current.canSetStashVisibility)
+        #expect(current.hiddenStashSHAs.isEmpty)
+        #expect(!current.setStashHidden(true, sha: second.sha))
+        #expect(!current.setStashHidden(false, sha: second.sha))
+
+        try retargeted.write(to: gitfile, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: gitfile.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: gitfile.path) }
+        #expect(!FileManager.default.isReadableFile(atPath: gitfile.path))
+        #expect(current.stashes == [second])
+        #expect(!current.canSetStashVisibility)
+        #expect(current.hiddenStashSHAs.isEmpty)
+        #expect(!current.setStashHidden(false, sha: second.sha))
+        #expect(!current.setStashHidden(true, sha: second.sha))
+        #expect(main.hiddenStashSHAs.isEmpty)
+        #expect(other.hiddenStashSHAs == [second.sha])
+        expectUnchanged(before, DefaultsDomainSnapshot.read(windows.scratch.suiteName))
+    }
+
+    @Test(.timeLimit(.minutes(10)))
     func aStashRemovedOutsideGitterLeavesNoHiddenRow() async throws {
         let repo = try ScratchRepo()
         defer { repo.remove() }
@@ -192,6 +298,7 @@ struct StashVisibilityTests {
                 at: commondir, withDestinationURL: gitDirectory.appending(path: "missing"))
         }
         #expect(other.stashes == [original])
+        #expect(!other.canSetStashVisibility)
         #expect(other.hiddenStashSHAs.isEmpty)
         #expect(!other.setStashHidden(false, sha: original.sha))
         #expect(!other.setStashHidden(true, sha: original.sha))

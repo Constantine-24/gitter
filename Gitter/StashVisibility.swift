@@ -45,6 +45,8 @@ extension RepositoryStore {
         return stashVisibility.hiddenSHAs(in: directory).intersection(stashes.lazy.map(\.sha))
     }
 
+    var canSetStashVisibility: Bool { stashCommonDirectory != nil }
+
     @discardableResult
     func setStashHidden(_ hidden: Bool, sha: String) -> Bool {
         guard stashes.contains(where: { $0.sha == sha }), let directory = stashCommonDirectory else { return false }
@@ -54,46 +56,61 @@ extension RepositoryStore {
 
     private var stashCommonDirectory: String? {
         // Git can override the on-disk layout when Gitter inherits these environment variables.
-        guard !isClosed, getenv("GIT_DIR") == nil, getenv("GIT_COMMON_DIR") == nil else { return nil }
-        return directories?.verifiedStashCommonDirectory
+        guard !isClosed, let root, getenv("GIT_DIR") == nil, getenv("GIT_COMMON_DIR") == nil else { return nil }
+        return StashRepositoryIdentity.commonDirectory(at: root)
     }
 }
 
-private extension RepositoryDirectories {
-    var verifiedStashCommonDirectory: String? {
-        let gitPath = gitDirectory.path
-        let marker = gitPath + "/commondir"
-        let candidate: String
+private enum StashRepositoryIdentity {
+    static func commonDirectory(at root: URL) -> String? {
+        // Read the current .git entry. The watcher uses the layout captured when the window opened.
+        let dotGit = root.appending(path: ".git").path
         var entry = stat()
+        guard stat(dotGit, &entry) == 0 else { return nil }
+        let gitDirectory = entry.st_mode & S_IFMT == S_IFDIR
+            ? canonicalDirectory(dotGit)
+            : directoryNamed(in: dotGit, after: "gitdir: ", relativeTo: root.path)
+        guard let gitDirectory else { return nil }
+
+        let marker = gitDirectory + "/commondir"
+        let common: String
         // A broken symlink or failed read must not look like an absent commondir.
         if lstat(marker, &entry) == 0 {
-            guard stat(marker, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG,
-                var bytes = try? Data(contentsOf: URL(fileURLWithPath: marker))
-            else { return nil }
-            // Git strips trailing CR and LF and treats the remaining bytes as the path.
-            while let last = bytes.last, last == 13 || last == 10 {
-                bytes.removeLast()
-            }
-            guard !bytes.isEmpty, !bytes.contains(0), let path = String(validating: bytes, as: UTF8.self) else {
-                return nil
-            }
-            candidate = path.hasPrefix("/") ? path : gitPath + "/" + path
+            guard let target = directoryNamed(in: marker, relativeTo: gitDirectory) else { return nil }
+            common = target
         } else {
-            guard errno == ENOENT, !isLinkedWorktree else { return nil }
-            candidate = gitPath
+            guard errno == ENOENT else { return nil }
+            common = gitDirectory
         }
-
-        guard let resolved = realpath(candidate, nil) else { return nil }
-        defer { free(resolved) }
-        guard let common = String(validatingCString: resolved),
-            Self.isAccessibleDirectory(common),
-            Self.isAccessibleDirectory(common + "/objects"),
-            Self.isAccessibleDirectory(common + "/refs")
-        else { return nil }
+        guard isAccessibleDirectory(common + "/objects"), isAccessibleDirectory(common + "/refs") else { return nil }
         return common
     }
 
-    static func isAccessibleDirectory(_ path: String) -> Bool {
+    private static func directoryNamed(in marker: String, after prefix: String = "", relativeTo base: String) -> String? {
+        var entry = stat()
+        guard stat(marker, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG,
+            var bytes = try? Data(contentsOf: URL(fileURLWithPath: marker))
+        else { return nil }
+        // Both Git path files strip trailing CR and LF. A space at the end is part of the path.
+        while let last = bytes.last, last == 13 || last == 10 {
+            bytes.removeLast()
+        }
+        guard bytes.starts(with: prefix.utf8) else { return nil }
+        let location = bytes.dropFirst(prefix.utf8.count)
+        guard !location.isEmpty, !location.contains(0), let path = String(validating: location, as: UTF8.self) else {
+            return nil
+        }
+        return canonicalDirectory(path.hasPrefix("/") ? path : base + "/" + path)
+    }
+
+    private static func canonicalDirectory(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        guard let directory = String(validatingCString: resolved), isAccessibleDirectory(directory) else { return nil }
+        return directory
+    }
+
+    private static func isAccessibleDirectory(_ path: String) -> Bool {
         var entry = stat()
         return stat(path, &entry) == 0 && entry.st_mode & S_IFMT == S_IFDIR && access(path, R_OK | X_OK) == 0
     }
