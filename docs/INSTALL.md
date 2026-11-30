@@ -90,8 +90,7 @@ millisecond and its offset from UTC:
   `exit <code>`, `killed`, `cancelled`, `launch failed: …` or `refused before launch: …`. A call that failed is followed by git's own
   words, each line indented. A git killed while it ran through Gitter's plain runner reads as
   `exit <signal>`, not `killed`.
-- **`banner`, `notice`, `sticky`** — every error banner and notice as it was shown, with the
-  repository's path.
+- **`banner`, `notice`, `sticky`** — error banners and notices, with the repository's path.
 - **`quit question:`** — which button answered "quit while a push runs?": Wait, Stop and Quit, or
   Don't Quit.
 - **`alert "…": … → Show|Close`** — the alert a closed window's unfinished change raised, and the
@@ -113,29 +112,24 @@ the rest of that launch, without an alert, and Gitter goes on. At a quit, Gitter
 seconds for the last lines, so a log on a volume that does not answer cannot hold the quit up; the
 lines still waiting then may be lost.
 
-**Privacy.** The log stays on the Mac; nothing in Gitter uploads it. Read it before you send it
-anyone, because it holds:
+**Privacy.** Gitter keeps these logs on the Mac. Inspect the files before sharing them.
 
-- **as they are:** repository paths, branch, tag and remote names, file names, and the messages
-  that travel in git's arguments — a stash's message, Gitter's own "Discarded by Gitter" record
-  messages and its reflog messages;
-- **not at all:** commit and tag messages, which reach git through a file; what git prints on its
-  standard output; and its error output when the call succeeded;
-- **cut:** git's words on a failure, after 2 048 bytes, and an argument list longer than 40, after its
-  first 20 ("… and N more");
-- **removed:** a URL's username and password, in every argument (`remote add`, `set-url`), and from
-  every `https://…`, `ssh://…` or other `scheme://` URL in git's words — whatever the password
-  holds, quotes and brackets included. The exceptions:
-  - a password holding an unencoded `/`, `?` or `#` (`https://me:p/ss@host/x`) makes the URL
-    invalid — such a character must be percent-encoded, and git never sends that password to a
-    server — and it stays in clear in that `remote add` or `set-url` line, or in git's words;
-  - in git's words only, a password holding a blank, and an address without `://`
-    (`me:p(ss)@host: Permission denied`, as ssh can print it): these are redacted by pattern, and a
-    password holding `'`, `(`, `)` or a blank can stay. Such a line takes a URL or an ssh address
-    you wrote with its password in it;
-  - in git's words only, a second URL joined to the first with no blank between them (only the
-    first `://` in each blank-separated word is read); git is not known to print one;
-- **as shown:** banners and notices, word for word as they were on screen.
+- Git call entries strip usernames, passwords and tokens from the login part of recognized
+  remote addresses. Gitter identifies remote arguments from their role in the command, including
+  `remote add` and `remote set-url`. In diagnostic text, it looks for recognizable addresses,
+  including the SSH address in permission-denied messages. When it detects a malformed or
+  ambiguous address, it can replace the whole address with `[redacted address]`.
+- The same redaction applies to Git-derived error details and the diagnostic text saved for
+  banners, notices and hidden-window alerts. Remote addresses displayed or copied from the
+  sidebar can retain an SSH login such as `git@`. Git itself receives the original arguments
+  and uses the repository's configured credentials.
+- Logs still contain repository paths, branch and remote names, filenames, and text such as stash
+  and reflog messages. Secrets in URL queries, HTTP headers, or arbitrary plaintext printed by
+  hooks or other Git helpers can still appear. Older log entries keep the text originally written.
+- Gitter redacts failure output before trimming it to 2,048 bytes plus a truncation mark. For
+  argument lists longer than 40, it records the first 20 followed by the omitted count.
+  Per-command entries omit standard output and include standard error only for failed commands.
+  Gitter passes commit and tag messages to Git through files.
 
 **Bringing a log back.** Use Help › Show Logs, then copy the `gitter*.log` files (or the whole
 folder) to a USB stick or AirDrop, or attach them to an issue. Deleting the folder is safe: Gitter makes it

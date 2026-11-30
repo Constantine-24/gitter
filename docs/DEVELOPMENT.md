@@ -117,17 +117,18 @@ The app icon is drawn by `scripts/make-icon.swift`, once per pixel size, and the
 packaged build, the commit: "Version 0.2.0 (440, 99be6f3)". A build from Xcode shows "Version 0.2.0
 (1)".
 
-**The log.** Every git call Gitter makes (its folder, arguments, duration and outcome, and git's own
-words when it failed) and every banner, notice and alert it showed go to
-`~/Library/Logs/Gitter/gitter.log`, one timestamped line each, beside a launch header and each
-window's open and close. A URL's username and password are removed from every argument, and from
-every `scheme://` URL in git's words, by structure; what is left is in
-[`docs/INSTALL.md`](INSTALL.md) §5 — a password with an unencoded `/`, `?` or `#`, and in git's
-words a password with a blank, an address without `://` or a second URL in the same word, which
-get a pattern redactor only. The file rotates at 2 MB and keeps five; nothing leaves the Mac, and a
-quit waits at most two seconds for its last lines. **Help › Show Logs** opens the folder in Finder. The tests never install the file
-(`TestHost`), and a Debug harness launch writes only to the folder its `GITTER_LOG_DIR` names — none
-at all without one, where Show Logs says "This launch keeps no log."
+**The log.** Git command entries, banners, notices and alerts go to
+`~/Library/Logs/Gitter/gitter.log` alongside the launch header and each window's open and close
+events. `CommandLogEntry` redacts arguments by Git operand role and scans failure text and
+outcome messages before truncating them. `DiagnosticRedaction` handles complete addresses,
+argument roles and prose separately. It can replace an ambiguous address with
+`[redacted address]` while keeping surrounding diagnostics. Remote display and copy can keep a
+usable SSH login. Banners, notices and hidden-window alerts redact diagnostic text at their
+presentation and logging boundaries. See [`docs/INSTALL.md`](INSTALL.md) §5 for what can appear
+in the log. The file rotates at 2 MB, keeps five files on the Mac, and waits at most two seconds
+for a flush during quit. **Help › Show Logs** opens the folder in Finder. The tests never install
+the file (`TestHost`), and a Debug harness launch writes only to the folder its `GITTER_LOG_DIR`
+names — none at all without one, where Show Logs says "This launch keeps no log."
 
 ## Tests
 
@@ -236,17 +237,17 @@ the Trash-only remainder of a Discard All notice. Other cases include a reload t
 a commit (`InjectedFailureTests`), a window closed during a held commit or push (`HiddenWindowTests`) and
 every request made while a change is held (`RequestsDuringChangeTests`).
 
-`GitCoreTests` has 1 805 tests in 152 suites. Most of them run real `git` against a temporary
-repository rather than a fake — the remote tests against local bare repositories standing in
+`GitCoreTests` ran 1,908 cases in the standalone check after the 0.8.7 stash visibility changes.
+Most of them run real `git` against a temporary repository — the remote tests use local bare repositories standing in
 for a server, with a second clone as "the colleague" who pushes in between — including one
 that greps `GitCore`'s own sources for forbidden force flags. The suite isolates itself from
 your git configuration (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) and never
 touches the network: the transports other than `file` (and a fake ssh one test needs) are refused,
 and an inherited `GIT_SSH_COMMAND` or `GIT_CONFIG_*` is cleared first.
 
-The run also reports **117 known issues, and they are meant to be there** — please do not
-"fix" them. They are deliberate negative controls: tests that make an assertion helper fail
-on purpose, inside `withKnownIssue`, to prove it *can* fail.
+That standalone run reported **111 expected failures**. The deliberate negative controls make
+an assertion fail inside `withKnownIssue` to prove it can fail. The count fell from 117 when six
+`CommandLogTests` pins for credential leaks became ordinary regression assertions.
 
 - Four come from the two controls in `WorktreeAssertions.swift`, which change a file and then
   pass an empty baseline to `assertWorktreeUnchanged`, recording two failures each. Every
@@ -346,17 +347,15 @@ on purpose, inside `withKnownIssue`, to prove it *can* fail.
 - Two come from `WorkingCopyBackendTests`: a `restore` that recurses into a registered
   submodule really loses the work inside it — the hazard the unstage's
   `--no-recurse-submodules` keeps away, so the fixture can show it.
-- Seven come from `CommandLogTests` (milestone P1): a recording log that was not passed to the
-  backend gets no entry; the prose redactor alone — the only one before the structural strip — hands
-  a password with a parenthesis back in an argument, and in each of the two lines of git's words the
-  final review probed; and three pins of what is still kept: an scp-form password with a parenthesis
-  in git's words, and a password with an unencoded `/` in two URLs.
+- One comes from `CommandLogTests`. The control expects an entry in a recording log that was
+  never passed to the backend. The redaction regressions exercise quoted and malformed URL
+  userinfo, SSH denial text, argument roles and preservation of paths and revisions.
 - Two come from `CommitSearchMatcherTests` (milestone F1): `theHelperCanFail`, the matcher given a
   query its message does not hold; and `theComparisonCanFail`, the seeded differential loop run
   against a comparator that is wrong for any query holding a Greek final sigma, which must report
   disagreements.
 
-The list accounts for 116 of the 117; one is not yet itemized.
+The list accounts for 110 of the 111 expected failures.
 
 `GitterTests` reports **fifty-eight known issues** of its own, as deliberate. The list below accounts for fifty of them; eight are not yet itemized. `WorktreeHeldSwitchTests`
 shows that the operation gate alone lets a branch another worktree holds through, which is why
@@ -556,8 +555,8 @@ GitCore/                  SwiftPM package, no SwiftUI dependency
     Trasher.swift               Moving an untracked item to the Trash and back
     GitError.swift              commandFailed, launchFailed, and the two pre-flight refusals
     CommandLog.swift            The sink every git call is reported to once, after it ended:
-                                CommandLogEntry (outcome, arguments and stderr redacted and cut,
-                                a URL's userinfo stripped by structure), NoCommandLog
+                                CommandLogEntry (redaction and truncation), NoCommandLog
+    DiagnosticRedaction.swift   Redacts userinfo in complete addresses, Git arguments and prose
     FetchRefspec.swift          Which configured fetch refspecs write outside refs/remotes/
     BranchOperationTypes.swift  MergeMode, MergeOutcome, BranchDeletion, the typed refusals
     RemoteOperationTypes.swift  PushOutcome, PushResult, RebaseOutcome, RemoteOperationError,
@@ -1141,8 +1140,8 @@ Can be installed on other Macs, and keeps a log you can carry back: one script,
 `scripts/package.sh`, turns a clean tree into an arm64 DMG signed with a Developer ID and notarized, or
 with your own self-signed certificate (so macOS's folder grants survive an update), stamped with the build number and the
 commit that About Gitter shows, and checked before it is wrapped; and every git call and every
-message Gitter showed goes to a rotating `~/Library/Logs/Gitter/gitter.log`, with a URL's credentials
-removed (the few exceptions are in `docs/INSTALL.md` §5), which Help › Show Logs opens.
+message Gitter showed goes to a rotating `~/Library/Logs/Gitter/gitter.log`, which Help › Show Logs
+opens.
 [`docs/INSTALL.md`](INSTALL.md) covers installing, updating, the log and building your own DMG.
 
 Colours code in diffs and in Resolve Conflicts (milestone S1): Tree-sitter reads each file after the
@@ -1244,3 +1243,25 @@ before changing the files and reports the attempted label and object ID. The ref
 when that condition is established. Undo checks current list membership when reporting whether
 the record is still listed. A failed observation preserves the undo outcome and reports that
 the list could not be checked.
+
+The 0.8.7 preview redacts remote credentials where Git diagnostics become log entries or UI
+text. Arguments are classified before redaction so a revision or path with an `@` can be kept.
+`CommandLogTests` checks the redacted fields and runs a remote configuration command to check
+that Git still receives the original value.
+
+The preview remembers **Hide from Gitter** and **Show Again** in app-local defaults, keyed by
+the canonical Git common directory and full stash object ID. Linked worktrees share the same
+visibility state. The sidebar filters the visible entries, and recovery resolves the original
+object against the complete Git list. **Show Copy** can temporarily reveal a hidden entry in one
+window. The stash visibility tests exercise reindexing, duplicate objects, independent clones,
+restart and recovery.
+
+Hosted Review in the preview adds explicit replies and supported resolution changes for GitHub
+and GitLab. The provider clients derive typed targets from verified GitHub comment roots and
+thread metadata or validated GitLab discussions. The session serializes writes through
+`HostedReviewWriteGate` and rereads the request before dispatch. It persists the write
+checkpoint and any submitted reply text before sending. An uncertain result requires a fresh
+matching read and explicit acknowledgment before another write. Reply recovery copies are stored
+separately from review drafts. The provider, session and hosted view tests cover action
+eligibility, refusal, uncertain outcomes across restart and confirmed results after a failed
+refresh.

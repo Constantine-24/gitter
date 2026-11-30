@@ -72,7 +72,7 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
 - Ahead/behind badges on the branch button and the sidebar's branches: `↑2 ↓3`, "gone" when
   the upstream was deleted, and `↑1 · main` when the upstream is a local branch; the Pull and
   Push buttons carry the same counts
-- Copy a remote's URL from its sidebar menu, with any password or token taken out
+- Copy a remote's URL from its sidebar menu, with credentials embedded in the address removed
 - **Prune** a remote (Remotes ▸ Prune "origin"…, or the remote's sidebar menu): the sheet lists
   every remote-tracking branch the server no longer has with its full id, the commits only they
   hold — counted once — and a ticked "Keep … as" branch for each ref that alone holds some (Keep
@@ -82,8 +82,8 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
 - **Push** or **Fast-Forward** a branch that is not checked out, from its sidebar menu — never
   forced, and a fast-forward only when the branch has nothing of its own and no worktree uses it;
   **Set Upstream…**, **Change Upstream…** and **Unset Upstream** on any local branch
-- **Add Remote…**, and **Edit URL…**, **Rename…** and **Remove…** on a remote's row: the URL as
-  configured, a credential never shown, an `insteadOf` rewrite as a line beside it; the removal
+- **Add Remote…**, and **Edit URL…**, **Rename…** and **Remove…** on a remote's row: the configured
+  address with embedded credentials removed, and any `insteadOf` rewrite on its own line. The removal
   sheet lists every ref it deletes with its id, the commits it would strand (keepable), and the
   branches left with no upstream or pushing elsewhere. A remote with no URL is in the sidebar,
   marked "no URL", and nothing talks to it until it has one
@@ -91,7 +91,8 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   files too (Repository ▸ Stash Changes…, ⌥⌘S, or **Stash…** in the working copy). The sidebar's
   **Stashes** section lists them. Selecting one shows its files and diff read-only, with untracked
   files under their own heading. The row's menu offers **Apply and Keep Stash** and explains why
-  **Drop Stash** is disabled. Each stash shows its message in the row, the detail and notices.
+  **Drop Stash** is disabled. Use **Hide from Gitter** to move it into **Hidden Stashes** on this
+  Mac. Each stash shows its message in the row, the detail and notices.
   If you leave the message blank for a stash of all changes, Gitter uses Git's own name, such as
   `WIP on main: 2153ff9 root`
 - **Discard** unstaged changes by file, hunk or line, a staged file back to the last commit, or
@@ -108,8 +109,8 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   for a transport that honours the stop, about 2 s for one that ignores it)
 - **Recent branches** at the top of the sidebar: the branch you are on, then the ones you switched
   to last, five at most; local branches grouped into folders by their prefix (`feature/…`); every
-  section folds from its header, remembered for each repository; Stashes shows the newest five
-  with **Show All** (see "Navigation" below)
+  section folds from its header, remembered for each repository. Stashes shows the newest five
+  visible entries with **Show All** (see "Navigation" below)
 - **Filter** the sidebar (⌘F): branches, remote branches, tags and stashes narrowed as you type,
   every word matching, case and accents ignored (see "Navigation" below)
 - **Compare two branches**: "Compare with "main"" on any branch, or Compare Branches… — the
@@ -188,16 +189,21 @@ on a branch, use **Compare Branches…**.
    and replies or manage its saved drafts. **Request Discussions** includes earlier review summaries.
    Expand **Outside Current Diff** to see older inline feedback and feedback whose location Gitter
    cannot display in the current patch.
-   Use **Open in Browser** in the request header when a diff is missing or you need the provider's full review controls.
-4. Add a summary if needed, choose a verdict and select **Review and Post…**. GitHub requires
-   a summary for **Comment** and **Request changes**. The confirmation
+   On an open GitHub pull request or GitLab merge request, supported discussion cards in the
+   current diff and **Outside Current Diff** offer **Reply**. Write the reply and choose
+   **Post Reply** to send just that reply. Use **Resolve** on an unresolved thread or **Reopen**
+   on a resolved one when the card offers the action. Availability depends on the discussion and
+   provider. Use **Open in Browser** when a diff or action is unavailable in Gitter.
+4. To submit your review, add a summary if needed, choose a verdict and select **Review and Post…**.
+   GitHub requires a summary for **Comment** and **Request changes**. The confirmation
    shows the account, request, revision, verdict, summary and saved drafts. GitHub keeps Gitter's
    unsent drafts on this Mac. GitLab saves drafts on the server. When you post feedback, GitLab
    publishes every draft pending for your account on the merge request when it processes the review,
    including drafts added after Gitter's final check. An approval by itself sends only the verdict.
    Use **Open in Browser** to manage drafts that Gitter cannot preview and publish.
 
-In an inline draft or the **Review Summary**, use **Rich Text** to see formatting as you edit.
+Use **Rich Text** to see formatting as you edit an inline draft, a discussion reply or the
+**Review Summary**.
 The controls are **Inline Code**, **Code Block**, **Bold** and **Italic**. Use **Format** (the Aa icon) for
 headings, bulleted and numbered lists, block quotes, and HTTP or HTTPS links. Start a prose line
 with one to six hashes followed by a space to make a heading, for example `## Notes`.
@@ -216,14 +222,26 @@ supported saved drafts with the **Review Summary** empty. Use **Open in Browser*
 summary or request changes when GitLab does not offer those actions in Gitter.
 
 GitLab can treat a line starting with a slash command as a Quick Action on the merge request.
-Gitter blocks drafts and summaries with lines that look like Quick Actions, even inside a fenced
-code block. Copy the text you want to keep and use **Open in Browser** to finish in GitLab.
+Gitter blocks drafts, replies and summaries with lines that look like Quick Actions, even inside
+a fenced code block. Copy the text you want to keep and use **Open in Browser** to finish in
+GitLab.
+
+If Gitter reports that a discussion changed, use **Refresh Hosted Review** and check the thread
+before trying again. If Gitter reports a refusal, the reply text stays in the editor. Copy it
+before closing the editor if you need to refresh and start the reply again. A confirmation
+such as “Reply posted.” remains visible if the follow-up refresh fails.
 
 If GitLab reports that feedback posted and approval still needs attention, use **Retry Approval…**
 when Gitter offers it. It asks for approval again on the reviewed revision. Otherwise, use **Open
-in Browser** to finish the approval. If a write's outcome is uncertain, refresh and check the drafts
-and discussions, then use **Open in Browser** to confirm what landed. Choose **I Checked the
-Outcome** before deciding whether to post again.
+in Browser** to finish the approval.
+
+If Gitter cannot confirm a write's outcome, use **Refresh Hosted Review** and inspect the
+drafts and discussions. Check the request with **Open in Browser**
+to see what landed, then choose **I Checked the Outcome**. Retry only if the provider still needs
+the action. For an uncertain reply, Gitter keeps the submitted text under **Reply Copies for
+Recovery**. Use **Copy Reply** to retrieve the text for that discussion. Any **Draft Copies for
+Recovery** appear in their own section. Each reply copy stays available after acknowledgment
+until you choose **Discard Copy…** for it.
 
 ### Copy and paste diffs
 
@@ -438,7 +456,8 @@ Check for Updates Automatically** to stop it.
 Hosted Review authenticates every HTTPS request to the selected provider with the token for that
 account. Browsing sends the project and request identifiers to retrieve files and
 discussions. Saving GitLab drafts and posting reviews send the comment text, revision and line
-positions needed for the selected action. Git network commands use your own `git` and its credentials.
+positions needed for the selected action. Thread actions send the discussion or thread identifier
+and the reply text or requested resolution state. Git network commands use your own `git` and its credentials.
 
 ### Credentials for Git commands
 
@@ -508,6 +527,18 @@ a selected untracked file goes into the entry first and then to the Trash. An em
 folder can be removed by Git without a saved copy, as the sheet explains. If Gitter sees an
 empty entry after a push, it says “Git listed an empty stash entry. No changes were confirmed
 saved. Gitter left the entry in place.”
+
+**Hide from Gitter** moves a stash out of the main list. Expand **Hidden Stashes** and use
+**Show Again** in the row's menu or on its eye button to return it to the list. Both actions
+affect every entry with the same full stash SHA, even if Git renumbers the entries. Gitter
+remembers the choice on this Mac across launches and shares it among windows for linked
+worktrees of the same repository. A separate clone has its own choices. If you hide the stash
+selected in your window, that window goes back to Working Copy.
+
+A hidden entry remains in Git's stash list. Its row in **Hidden Stashes** still offers
+**Apply and Keep Stash** and **Copy SHA**. Recovery notices can still apply or undo the matching
+entry. If a notice offers **Show Copy**, it opens the original entry and temporarily shows it in
+that window's sidebar until you change the selection.
 
 **Apply and Keep Stash** restores by the full SHA of the entry you chose, even if another Git
 process moves it to a different position. If a fresh list read finds the entry gone before
@@ -988,8 +1019,10 @@ begins with `-`, is an `ext::` command or holds a control character; it adds the
 fetching (never `remote add -f`) and then fetches it with Gitter's own fetch. **Edit URL…** shows
 the URLs **as your configuration writes them** — not the `insteadOf`-rewritten one `git remote
 -v` prints, which is shown on a line of its own ("git connects to …") — so saving never replaces
-your `https://…` with the rewritten `git@…`. A URL holding a password or token is never shown or
-copied: the field starts empty and the line beside it shows the URL without it. A push URL can be
+your `https://…` with the rewritten `git@…`. When Gitter removes credentials from the login
+part of an address, the field starts empty and the line beside it shows the redacted address.
+An ambiguous address appears as `[redacted address]` and its copy action is unavailable. Copying
+a remote address keeps a usable SSH login. A push URL can be
 set or cleared; a remote with several fetch or push URLs is shown read-only, with the `git remote
 set-url` to use instead. **Rename…** moves the remote's branches and settings; **Remove…** opens
 the sheet in the table above. Both can stop part-way when another git process holds a lock — git
@@ -1030,9 +1063,10 @@ header's arrow, and a folded header (except Recent's) shows how many it holds: l
 linked worktrees, stashes, remotes (with "Other" counted as one when it is there), tags (not the
 deleted ones). Which sections are folded, which folders are open and which remotes are open is
 remembered for each repository, across launches; it is saved only when you fold or unfold
-something, never by opening. **Stashes** shows the newest five, then "Show All 23 Stashes" (and "Show Fewer Stashes"
-after it); the stash you selected stays listed even when it is older. Show All is for this window
-until another repository opens.
+something, never by opening. **Stashes** shows the newest five visible entries, then "Show All 23 Stashes"
+(and "Show Fewer Stashes" after it). The selected visible stash stays listed even when it is older.
+Show All is for this window until another repository opens. Hidden entries live in **Hidden Stashes**
+and stay out of the main count and filter matches.
 
 **Filter.** ⌘F (Edit › Filter Sidebar) puts the cursor in the field at the top of the sidebar.
 Local branches, remote branches, tags and stashes narrow as you type: every word you type must
@@ -1160,9 +1194,10 @@ Gitter then asks the Dock for your attention, and Show becomes the default (Retu
 in front — while it is in the background AppKit gives the alert no default button. A Dock reopen
 with only hidden windows opens one empty window, since to you the hidden one is closed.
 
-**Closing during Hosted Review.** Finish the hosted review write, or save or cancel the open
-hosted draft editor, before closing the window. A pending **Review Summary** edit also keeps
-the window open. Finish the edit or choose **Retry Saving Summary** when it appears. You can
+**Closing during Hosted Review.** Finish the hosted review write, save or cancel the open
+draft editor, or post or cancel the open reply before closing the window. A pending **Review
+Summary** edit also keeps the window open. Finish the edit or choose **Retry Saving Summary**
+when it appears. You can
 copy the text you want to keep and choose **Discard Unsaved Edit…**. Close the **Open Request
 Link** sheet before closing its window.
 
@@ -1194,8 +1229,8 @@ during the wait leaves the same panel up. Finish or cancel Quit before starting 
   offered **Undo Discard** or **Apply and Keep Stash** to recover as needed.
 
 **Quit with a sheet up.** A confirmed clipboard patch still being applied, a hosted review write,
-an open hosted draft editor or a pending **Review Summary** edit stops Quit. Let the write finish,
-save or cancel the draft, or recover the summary before trying again. When Quit proceeds, Gitter
+an open hosted draft or reply editor, or a pending **Review Summary** edit stops Quit. Let the
+write finish, settle the editor, or recover the summary before trying again. When Quit proceeds, Gitter
 closes ordinary sheets in each window (what was typed in them is lost) and waits until AppKit shows
 none. If a sheet has not closed after 2 seconds, the quit is dropped with a beep
 (`quit: a sheet did not close`).
