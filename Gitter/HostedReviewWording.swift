@@ -3,6 +3,9 @@ import GitCore
 // Provider text is passed to Text(verbatim:). These strings describe Gitter's own state and actions.
 enum HostedReviewWording {
     static let title = "Hosted Review"
+    static let diffPane = "Diff"
+    static let reviewPane = "Review"
+    static let finishSummaryBeforeDiff = "Finish or discard the unsaved Review Summary before switching to Diff."
     static let connections = "Review Connections"
     static let openSettings = "Open Settings"
     static let provider = "Provider"

@@ -1,3 +1,4 @@
+import AppKit
 import GitCore
 import SwiftUI
 
@@ -8,6 +9,13 @@ struct HostedReviewView: View {
     @State private var reanchoring: HostedDraft?
     @State private var deletion: HostedDraft?
     @State private var expandedFeedback: Set<HostedReviewInlineFeedback.RowID> = []
+    @State private var isWide = false
+    @State private var compactPane = HostedReviewPane.diff
+    @State private var lastExplicitPane = HostedReviewPane.diff
+    @State private var refusedDiffSwitch = false
+    @State private var paneFocus = HostedReviewPaneFocus()
+    @FocusedValue(\.hostedReviewPane) private var focusedPane
+    @FocusState private var selectorFocus: HostedReviewPane?
 
     let session: HostedReviewSession
     let bannerHeight: CGFloat
@@ -95,6 +103,9 @@ struct HostedReviewView: View {
             disclosure = WorkingCopyReviewDisclosure()
         }
         .onChange(of: session.snapshot?.revision) { expandedFeedback.removeAll() }
+        .onChange(of: session.hasUnsettledSummary) {
+            if !session.hasUnsettledSummary { refusedDiffSwitch = false }
+        }
     }
 
     private var sidebar: some View {
@@ -221,7 +232,9 @@ struct HostedReviewView: View {
         let kinds = Dictionary(snapshot.files.map { (Data($0.displayPath.utf8), $0.kind) }, uniquingKeysWith: { first, _ in first })
         return VStack(alignment: .leading, spacing: 0) {
             sidebarHeading(HostedReviewWording.files, count: kinds.count)
-            List(selection: Binding(get: { session.selectedPath }, set: session.selectPath)) {
+            List(selection: Binding(get: { session.selectedPath }, set: { path in
+                if path == nil || activateDiff() { session.selectPath(path) }
+            })) {
                 ReviewTreeRows(nodes: tree.roots, disclosure: $disclosure) { node, id in
                     HStack(spacing: 6) {
                         if let kind = kinds[id] {
@@ -287,13 +300,25 @@ struct HostedReviewView: View {
             VStack(alignment: .leading, spacing: 0) {
                 requestHeader(snapshot)
                 Divider()
-                HSplitView {
-                    fileDetail(snapshot).frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
-                    HostedReviewFeedbackView(session: session, snapshot: snapshot,
-                        feedback: session.inlineFeedback, draftActions: draftActions)
-                        .frame(minWidth: 270, idealWidth: 310, maxHeight: .infinity)
-                        .layoutPriority(-1)
+                if !isWide { paneSelector }
+                if refusedDiffSwitch && session.hasUnsettledSummary {
+                    Text(HostedReviewWording.finishSummaryBeforeDiff)
+                        .font(.callout)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                centerPanes(snapshot)
+            }
+            .onGeometryChange(for: Bool.self) { $0.size.width >= 720 } action: { wide in
+                if !wide {
+                    let pane = paneFocus.responderPane ?? focusedPane
+                    compactPane = session.hasUnsettledSummary ? .review : (pane ?? lastExplicitPane)
+                    if let pane, pane != compactPane { selectorFocus = compactPane }
+                } else {
+                    selectorFocus = nil
+                }
+                isWide = wide
             }
         } else if session.needsReconciliation || !session.replyRecoveries.isEmpty {
             ScrollView {
@@ -319,6 +344,94 @@ struct HostedReviewView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private var paneSelector: some View {
+        HStack(spacing: 0) {
+            paneButton(.diff)
+            paneButton(.review)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func paneButton(_ pane: HostedReviewPane) -> some View {
+        Button(pane.title) { choosePane(pane) }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.roundedRectangle)
+            .background {
+                if compactPane == pane {
+                    RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.2))
+                }
+            }
+            .accessibilityAddTraits(compactPane == pane ? .isSelected : [])
+            .focusable()
+            .focused($selectorFocus, equals: pane)
+            .onKeyPress(.leftArrow) {
+                choosePane(.diff)
+                return .handled
+            }
+            .onKeyPress(.rightArrow) {
+                choosePane(.review)
+                return .handled
+            }
+    }
+
+    private func centerPanes(_ snapshot: HostedReviewSnapshot) -> some View {
+        let layout = isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(ZStackLayout(alignment: .topLeading))
+        return layout {
+            pane(.diff) {
+                fileDetail(snapshot)
+            }
+            Divider().frame(width: isWide ? 1 : 0).opacity(isWide ? 1 : 0)
+            pane(.review) {
+                HostedReviewFeedbackView(session: session, snapshot: snapshot, feedback: session.inlineFeedback,
+                    draftActions: draftActions, isPaneVisible: isWide || compactPane == .review)
+            }
+            .frame(width: isWide ? 310 : nil)
+        }
+    }
+
+    private func pane<Content: View>(_ pane: HostedReviewPane, @ViewBuilder content: () -> Content) -> some View {
+        let visible = isWide || compactPane == pane
+        return VStack(alignment: .leading, spacing: 0) {
+            if isWide {
+                sidebarHeading(pane.title)
+                Divider()
+            }
+            content()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            HostedReviewPaneProbe(pane: pane, focus: paneFocus)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .focusedValue(\.hostedReviewPane, pane)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .disabled(!visible)
+        .accessibilityHidden(!visible)
+    }
+
+    @discardableResult
+    private func activateDiff() -> Bool { choosePane(.diff) }
+
+    @discardableResult
+    private func choosePane(_ pane: HostedReviewPane) -> Bool {
+        guard session.canNavigate else { return false }
+        if pane == .diff, !isWide, session.hasUnsettledSummary {
+            refusedDiffSwitch = true
+            AccessibilityNotification.Announcement(HostedReviewWording.finishSummaryBeforeDiff).post()
+            return false
+        }
+        lastExplicitPane = pane
+        if !isWide, compactPane != pane {
+            compactPane = pane
+            selectorFocus = pane
+        }
+        return true
     }
 
     private func requestHeader(_ snapshot: HostedReviewSnapshot) -> some View {
@@ -416,6 +529,8 @@ struct HostedReviewView: View {
         reanchoring = nil
         deletion = nil
         expandedFeedback.removeAll()
+        compactPane = .diff
+        lastExplicitPane = .diff
     }
 
     private func editDraft(_ draft: HostedDraft?) {
@@ -439,6 +554,54 @@ struct HostedReviewView: View {
             openDraftEditor(reanchoring, anchor: anchor)
         }]
     }
+}
+
+private enum HostedReviewPane: Hashable {
+    case diff, review
+
+    var title: String {
+        switch self {
+        case .diff: HostedReviewWording.diffPane
+        case .review: HostedReviewWording.reviewPane
+        }
+    }
+}
+
+private extension FocusedValues {
+    @Entry var hostedReviewPane: HostedReviewPane?
+}
+
+/// The native summary editor and other AppKit controls can hold first responder outside SwiftUI's focus system.
+@MainActor
+private final class HostedReviewPaneFocus {
+    weak var diff: NSView?
+    weak var review: NSView?
+
+    var responderPane: HostedReviewPane? {
+        guard let window = diff?.window, let responder = window.firstResponder as? NSView else { return nil }
+        let visibleResponder = responder.enclosingScrollView ?? responder
+        let responderFrame = visibleResponder.convert(visibleResponder.visibleRect, to: nil)
+        guard !responderFrame.isEmpty else { return nil }
+        if let diff, diff.convert(diff.bounds, to: nil).contains(responderFrame) { return .diff }
+        if let review, review.convert(review.bounds, to: nil).contains(responderFrame) { return .review }
+        return nil
+    }
+}
+
+private struct HostedReviewPaneProbe: NSViewRepresentable {
+    let pane: HostedReviewPane
+    let focus: HostedReviewPaneFocus
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        switch pane {
+        case .diff: focus.diff = view
+        case .review: focus.review = view
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 private struct HostedReviewRequestLinkSheet: View {

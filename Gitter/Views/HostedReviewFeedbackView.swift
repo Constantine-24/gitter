@@ -5,6 +5,7 @@ struct HostedReviewFeedbackView: View {
     let snapshot: HostedReviewSnapshot
     let feedback: HostedReviewInlineFeedback
     let draftActions: HostedReviewDraftActions
+    var isPaneVisible = true
 
     @State private var discardingRecovery = false
 
@@ -123,7 +124,7 @@ struct HostedReviewFeedbackView: View {
                 Text(HostedReviewWording.summary).font(.headline)
                 HostedFeedbackEditor(source: summaryBinding(for: scope), blocksSubmission: summaryPending(for: scope),
                     title: HostedReviewWording.summary, prompt: HostedReviewWording.summaryPrompt,
-                    height: 90, canEdit: session.canEdit)
+                    height: 90, canEdit: session.canEdit, isPaneVisible: isPaneVisible)
                     .id(scope)
                 if session.summaryContextExpired {
                     Text(HostedReviewWording.summaryContextExpired).font(.callout).foregroundStyle(.red)

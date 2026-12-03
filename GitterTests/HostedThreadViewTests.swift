@@ -7,6 +7,178 @@ import Testing
 
 @MainActor @Suite(.serialized, .leavesTheRealDefaultsAlone, .timeLimit(.minutes(10)))
 struct HostedThreadViewTests {
+    @Test func compactPaneSwitchKeepsTheRailAndExcludesTheHiddenEditor() async throws {
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: Client(supportsSummary: true))
+        defer { fixture.close() }
+        let window = fixture.window
+
+        await Task.yield()
+        try #require(element("Diff", in: window) != nil)
+        #expect(element("Open Link…", in: window) != nil)
+        try #require(element("Review and Post…", in: window) == nil)
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: window.contentView))
+        #expect(!editor.acceptsFirstResponder)
+        try #require(press("Review", in: window))
+        try #require(await waitUntil("the visible Review composer") {
+            element("Review and Post…", in: window) != nil && editor.acceptsFirstResponder
+        })
+        let leftArrow = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: leftArrow,
+            charactersIgnoringModifiers: leftArrow, isARepeat: false, keyCode: 123))
+        window.sendEvent(key)
+        await Task.yield()
+        #expect(element("Review and Post…", in: window) == nil)
+        try #require(press("Review", in: window))
+        try #require(await waitUntil("the editor being reachable after keyboard switching") { editor.acceptsFirstResponder })
+        let point = editor.convert(NSPoint(x: 10, y: 10), to: nil)
+        #expect(window.contentView?.hitTest(point)?.isDescendant(of: editor) == true)
+        #expect(window.makeFirstResponder(editor))
+        #expect(window.firstResponder === editor)
+
+        try #require(press("Diff", in: window))
+        try #require(await waitUntil("the Review composer leaving accessibility traversal") {
+            element("Review and Post…", in: window) == nil
+        })
+        #expect(window.firstResponder !== editor)
+        _ = window.makeFirstResponder(editor)
+        #expect(window.firstResponder !== editor)
+        #expect(editor.isHiddenOrHasHiddenAncestor)
+        #expect(window.contentView?.hitTest(point)?.isDescendant(of: editor) != true)
+        for _ in 0..<12 {
+            window.selectNextKeyView(nil)
+            #expect(window.firstResponder !== editor)
+        }
+        #expect(nativeView(HostedFeedbackTextView.self, in: window.contentView) === editor)
+    }
+
+    @Test func collapsingPrefersTheNativePaneHoldingFocus() async throws {
+        let fixture = try await Fixture(size: NSSize(width: 1_200, height: 760), client: Client(supportsSummary: true))
+        defer { fixture.close() }
+        let window = fixture.window
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: window.contentView))
+        #expect((editor.enclosingScrollView?.frame.width ?? 0) >= 240)
+        try #require(window.makeFirstResponder(editor))
+        try #require(window.firstResponder === editor)
+        #expect(!fixture.session.hasUnsettledSummary)
+        #expect(element("Diff", in: window) == nil)
+
+        window.setContentSize(NSSize(width: 800, height: 640))
+        await Task.yield()
+        try #require(element("Diff", in: window) != nil)
+        #expect(element("Review and Post…", in: window) != nil)
+        #expect(window.firstResponder === editor)
+        #expect(nativeView(HostedFeedbackTextView.self, in: window.contentView) === editor)
+    }
+
+    @Test func theBreakpointUsesCenterWidthAndKeepsTheLastChosenPaneWhenRailHasFocus() async throws {
+        let fixture = try await Fixture(size: NSSize(width: 1_000, height: 640), client: Client(supportsSummary: true))
+        defer { fixture.close() }
+        let window = fixture.window
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        func allocate(_ width: CGFloat) async throws {
+            // SwiftUI can reconcile the native divider after the first geometry notification.
+            for _ in 0..<4 {
+                split.setPosition(split.bounds.width - split.dividerThickness - width, ofDividerAt: 0)
+                await Task.yield()
+                window.contentView?.layoutSubtreeIfNeeded()
+                if split.arrangedSubviews.last?.frame.width == width { return }
+            }
+            try #require(split.arrangedSubviews.last?.frame.width == width)
+        }
+
+        try await allocate(719)
+        try #require(element("Diff", in: window) != nil)
+        try #require(press("Review", in: window))
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: window.contentView))
+        try #require(await waitUntil("the explicit Review pane") { element("Review and Post…", in: window) != nil })
+
+        try await allocate(720)
+        #expect(element("Diff", in: window) == nil)
+        #expect(element("Review and Post…", in: window) != nil)
+
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first))
+        try #require(window.makeFirstResponder(rail))
+        try #require(window.firstResponder === rail)
+        try await allocate(719)
+        #expect(element("Diff", in: window) != nil)
+        #expect(element("Review and Post…", in: window) != nil)
+        #expect(window.firstResponder === rail)
+        #expect(nativeView(HostedFeedbackTextView.self, in: window.contentView) === editor)
+    }
+
+    @Test func theInjectedGitLabFixtureProducesCurrentFeedbackAndCanAdvanceWithoutWrites() async throws {
+        let provider = DebugHostedReviewFixture()
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let snapshot = try #require(fixture.session.snapshot)
+        #expect(snapshot.request.title == "Harden route policy")
+        #expect(snapshot.files.count == 150)
+        #expect(fixture.session.drafts.count == 4)
+        #expect(fixture.session.inlineFeedback.unavailableDrafts.isEmpty)
+        let feedback = fixture.session.inlineFeedback.files.values.flatMap { $0.rows.values }
+        #expect(feedback.reduce(0) { $0 + $1.threads.count } == 20)
+        let policy = try #require(fixture.session.inlineFeedback.files[Data(DebugHostedReviewFixture.policy.utf8)])
+        #expect(policy.rows.values.contains(where: { $0.threads.count == 2 }))
+        #expect(snapshot.revision.head.hasPrefix("49cbe18"))
+
+        await provider.advanceRevision()
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        #expect(fixture.session.snapshot?.revision.head.hasPrefix("b70c3a9") == true)
+        #expect(fixture.session.inlineFeedback.unavailableDrafts.count == 3)
+        #expect(fixture.session.drafts == (try await provider.pendingDrafts(in: DebugHostedReviewFixture.project, number: 2461)))
+        #expect(await provider.mutations.isEmpty)
+    }
+
+    @Test func resizingKeepsTheSummaryEditorAndItsMarkedText() async throws {
+        let fixture = try await Fixture(size: NSSize(width: 1_200, height: 760), client: Client(supportsSummary: true))
+        defer { fixture.close() }
+        let window = fixture.window
+        try #require(await waitUntil("both panes at wide size") { element("Review and Post…", in: window) != nil })
+        #expect(element("Diff", in: window) == nil)
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: window.contentView))
+        try #require(window.makeFirstResponder(editor))
+        editor.setMarkedText("保", selectedRange: NSRange(location: 1, length: 0), replacementRange: editor.selectedRange())
+        try #require(editor.hasMarkedText() && fixture.session.hasUnsettledSummary)
+        let marked = editor.markedRange()
+
+        window.setContentSize(NSSize(width: 800, height: 640))
+        await Task.yield()
+        try #require(element("Diff", in: window) != nil)
+        try #require(press("Diff", in: window))
+        await Task.yield()
+        try #require(!elements("Finish or discard the unsaved Review Summary before switching to Diff.",
+            in: window, roles: [.staticText]).isEmpty)
+        #expect(window.firstResponder === editor)
+        #expect(editor.markedRange() == marked)
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let files = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows == 2 }))
+        try #require(files.selectedRow == 0)
+        _ = window.makeFirstResponder(files)
+        try #require(window.firstResponder === editor)
+        files.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        await Task.yield()
+        #expect(files.selectedRow == 1)
+        #expect(window.firstResponder === editor)
+        #expect(editor.markedRange() == marked)
+        #expect(fixture.session.selectedFile?.displayPath == "Policy.swift")
+        #expect(fixture.session.summary.isEmpty)
+        #expect(nativeView(HostedFeedbackTextView.self, in: window.contentView) === editor)
+
+        editor.insertText("保持", replacementRange: marked)
+        try #require(!fixture.session.hasUnsettledSummary)
+        files.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        try #require(await waitUntil("the settled editor hiding after file selection") {
+            element("Review and Post…", in: window) == nil && !editor.acceptsFirstResponder
+        })
+        files.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        #expect(fixture.session.selectedFile?.displayPath == "Rules.swift")
+        #expect(fixture.session.summary == "保持")
+        #expect(await fixture.client.writes.isEmpty)
+    }
+
     @Test func outsideDiffActionsAndReadOnlyFallbackAreAccessible() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
@@ -313,26 +485,39 @@ struct HostedThreadViewTests {
         return view?.subviews.lazy.compactMap { nativeButton(title, in: $0) }.first
     }
 
+    private func nativeView<View: NSView>(_ type: View.Type, in view: NSView?,
+                                          matching predicate: (View) -> Bool = { _ in true }) -> View? {
+        if let match = view as? View, predicate(match) { return match }
+        for child in view?.subviews ?? [] {
+            if let match = nativeView(type, in: child, matching: predicate) { return match }
+        }
+        return nil
+    }
+
     @MainActor private final class Fixture {
-        let client = Client()
+        let client: Client
         let session: HostedReviewSession
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1_200, height: 800),
-                              styleMask: [.titled], backing: .buffered, defer: true)
+        let window: NSWindow
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let store: RepositoryStore
         private let cleanup: () -> Void
 
-        init(recoveryBodies: [String] = [], recoveriesAcknowledged: Bool = false, resolutionDesired: Bool? = nil) async throws {
+        init(recoveryBodies: [String] = [], recoveriesAcknowledged: Bool = false, resolutionDesired: Bool? = nil,
+             size: NSSize = NSSize(width: 1_200, height: 800), client: Client = Client(),
+             injected: DebugHostedReviewFixture? = nil) async throws {
+            self.client = client
+            window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: true)
             let (store, _, cleanup) = makeTestStore()
             self.store = store
             self.cleanup = cleanup
             let base = HostedRemote.gitHubBase
             let account = HostedConnection(provider: .gitHub, baseURL: base, identity: Client.account)
-            let services = HostedReviewServices(connections: { [account] }, makeClient: { [client] _ in client },
-                                                drafts: HostedDraftStore(directory: directory))
-            session = HostedReviewSession(
-                remotes: [Remote(name: "origin", fetchURL: "https://github.com/org/repo.git", pushURL: nil)],
-                services: services)
+            let services = injected?.services(in: directory)
+                ?? HostedReviewServices(connections: { [account] }, makeClient: { [client] _ in client },
+                                        drafts: HostedDraftStore(directory: directory))
+            let remote = injected == nil ? "https://github.com/org/repo.git" : DebugHostedReviewFixture.remote
+            session = HostedReviewSession(remotes: [Remote(name: "origin", fetchURL: remote, pushURL: nil)], services: services)
             let project = try #require(session.projects.first)
             session.selectProject(project)
             await session.readTask?.value
@@ -352,7 +537,7 @@ struct HostedThreadViewTests {
                 try services.drafts.save(record, for: scope)
                 await client.failNextSnapshot()
             }
-            session.selectRequest(1)
+            session.selectRequest(injected == nil ? 1 : DebugHostedReviewFixture.requestNumber)
             await session.readTask?.value
             store.hostedReview = session
             window.isReleasedWhenClosed = false
@@ -385,6 +570,10 @@ struct HostedThreadViewTests {
         private var heldWrite: CheckedContinuation<Void, Never>?
         private(set) var writes: [Write] = []
 
+        private let supportsSummary: Bool
+
+        init(supportsSummary: Bool = false) { self.supportsSummary = supportsSummary }
+
         func identity() async throws -> HostedIdentity { Self.account }
         func openRequests(in project: HostedProject) async throws -> [HostedRequest] { [request(in: project)] }
         func failNextSnapshot() { nextSnapshotFails = true }
@@ -412,8 +601,11 @@ struct HostedThreadViewTests {
             ]
             let actions = HostedThreadActions(target: .init(project: project, number: number, id: .gitHub(rootCommentID: 17)),
                 resolution: .init(gitHubThreadID: "fixture-thread", isResolved: resolved, canResolve: !resolved, canReopen: resolved))
-            return HostedReviewSnapshot(request: request(in: project), revision: revision, files: [], discussions: notes,
-                verdicts: [.comment], filesIncomplete: false, supportsSummary: false, threadActions: ["17": actions])
+            let files = supportsSummary ? ["Policy.swift", "Rules.swift"].map {
+                HostedFile(oldPath: $0, newPath: $0, kind: .modified, patch: "@@ -1 +1 @@\n-old\n+new")
+            } : []
+            return HostedReviewSnapshot(request: request(in: project), revision: revision, files: files, discussions: notes,
+                verdicts: [.comment], filesIncomplete: false, supportsSummary: supportsSummary, threadActions: ["17": actions])
         }
 
         func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {

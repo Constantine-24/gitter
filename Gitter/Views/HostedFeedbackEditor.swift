@@ -9,6 +9,7 @@ struct HostedFeedbackEditor: View {
     let height: CGFloat
     let canEdit: Bool
     let focusesOnOpen: Bool
+    let isPaneVisible: Bool?
     @Environment(\.isEnabled) private var isEnabled
     @State private var document: HostedFeedbackDocument
     @State private var commands = HostedFeedbackCommands()
@@ -21,7 +22,7 @@ struct HostedFeedbackEditor: View {
     @State private var linkNeedsLabel = false
 
     init(source: Binding<String>, blocksSubmission: Binding<Bool>, title: String, prompt: String, height: CGFloat,
-         canEdit: Bool = true, focusesOnOpen: Bool = false) {
+         canEdit: Bool = true, focusesOnOpen: Bool = false, isPaneVisible: Bool? = nil) {
         _source = source
         _blocksSubmission = blocksSubmission
         self.title = title
@@ -29,6 +30,7 @@ struct HostedFeedbackEditor: View {
         self.height = height
         self.canEdit = canEdit
         self.focusesOnOpen = focusesOnOpen
+        self.isPaneVisible = isPaneVisible
         _document = State(initialValue: HostedFeedbackDocument(source: source.wrappedValue))
     }
 
@@ -90,7 +92,7 @@ struct HostedFeedbackEditor: View {
             toolbar
             Divider()
             HostedFeedbackTextArea(text: document.text, mode: document.mode, title: title, enabled: isEnabled && canEdit,
-                focusesOnOpen: focusesOnOpen, commands: commands,
+                focusesOnOpen: focusesOnOpen, isPaneVisible: isPaneVisible, commands: commands,
                 edited: { text in
                     document.edit(text, read: { source }, write: { source = $0 })
                     updateSubmissionGate()
@@ -385,6 +387,7 @@ private struct HostedFeedbackTextArea: NSViewRepresentable {
     let title: String
     let enabled: Bool
     let focusesOnOpen: Bool
+    let isPaneVisible: Bool?
     let commands: HostedFeedbackCommands
     let edited: (NSAttributedString) -> Void
     let selectedLanguage: (String?) -> Void
@@ -403,6 +406,13 @@ private struct HostedFeedbackTextArea: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? HostedFeedbackTextView else { return }
         view.setAccessibilityLabel(title)
+        if let isPaneVisible {
+            view.keepsMarkedText = true
+            if !isPaneVisible, view.window?.firstResponder === view {
+                view.window?.makeFirstResponder(nil)
+            }
+            scroll.isHidden = !isPaneVisible
+        }
         view.isEditable = enabled
         view.edited = edited
         view.selectedLanguage = selectedLanguage
@@ -430,6 +440,7 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
     var selectedLanguage: ((String?) -> Void)?
     var composing: ((Bool) -> Void)?
 
+    var keepsMarkedText = false
     private var focusesOnOpen = false
     private var isReplacingDocument = false
     private var inputDepth = 0
@@ -438,6 +449,16 @@ final class HostedFeedbackTextView: NSTextView, NSTextViewDelegate {
     private let localUndo = UndoManager()
 
     override var undoManager: UndoManager? { localUndo }
+    override var acceptsFirstResponder: Bool { !isHiddenOrHasHiddenAncestor && super.acceptsFirstResponder }
+
+    override func becomeFirstResponder() -> Bool {
+        !isHiddenOrHasHiddenAncestor && super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        if keepsMarkedText, hasMarkedText() { return false }
+        return super.resignFirstResponder()
+    }
 
     func configure(focusesOnOpen: Bool) {
         self.focusesOnOpen = focusesOnOpen
