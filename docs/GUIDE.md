@@ -184,24 +184,40 @@ on a branch, use **Compare Branches…**.
    Select a request from **Open Requests**, or choose **Open Link…**, paste a link for the selected
    project and choose **Open**. For a request from a fork, select the target project. **Done** returns
    to the local selection and its commit draft.
-3. Expand folders in **Changed Files** and select a file to read its provider diff. Use a line's
-   comment button to write and save a draft. The bubble count in **Changed Files** shows how many
-   discussions and drafts are on a file's current diff. Click a line's bubble to read its threads
-   and replies or manage its saved drafts. **Request Discussions** includes earlier review summaries.
-   Expand **Outside Current Diff** to see older inline feedback and feedback whose location Gitter
-   cannot display in the current patch.
+3. Keep the project, account, requests and changed files in view in the resizable sidebar. At
+   narrower widths, the area beside it starts in **Diff** and you can switch to **Review** with
+   the buttons above it. Use the Left and Right Arrow keys when a pane button has keyboard focus.
+   At wider widths, **Diff** and **Review** appear side by side. If you narrow the window, Gitter
+   keeps the pane with keyboard focus visible, or uses your last pane choice if neither pane
+   has focus. Finish or discard an unsaved **Review Summary** edit before switching to **Diff**.
+4. Expand folders in **Changed Files**. Click a file or highlight it with the keyboard and
+   press Return to open its diff. You can reopen **Diff** this way even for the same file.
+   A file can show an exclamation bubble for unresolved discussions, a question bubble for
+   discussions with unknown status, and a pencil for saved drafts. Each count covers feedback
+   Gitter can place in that file's current diff. Hover over the file row for its full path and
+   counts.
+5. In **Diff**, use a line's comment button to write and save a draft. Click a line's feedback
+   bubble to read its threads and replies or manage its saved drafts. In **Review**, **Request
+   Discussions** includes earlier review summaries. Expand **Outside Current Diff** to see
+   older inline feedback and feedback whose location Gitter cannot display in the current patch.
    On an open GitHub pull request or GitLab merge request, supported discussion cards in the
    current diff and **Outside Current Diff** offer **Reply**. Write the reply and choose
    **Post Reply** to send just that reply. Use **Resolve** on an unresolved thread or **Reopen**
    on a resolved one when the card offers the action. Availability depends on the discussion and
    provider. Use **Open in Browser** when a diff or action is unavailable in Gitter.
-4. To submit your review, add a summary if needed, choose a verdict and select **Review and Post…**.
+6. To submit your review, open **Review**, add a summary if needed, choose a verdict and select
+   **Review and Post…**.
    GitHub requires a summary for **Comment** and **Request changes**. The confirmation
    shows the account, request, revision, verdict, summary and saved drafts. GitHub keeps Gitter's
    unsent drafts on this Mac. GitLab saves drafts on the server. When you post feedback, GitLab
    publishes every draft pending for your account on the merge request when it processes the review,
    including drafts added after Gitter's final check. An approval by itself sends only the verdict.
    Use **Open in Browser** to manage drafts that Gitter cannot preview and publish.
+
+When you return to **Diff**, Gitter can restore the line you were reading and the line control
+you had focused if they still match the same request, account, revision and file. If the exact
+line is unavailable, the selected file opens at its header, with an explanation and **Open in
+Browser** when the provider did not supply the patch.
 
 Use **Rich Text** to see formatting as you edit an inline draft, a discussion reply or the
 **Review Summary**.
@@ -215,8 +231,9 @@ Saved drafts, discussions and the confirmation display supported formatting and 
 Markdown when Gitter cannot render the source.
 
 Use **Refresh Hosted Review** to check for a new revision. A saved inline draft whose line is no
-longer available appears under **Outside Current Diff**. When offered, choose **Move to Current Diff…**,
-click the new line's comment button and save the draft again. Use **Open in Browser** for drafts
+longer available appears under **Outside Current Diff**. When offered, choose **Move to Current Diff…**
+to bring **Diff** forward, then click the new line's comment button and save the draft again.
+Use **Open in Browser** for drafts
 that require GitLab's review controls. Available verdicts depend on the request, account and
 provider. On older GitLab instances, you can publish
 supported saved drafts with the **Review Summary** empty. Use **Open in Browser** to add a review
@@ -230,17 +247,20 @@ GitLab.
 If Gitter refuses to post a reply, the reply text stays in the editor. If Gitter asks you to
 refresh, copy the text, close the reply sheet, then use **Refresh Hosted Review** and check the
 discussion before starting a new reply. If another write's outcome is uncertain, follow the
-inspection and acknowledgment steps below before starting the reply again. A confirmation such
-as “Reply posted.” remains visible if the follow-up refresh fails.
+inspection and acknowledgment steps below before starting the reply again. Write results
+appear below the request details in both panes. A confirmation such as “Reply posted.”
+remains visible if the follow-up refresh fails.
 
 If GitLab reports that feedback posted and approval still needs attention, use **Retry Approval…**
 when Gitter offers it. It asks for approval again on the reviewed revision. Otherwise, use **Open
 in Browser** to finish the approval.
 
-If Gitter cannot confirm a write's outcome, use **Refresh Hosted Review** and inspect the
-drafts and discussions. After an uncertain **Resolve** or **Reopen**, Gitter shows the discussion
-ID and which action was attempted. Check the request with **Open in Browser** to see what landed,
-then choose **I Checked the Outcome**. Retry only if the provider still needs the action.
+If Gitter shows **Write outcome unconfirmed.**, use **Review Recovery** to go to the
+recovery controls. When the request itself could not load, the center area shows inspection
+and reply recovery controls directly. Use **Refresh Hosted Review** and inspect the drafts and
+discussions. After an uncertain **Resolve** or **Reopen**, Gitter shows the discussion ID and
+which action was attempted. Check the request with **Open in Browser** to see what landed, then
+choose **I Checked the Outcome**. Retry only if the provider still needs the action.
 
 For an uncertain reply, Gitter keeps the submitted text under **Reply Copies for Recovery**.
 Use **Copy Reply** to retrieve the text for that discussion. Any **Draft Copies for Recovery**
