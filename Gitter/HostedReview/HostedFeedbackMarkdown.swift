@@ -353,7 +353,7 @@ enum HostedFeedbackMarkdown {
     }
 
     private static func opaqueHTMLEnd(in lines: [String], at index: Int) -> Int? {
-        switch htmlTermination(in: lines[index]) {
+        switch htmlTermination(in: lines[index], allowsStandaloneTag: true) {
         case .blankLine:
             return lines[(index + 1)...].firstIndex(where: isBlank) ?? lines.count
         case .delimiter(let suffix, let closer):
@@ -379,7 +379,18 @@ enum HostedFeedbackMarkdown {
         "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul"
     ]
 
-    private static func htmlTermination(in line: String) -> HTMLTermination? {
+    private static let standaloneHTMLTag = try! NSRegularExpression(
+        pattern: #"""
+        \A\x20{0,3}<
+        (?: /[A-Za-z][A-Za-z0-9-]*[\x20\t]*
+          | [A-Za-z][A-Za-z0-9-]*
+            (?: [\x20\t]+[A-Za-z_:][A-Za-z0-9_.:-]*
+                (?: [\x20\t]*=[\x20\t]*(?: "[^"]*" | '[^']*' | [^\x20\t"'=<>`]+ ) )?
+            )*[\x20\t]*/?
+        )>[\x20\t]*\z
+        """#, options: .allowCommentsAndWhitespace)
+
+    private static func htmlTermination(in line: String, allowsStandaloneTag: Bool = false) -> HTMLTermination? {
         guard line.unicodeScalars.contains("<") else { return nil }
         // CommonMark's raw-text HTML blocks keep their contents opaque across blank lines.
         if let tag = line.firstMatch(of: #/^[ ]{0,3}<(pre|script|style|textarea)(?=[ \t>]|$)/#.ignoresCase()) {
@@ -389,6 +400,8 @@ enum HostedFeedbackMarkdown {
            htmlBlockTags.contains(tag.1.lowercased()) {
             return .blankLine
         }
+        // A complete standalone tag may start a block, but it cannot interrupt a paragraph.
+        if allowsStandaloneTag, matches(standaloneHTMLTag, in: line) { return .blankLine }
         guard line.contains("<!--") else { return nil }
         let scalars = Array(line.unicodeScalars)
         var index = 0

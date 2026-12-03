@@ -342,6 +342,9 @@ struct HostedFeedbackMarkdownTests {
         "<PRE class=\"sample\">\n\n### Still HTML\n\n</pRE>",
         "<div>\n### [example](https://example.test)\n</div>",
         "<details open>\n### [example](https://example.test)\n</details>",
+        "<kbd>\n### [example](https://example.test)\n</kbd>",
+        "<kbd title=\"A > B\" data-key=enter>\n### [example](https://example.test)\n</kbd>",
+        "</kbd>\n### [example](https://example.test)",
         "Text <!-- metadata\n\n[example](https://example.test)\n\n-->",
         "- <pre>\n\n  [example](https://example.test)\n\n  </pre>",
         "- ```suggestion\n  ### Example\n  ```",
@@ -362,6 +365,14 @@ struct HostedFeedbackMarkdownTests {
     func publishedDiscussionInlineMarkupDoesNotStartAnHTMLBlock(_ markup: String) {
         #expect(Markdown.discussionBlocks(markup + "\n### Next") == [
             .prose([.init(text: markup, style: .plain)]),
+            .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
+        ])
+    }
+
+    @Test func publishedDiscussionStandaloneTagDoesNotInterruptAParagraph() {
+        let paragraph = "Read the shortcut\n<kbd>"
+        #expect(Markdown.discussionBlocks(paragraph + "\n### Next") == [
+            .prose([.init(text: paragraph, style: .plain)]),
             .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
         ])
     }
