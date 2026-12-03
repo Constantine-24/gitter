@@ -340,9 +340,12 @@ struct HostedFeedbackMarkdownTests {
     @Test(arguments: [
         "<pre>\n\n[example](https://example.test)\n\n</pre>",
         "<PRE class=\"sample\">\n\n### Still HTML\n\n</pRE>",
+        "<div>\n### [example](https://example.test)\n</div>",
+        "<details open>\n### [example](https://example.test)\n</details>",
         "Text <!-- metadata\n\n[example](https://example.test)\n\n-->",
         "- <pre>\n\n  [example](https://example.test)\n\n  </pre>",
         "- ```suggestion\n  ### Example\n  ```",
+        "-   First\n- ```suggestion\n  ### Example\n  ```",
         "- Explanation\n  ```suggestion\n\n  [example](https://example.test)\n  ```"
     ])
     func publishedDiscussionOpaqueBlocksKeepTheirSourceAndEndBeforeTheNextHeading(_ block: String) {
@@ -353,6 +356,14 @@ struct HostedFeedbackMarkdownTests {
         let source = block + "\n\n### Next"
         #expect(Markdown.discussionBlocks(source) == expected)
         #expect(Markdown.parse(source) == nil)
+    }
+
+    @Test(arguments: ["<https://example.test>", "<reader@example.test>", "<kbd>Enter</kbd> to continue."])
+    func publishedDiscussionInlineMarkupDoesNotStartAnHTMLBlock(_ markup: String) {
+        #expect(Markdown.discussionBlocks(markup + "\n### Next") == [
+            .prose([.init(text: markup, style: .plain)]),
+            .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
+        ])
     }
 
     @Test func publishedDiscussionCodeDoesNotStartAnHTMLBlock() {
