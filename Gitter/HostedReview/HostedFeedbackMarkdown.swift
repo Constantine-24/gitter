@@ -122,9 +122,15 @@ enum HostedFeedbackMarkdown {
             guard payload.count != 1 || !payload[start].isEmpty else { return nil }
             return .codeBlock(text: payload.joined(separator: "\n"), language: fence.language)
         }
-        if forDiscussion, isHTMLComment(line) {
-            index = lines[index...].firstIndex { $0.contains("-->") }.map { $0 + 1 } ?? lines.count
-            return nil
+        if forDiscussion {
+            if let end = opaqueHTMLEnd(in: lines, at: index) {
+                index = end
+                return nil
+            }
+            if matches(ruleSyntax, in: line) {
+                index += 1
+                return nil
+            }
         }
         if let heading = headingParts(line) {
             index += 1
@@ -148,10 +154,7 @@ enum HostedFeedbackMarkdown {
                 return .list(orderedStart: item.ordinal, items: items)
             }
             if forDiscussion {
-                while index < lines.count, !isBlank(lines[index]),
-                      !endsProse(lines[index], forDiscussion: true) || ListItem(lines[index]) != nil {
-                    index += 1
-                }
+                consumeUnsupportedList(lines, at: &index, first: item)
             }
             return nil
         }
@@ -265,6 +268,10 @@ enum HostedFeedbackMarkdown {
         let text: String
         var isOrdered: Bool { ordinal != nil }
 
+        func containsContinuation(_ line: String) -> Bool {
+            line.utf8.prefix(while: { $0 == 32 }).count >= contentIndentation
+        }
+
         init?(_ line: String) {
             guard !matches(ruleSyntax, in: line),
                   let match = line.wholeMatch(of: #/([ ]{0,3})([-+*]|([0-9]{1,9})[.)])(?:([ ]+)(.*))?/#.matchingSemantics(.unicodeScalar)),
@@ -290,8 +297,7 @@ enum HostedFeedbackMarkdown {
             guard Fence(opening: item.text) == nil, isProseLine(item.text) else { return nil }
             var text = item.text
             if forDiscussion {
-                while index < lines.count, !isBlank(lines[index]),
-                      lines[index].utf8.prefix(while: { $0 == 32 }).count >= item.contentIndentation {
+                while index < lines.count, !isBlank(lines[index]), item.containsContinuation(lines[index]) {
                     let continuation = String(lines[index].unicodeScalars.dropFirst(item.contentIndentation))
                     guard Fence(opening: continuation) == nil, isProseLine(continuation) else { return nil }
                     text += "\n" + continuation
@@ -315,17 +321,60 @@ enum HostedFeedbackMarkdown {
         return items
     }
 
+    private static func consumeUnsupportedList(_ lines: [String], at index: inout Int, first: ListItem) {
+        // Keep indented content inside the literal list, including fences and HTML that span blank lines.
+        while index < lines.count {
+            if isBlank(lines[index]) {
+                guard let next = lines[index...].firstIndex(where: { !isBlank($0) }),
+                      first.containsContinuation(lines[next]) else { return }
+                index = next
+            }
+            let line = lines[index]
+            guard first.containsContinuation(line) || !endsProse(line, forDiscussion: true) || ListItem(line) != nil
+            else { return }
+            index += 1
+        }
+    }
+
     private static func endsProse(_ line: String, forDiscussion: Bool) -> Bool {
         if isBlank(line) || Fence(opening: line) != nil || headingParts(line) != nil || quoteContent(line) != nil {
             return true
         }
-        if forDiscussion, isHTMLComment(line) { return true }
+        if forDiscussion, matches(ruleSyntax, in: line) || htmlDelimiter(in: line) != nil { return true }
         guard let item = ListItem(line), !item.text.isEmpty else { return false }
         return item.ordinal == nil || item.ordinal == 1
     }
 
-    private static func isHTMLComment(_ line: String) -> Bool {
-        line.drop(while: { $0 == " " }).hasPrefix("<!--")
+    private static func opaqueHTMLEnd(in lines: [String], at index: Int) -> Int? {
+        guard let (suffix, closer) = htmlDelimiter(in: lines[index]) else { return nil }
+        if suffix.range(of: closer, options: .caseInsensitive) != nil { return index + 1 }
+        return lines[(index + 1)...].firstIndex { $0.range(of: closer, options: .caseInsensitive) != nil }
+            .map { $0 + 1 } ?? lines.count
+    }
+
+    private static func htmlDelimiter(in line: String) -> (suffix: String, closer: String)? {
+        guard line.unicodeScalars.contains("<") else { return nil }
+        // CommonMark's raw-text HTML blocks keep their contents opaque across blank lines.
+        if let tag = line.firstMatch(of: #/^[ ]{0,3}<(pre|script|style|textarea)(?=[ \t>]|$)/#.ignoresCase()) {
+            return (String(line[tag.range.upperBound...]), "</\(tag.1)>")
+        }
+        guard line.contains("<!--") else { return nil }
+        let scalars = Array(line.unicodeScalars)
+        var index = 0
+        while index < scalars.count {
+            if scalars[index] == "\\", index + 1 < scalars.count, isASCIIPunctuation(scalars[index + 1]) {
+                index += 2
+            } else if scalars[index] == "`" {
+                let openingEnd = endOfRun(scalars, from: index)
+                index = closingCodeDelimiter(scalars, openingEnd: openingEnd, width: openingEnd - index)?.upperBound
+                    ?? openingEnd
+            } else if scalars[index] == "<", scalars[index...].starts(with: "<!--".unicodeScalars) {
+                return (String(String.UnicodeScalarView(scalars[(index + 4)...])), "-->")
+            } else {
+                index += 1
+            }
+        }
+        return nil
     }
 
     private struct Fence {
@@ -534,7 +583,22 @@ enum HostedFeedbackMarkdown {
     }
 
     private static func readCodeSpan(_ scalars: [Unicode.Scalar], at index: inout Int, openingEnd: Int) -> Span? {
-        let width = openingEnd - index
+        guard let closing = closingCodeDelimiter(scalars, openingEnd: openingEnd, width: openingEnd - index) else { return nil }
+        let end = closing.upperBound
+        // GitLab and GitHub also render dollar-wrapped backticks as math.
+        if index > 0, scalars[index - 1] == "$", end < scalars.count, scalars[end] == "$" { return nil }
+        var contents = scalars[openingEnd..<closing.lowerBound]
+        if contents.first == " ", contents.last == " ", contents.contains(where: { $0 != " " }) {
+            contents = contents.dropFirst().dropLast()
+        }
+        let text = String(String.UnicodeScalarView(contents))
+        // GitLab can display a color swatch beside these inline code forms.
+        guard !matches(colorSyntax, in: text) else { return nil }
+        index = end
+        return Span(text: text, style: .inlineCode)
+    }
+
+    private static func closingCodeDelimiter(_ scalars: [Unicode.Scalar], openingEnd: Int, width: Int) -> Range<Int>? {
         var cursor = openingEnd
         while cursor < scalars.count, scalars[cursor] != "\n" {
             guard scalars[cursor] == "`" else {
@@ -542,19 +606,7 @@ enum HostedFeedbackMarkdown {
                 continue
             }
             let runEnd = endOfRun(scalars, from: cursor)
-            if runEnd - cursor == width {
-                // GitLab and GitHub also render dollar-wrapped backticks as math.
-                if index > 0, scalars[index - 1] == "$", runEnd < scalars.count, scalars[runEnd] == "$" { return nil }
-                var contents = scalars[openingEnd..<cursor]
-                if contents.first == " ", contents.last == " ", contents.contains(where: { $0 != " " }) {
-                    contents = contents.dropFirst().dropLast()
-                }
-                let text = String(String.UnicodeScalarView(contents))
-                // GitLab can display a color swatch beside these inline code forms.
-                guard !matches(colorSyntax, in: text) else { return nil }
-                index = runEnd
-                return Span(text: text, style: .inlineCode)
-            }
+            if runEnd - cursor == width { return cursor..<runEnd }
             cursor = runEnd
         }
         return nil

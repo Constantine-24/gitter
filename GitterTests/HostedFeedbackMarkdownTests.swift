@@ -336,4 +336,44 @@ struct HostedFeedbackMarkdownTests {
         #expect(Markdown.discussionBlocks(source) == expected)
         #expect(Markdown.parse(source) == nil)
     }
+
+    @Test(arguments: [
+        "<pre>\n\n[example](https://example.test)\n\n</pre>",
+        "<PRE class=\"sample\">\n\n### Still HTML\n\n</pRE>",
+        "Text <!-- metadata\n\n[example](https://example.test)\n\n-->",
+        "- <pre>\n\n  [example](https://example.test)\n\n  </pre>",
+        "- ```suggestion\n  ### Example\n  ```",
+        "- Explanation\n  ```suggestion\n\n  [example](https://example.test)\n  ```"
+    ])
+    func publishedDiscussionOpaqueBlocksKeepTheirSourceAndEndBeforeTheNextHeading(_ block: String) {
+        let expected: [Markdown.Block] = [
+            .prose([.init(text: block, style: .plain)]),
+            .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
+        ]
+        let source = block + "\n\n### Next"
+        #expect(Markdown.discussionBlocks(source) == expected)
+        #expect(Markdown.parse(source) == nil)
+    }
+
+    @Test func publishedDiscussionCodeDoesNotStartAnHTMLBlock() {
+        let source = "Use `<!--` and `<pre>` literally.\n\n```html\n<!--\n<pre>\n```\n\n### Next"
+        let expected: [Markdown.Block] = [
+            .prose([.init(text: "Use ", style: .plain), .init(text: "<!--", style: .inlineCode),
+                    .init(text: " and ", style: .plain), .init(text: "<pre>", style: .inlineCode),
+                    .init(text: " literally.", style: .plain)]),
+            .codeBlock(text: "<!--\n<pre>", language: "html"),
+            .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
+        ]
+        #expect(Markdown.discussionBlocks(source) == expected)
+    }
+
+    @Test func publishedDiscussionThematicBreakPreservesFormattedParagraphsOnBothSides() {
+        let source = "**Before**\n***\n**After**"
+        #expect(Markdown.discussionBlocks(source) == [
+            .prose([.init(text: "Before", style: .bold)]),
+            .prose([.init(text: "***", style: .plain)]),
+            .prose([.init(text: "After", style: .bold)])
+        ])
+        #expect(Markdown.parse(source) == nil)
+    }
 }
