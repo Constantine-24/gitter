@@ -18,6 +18,7 @@ struct HostedReviewView: View {
     @State private var recoveryNavigation: UUID?
     @State private var paneFocus = HostedReviewPaneFocus()
     @FocusedValue(\.hostedReviewPane) private var focusedPane
+    @FocusState private var headerLinkFocused: Bool
     @FocusState private var selectorFocus: HostedReviewPane?
     @FocusState private var headingFocus: HostedReviewPane?
 
@@ -156,11 +157,6 @@ struct HostedReviewView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .controlBackgroundColor))
-        .background {
-            HostedReviewPaneProbe(pane: nil, focus: paneFocus)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
     }
 
     private func contextRow<Choice: Hashable>(
@@ -511,6 +507,8 @@ struct HostedReviewView: View {
                 }
                 Spacer()
                 Link(HostedReviewWording.openInBrowser, destination: snapshot.request.webURL)
+                    .focusable()
+                    .focused($headerLinkFocused)
             }
             HStack(spacing: 8) {
                 Text(verbatim: snapshot.request.author)
@@ -534,19 +532,28 @@ struct HostedReviewView: View {
     }
 
     @ViewBuilder private var requestResults: some View {
-        let submission = session.submission
-        let submissionStatus = submission.flatMap(HostedReviewWording.submissionStatus)
+        let submission = session.presentedSubmission
+        let draft = session.draftOutcome
         let thread = session.threadOutcome
         let uncertain = session.needsReconciliation && !session.isWriting
         let hasRecovery = !session.isWriting && HostedReviewRecoveryView.isAvailable(for: session)
-        if submissionStatus != nil || thread != nil || uncertain || hasRecovery {
+        if submission != nil || thread != nil || draft != nil || uncertain || hasRecovery {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     if uncertain {
                         Label(HostedReviewWording.writeUnconfirmed, systemImage: "exclamationmark.triangle")
-                    } else if let submissionStatus, let submission {
-                        let confirmed = submission.verdictApplied || submission.requiresReconciliation
-                        Label(submissionStatus, systemImage: confirmed ? "checkmark.circle" : "info.circle")
+                    } else if let submission, let attention = HostedReviewWording.submissionAttention(submission) {
+                        Label(attention, systemImage: "info.circle")
+                    }
+                    if submission?.feedbackPublished == true {
+                        Label(HostedReviewWording.feedbackPublished, systemImage: "checkmark.circle")
+                    }
+                    if submission?.verdictApplied == true {
+                        Label(HostedReviewWording.verdictApplied, systemImage: "checkmark.circle")
+                    }
+                    if let draft {
+                        Label(draft == .saved ? HostedReviewWording.draftSaved : HostedReviewWording.draftDeleted,
+                              systemImage: "checkmark.circle")
                     }
                     if let thread {
                         Label(HostedReviewWording.threadOutcome(thread), systemImage: "checkmark.circle")
@@ -595,24 +602,17 @@ struct HostedReviewView: View {
                 }
                 .padding(10)
                 Divider()
-                if let diff = file.parsedDiff, !diff.hunks.isEmpty {
-                    let path = Data(file.displayPath.utf8)
-                    HostedReviewDiffView(diff: diff, identity: identity, isActive: { isWide || compactPane == .diff },
-                        compactActivation: compactDiffActivation, canRestoreFocus: canRestoreDiffFocus,
-                        firstResponder: { paneFocus.firstResponder },
-                        uniqueFile: snapshot.files.lazy.filter { Data($0.displayPath.utf8) == path }.prefix(2).count == 1,
-                        lineComments: { commentActions($0, in: file) },
-                        rows: session.inlineFeedback.files[path]?.rows ?? [:], session: session, draftActions: draftActions,
-                        expanded: $expandedFeedback, focusFallback: focusDiffHeading)
-                        .id(identity)
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(verbatim: file.omission ?? HostedReviewWording.patchUnavailable)
-                        Link(HostedReviewWording.openInBrowser, destination: snapshot.request.webURL)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
+                let path = Data(file.displayPath.utf8)
+                HostedReviewDiffView(file: file, identity: identity, requestURL: snapshot.request.webURL,
+                    isActive: { isWide || compactPane == .diff },
+                    compactActivation: compactDiffActivation, canRestoreFocus: canRestoreDiffFocus,
+                    firstResponder: { paneFocus.firstResponder },
+                    uniqueFile: snapshot.files.lazy.filter { Data($0.displayPath.utf8) == path }.prefix(2).count == 1,
+                    lineComments: { commentActions($0, in: file) },
+                    rows: session.inlineFeedback.files[path]?.rows ?? [:], session: session, draftActions: draftActions,
+                    expanded: $expandedFeedback, focusFallback: focusDiffHeading)
+                    .id(path)
+                    .id(identity.scope)
             }
         } else {
             ContentUnavailableView(HostedReviewWording.chooseFile, systemImage: "doc.text.magnifyingglass")
@@ -625,9 +625,11 @@ struct HostedReviewView: View {
     }
 
     private func canRestoreDiffFocus(allowing temporaryResponder: NSResponder?) -> Bool {
-        guard paneFocus.responderPane != .review, focusedPane != .review,
-              selectorFocus != .review, headingFocus != .review else { return false }
-        return !paneFocus.responderIsInRail || paneFocus.firstResponder === temporaryResponder
+        guard !headerLinkFocused, !session.hasUnsettledSummary, paneFocus.responderPane != .review else { return false }
+        if let temporaryResponder { return paneFocus.firstResponder === temporaryResponder }
+        guard focusedPane != .review, selectorFocus != .review, headingFocus != .review else { return false }
+        return paneFocus.responderPane == .diff || focusedPane == .diff || headingFocus == .diff
+            || selectorFocus == .diff || paneFocus.firstResponder == nil
     }
 
     private var browserURL: URL? {
@@ -697,7 +699,6 @@ private extension FocusedValues {
 final class HostedReviewPaneFocus {
     weak var diff: NSView?
     weak var review: NSView?
-    weak var rail: NSView?
 
     var firstResponder: NSResponder? { diff?.window?.firstResponder }
 
@@ -706,11 +707,6 @@ final class HostedReviewPaneFocus {
         if let diff, diff.convert(diff.bounds, to: nil).contains(frame) { return .diff }
         if let review, review.convert(review.bounds, to: nil).contains(frame) { return .review }
         return nil
-    }
-
-    var responderIsInRail: Bool {
-        guard let rail, let frame = responderFrame else { return false }
-        return rail.convert(rail.bounds, to: nil).contains(frame)
     }
 
     private var responderFrame: CGRect? {
@@ -728,15 +724,14 @@ final class HostedReviewPaneFocus {
 }
 
 private struct HostedReviewPaneProbe: NSViewRepresentable {
-    let pane: HostedReviewPane?
+    let pane: HostedReviewPane
     let focus: HostedReviewPaneFocus
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         switch pane {
-        case .diff?: focus.diff = view
-        case .review?: focus.review = view
-        case nil: focus.rail = view
+        case .diff: focus.diff = view
+        case .review: focus.review = view
         }
         return view
     }
@@ -872,8 +867,9 @@ extension View {
 }
 
 private struct HostedReviewDiffView: View {
-    let diff: FileDiff
+    let file: HostedFile
     let identity: HostedReviewDiffIdentity
+    let requestURL: URL
     let isActive: () -> Bool
     let compactActivation: UUID
     let canRestoreFocus: (NSResponder?) -> Bool
@@ -895,7 +891,7 @@ private struct HostedReviewDiffView: View {
 
     private enum FocusRequest: Equatable {
         case control(HostedReviewDiffControl, explicit: Bool)
-        case heading
+        case heading(explicit: Bool)
     }
 
     private struct RestoreState: Equatable {
@@ -903,7 +899,8 @@ private struct HostedReviewDiffView: View {
         let activation: UUID
         let busy: Bool
         let uniqueFile: Bool
-        let diff: FileDiff
+        let identity: HostedReviewDiffIdentity
+        let diff: FileDiff?
         let rows: [DiffLine.ID: HostedReviewInlineFeedback.Row]
     }
 
@@ -915,37 +912,47 @@ private struct HostedReviewDiffView: View {
         var visible: HostedReviewDiffRow?
         var control: HostedReviewDiffControl?
         weak var temporaryResponder: NSResponder?
+        var needsTop = false
     }
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(height: 0).id(ScrollTarget.top).accessibilityHidden(true)
-                    ForEach(diff.hunks) { hunk in
-                        DiffHunkView(file: diff, hunk: hunk, canStage: false, canCopy: false, tokens: colours[diff.id],
-                            selection: .constant(DiffLineSelection()), lineComments: lineComments, hostedFeedback: feedback(for:),
-                            hostedRowFocus: rowFocus(for:))
+            Group {
+                if let diff = file.parsedDiff, !diff.hunks.isEmpty {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            Color.clear.frame(height: 0).id(ScrollTarget.top).accessibilityHidden(true)
+                            ForEach(diff.hunks) { hunk in
+                                DiffHunkView(file: diff, hunk: hunk, canStage: false, canCopy: false, tokens: colours[diff.id],
+                                    selection: .constant(DiffLineSelection()), lineComments: lineComments, hostedFeedback: feedback(for:),
+                                    hostedRowFocus: rowFocus(for:))
+                            }
+                        }
                     }
+                    .background(Color(nsColor: .textBackgroundColor))
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(verbatim: file.omission ?? HostedReviewWording.patchUnavailable)
+                        Link(HostedReviewWording.openInBrowser, destination: requestURL)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
             .onChange(of: RestoreState(visible: isActive(), activation: compactActivation, busy: isBusy,
-                uniqueFile: uniqueFile, diff: diff, rows: rows)) { old, current in
-                guard current.visible, !current.busy else {
+                uniqueFile: uniqueFile, identity: identity, diff: file.parsedDiff, rows: rows)) { old, current in
+                guard !current.busy else {
                     requestedFocus = nil
                     return
                 }
                 let explicit = old.activation != current.activation
-                // A refresh can settle before the rendered rows publish their update.
-                // Let an already queued fallback finish when that second update arrives.
-                if requestedFocus == .heading, !explicit { return }
+                if case .heading = requestedFocus, current.visible, !explicit { return }
+                let pending = requestedFocus != nil
                 requestedFocus = nil
-                let wantsControl = explicit || (old.visible && (old.busy || controlFocus != nil))
+                let wantsControl = explicit || (old.visible && (old.busy || pending || controlFocus != nil))
                 restoreBookmark(using: proxy, restoreControl: wantsControl, explicit: explicit)
-                if requestedFocus == nil { bookmarks.temporaryResponder = nil }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
         .onChange(of: controlFocus) { previous, control in
             guard isActive() else { return }
             if let control {
@@ -960,15 +967,16 @@ private struct HostedReviewDiffView: View {
                 bookmarks.temporaryResponder = nil
             }
         }
-        .task(id: requestedFocus == .heading) {
-            guard requestedFocus == .heading else { return }
+        .task(id: requestedFocus) {
+            guard case .heading(let explicit) = requestedFocus else { return }
             await Task.yield()
-            guard !Task.isCancelled, requestedFocus == .heading, isActive(), !isBusy else { return }
-            focusFallback()
+            guard !Task.isCancelled, requestedFocus == .heading(explicit: explicit), isActive(), !isBusy else { return }
+            if explicit || mayRestorePassiveFocus() { focusFallback() }
             bookmarks.temporaryResponder = nil
             requestedFocus = nil
         }
-        .task(id: diff) {
+        .task(id: file.parsedDiff) {
+            guard let diff = file.parsedDiff else { return }
             let tokens = await DiffSyntax.reviewColours(for: [diff])
             if !Task.isCancelled { colours = tokens }
         }
@@ -992,34 +1000,34 @@ private struct HostedReviewDiffView: View {
     private func visibilityChanged(row: HostedReviewDiffRow, line: DiffLine.ID, visible: Bool) {
         if visible { bookmarks.visibleLines[line] = row }
         else if bookmarks.visibleLines[line] == row { bookmarks.visibleLines[line] = nil }
-        guard isActive(), let top = bookmarks.visibleLines.keys.min(), let first = bookmarks.visibleLines[top] else { return }
+        guard isActive(), !bookmarks.needsTop, let top = bookmarks.visibleLines.keys.min(), let first = bookmarks.visibleLines[top] else { return }
         bookmarks.visible = first
     }
 
     private func restoreBookmark(using proxy: ScrollViewProxy, restoreControl: Bool, explicit: Bool) {
-        if restoreControl, !explicit, !mayRestorePassiveFocus() { bookmarks.control = nil }
-        let control = restoreControl ? bookmarks.control : nil
-        guard uniqueFile else {
-            clearBookmarks()
-            if isActive() { proxy.scrollTo(ScrollTarget.top, anchor: .top) }
-            if control != nil { requestedFocus = .heading }
+        let visible = isActive()
+        let control = bookmarks.control
+        let wantsFocus = visible && restoreControl && (explicit || mayRestorePassiveFocus())
+        guard let row = control?.row ?? bookmarks.visible, !bookmarks.needsTop,
+              uniqueFile, let diff = file.parsedDiff, let line = row.resolve(in: diff, file: identity) else {
+            guard control != nil || bookmarks.visible != nil || bookmarks.needsTop else { return }
+            bookmarks.control = nil
+            bookmarks.visible = nil
+            bookmarks.visibleLines.removeAll()
+            bookmarks.needsTop = !visible
+            if visible { proxy.scrollTo(ScrollTarget.top, anchor: .top) }
+            if wantsFocus, control != nil { requestedFocus = .heading(explicit: explicit) }
             return
         }
-        guard let row = control?.row ?? bookmarks.visible else { return }
-        guard let line = row.resolve(in: diff, file: identity) else {
-            clearBookmarks()
-            proxy.scrollTo(ScrollTarget.top, anchor: .top)
-            if control != nil { requestedFocus = .heading }
-            return
+        if let control, !canRestoreControl(control.action, on: line) {
+            bookmarks.control = nil
+            if wantsFocus { requestedFocus = .heading(explicit: explicit) }
+        } else if let control, wantsFocus, controlFocus != control {
+            requestedFocus = .control(control, explicit: explicit)
         }
-        proxy.scrollTo(line.id, anchor: .top)
-        if let control {
-            if canRestoreControl(control.action, on: line) {
-                if controlFocus != control { requestedFocus = .control(control, explicit: explicit) }
-            } else {
-                bookmarks.control = nil
-                requestedFocus = .heading
-            }
+        if visible {
+            proxy.scrollTo(line.id, anchor: .top)
+            if restoreControl && !wantsFocus { bookmarks.control = nil }
         }
     }
 
@@ -1028,7 +1036,8 @@ private struct HostedReviewDiffView: View {
     }
 
     private func controlRemainsAvailable(_ control: HostedReviewDiffControl) -> Bool {
-        guard session.canNavigate, uniqueFile, let line = control.row.resolve(in: diff, file: identity) else { return false }
+        guard session.canNavigate, uniqueFile, let diff = file.parsedDiff,
+              let line = control.row.resolve(in: diff, file: identity) else { return false }
         return canRestoreControl(control.action, on: line)
     }
 
@@ -1041,13 +1050,6 @@ private struct HostedReviewDiffView: View {
             HostedDiscussionCard.Controls(thread: thread, session: session, browserURL: draftActions.browserURL)
                 .canFocus(action, threadID: thread.id)
         } || row.drafts.contains { draftActions.canFocus(action, draft: $0) }
-    }
-
-    private func clearBookmarks() {
-        bookmarks.visible = nil
-        bookmarks.control = nil
-        bookmarks.temporaryResponder = nil
-        requestedFocus = nil
     }
 
     private func feedback(for line: DiffLine) -> HostedReviewLineFeedback? {

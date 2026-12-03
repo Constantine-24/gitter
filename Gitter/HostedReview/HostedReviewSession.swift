@@ -48,6 +48,8 @@ final class HostedReviewSession {
         case replyPosted, resolved, reopened
     }
 
+    enum DraftOutcome { case saved, deleted }
+
     private struct Target {
         let project: HostedProject
         let connection: HostedConnection
@@ -82,7 +84,9 @@ final class HostedReviewSession {
     private(set) var confirmation: Confirmation?
     private(set) var threadReply: ThreadReply?
     private(set) var threadOutcome: ThreadOutcome?
+    private(set) var draftOutcome: DraftOutcome?
     private(set) var submission: HostedSubmission?
+    private var submissionAttempt: UUID?
     private var selectedVerdict: HostedVerdict = .comment
     private var loaded: LoadedReview?
     private(set) var inlineFeedback = HostedReviewInlineFeedback()
@@ -155,6 +159,10 @@ final class HostedReviewSession {
     var canNavigate: Bool { !isWriting && !hasOpenSheet }
     var canChangeTarget: Bool { canNavigate && !hasUnsettledSummary }
     var canOpenRequestLink: Bool { canChangeTarget && project != nil && connection != nil && allowsWrite() }
+    var presentedSubmission: HostedSubmission? {
+        guard local.uncertainty == nil || local.uncertainty == submissionAttempt else { return nil }
+        return submission
+    }
     var presentedIssue: Issue? {
         hasUnsettledSummary && issue == .review(.draftsChanged) ? .unsettledSummary : issue
     }
@@ -516,7 +524,9 @@ final class HostedReviewSession {
         reconciledUncertainty = nil
         issue = nil
         submission = nil
+        submissionAttempt = nil
         threadOutcome = nil
+        draftOutcome = nil
         selectedVerdict = .comment
     }
 
@@ -640,6 +650,8 @@ final class HostedReviewSession {
         }
         isWriting = true
         issue = nil
+        threadOutcome = nil
+        draftOutcome = nil
         if clearsSubmission { submission = nil }
         return true
     }
@@ -721,7 +733,6 @@ final class HostedReviewSession {
         guard let target, displayed.target.project == target.project, displayed.target.number == target.number,
               beginWrite(for: target, clearsSubmission: false) else { return false }
         defer { endWrite(for: target) }
-        threadOutcome = nil
         do {
             let record = try loadLocal(for: target)
             guard record.uncertainty == nil else {
@@ -821,6 +832,7 @@ final class HostedReviewSession {
                 restoredAfterRefusal(record, for: target, error: error, keepRecovery: isStaleDraftFailure(error))
                 return false
             }
+            draftOutcome = attempted == nil ? .deleted : .saved
             try finishWrite(record, for: target)
             await readAfterWrite(target, with: client)
             return true
@@ -857,6 +869,7 @@ final class HostedReviewSession {
                 restoredAfterRefusal(record, for: target, error: error)
                 return
             }
+            submissionAttempt = local.uncertainty
             submission = result
             var retained = record
             if !result.requiresReconciliation, result.feedbackPublished || result.verdictApplied {

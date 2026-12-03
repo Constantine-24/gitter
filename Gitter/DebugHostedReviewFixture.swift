@@ -58,6 +58,7 @@ actor DebugHostedReviewFixture: HostedReviewClient {
     private var replies: [Int: [String]] = [:]
     private let otherRequestDraft: HostedDraft?
     private let submissionResult: HostedSubmission?
+    private var failFirstPendingReadAfterWrite: Bool
     private var nextDraftID = 5
     private var remoteDrafts = [
         HostedDraft(id: "1", body: "Can we add coverage for an inherited route?", anchor: anchor(policy), revision: initial),
@@ -67,7 +68,9 @@ actor DebugHostedReviewFixture: HostedReviewClient {
     ]
     private(set) var mutations: [Mutation] = []
 
-    init(otherRequestDraft: HostedDraft? = nil, submissionResult: HostedSubmission? = nil) {
+    init(otherRequestDraft: HostedDraft? = nil, submissionResult: HostedSubmission? = nil,
+         failFirstPendingReadAfterWrite: Bool = false) {
+        self.failFirstPendingReadAfterWrite = failFirstPendingReadAfterWrite
         self.otherRequestDraft = otherRequestDraft
         self.submissionResult = submissionResult
     }
@@ -128,7 +131,7 @@ actor DebugHostedReviewFixture: HostedReviewClient {
                 id: .gitLab(discussionID: id, rootNoteID: index)), resolution: resolution)
         }
         return HostedReviewSnapshot(request: Self.request, revision: revision, files: Self.files,
-            discussions: discussions, verdicts: [.comment], filesIncomplete: false, threadActions: actions)
+            discussions: discussions, verdicts: submissionResult == nil ? [.comment] : [.comment, .requestChanges], filesIncomplete: false, threadActions: actions)
     }
 
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] {
@@ -136,6 +139,10 @@ actor DebugHostedReviewFixture: HostedReviewClient {
             return [otherRequestDraft]
         }
         try check(project, number)
+        if failFirstPendingReadAfterWrite, !mutations.isEmpty {
+            failFirstPendingReadAfterWrite = false
+            throw HostedReviewError.transport
+        }
         return remoteDrafts
     }
 
@@ -184,7 +191,7 @@ actor DebugHostedReviewFixture: HostedReviewClient {
         try check(project, number)
         guard revision == self.revision else { throw HostedReviewError.revisionChanged }
         guard Set(drafts) == Set(remoteDrafts) else { throw HostedReviewError.draftsChanged }
-        guard verdict == .comment else { throw HostedReviewError.unsupported }
+        guard verdict == .comment || (verdict == .requestChanges && submissionResult != nil) else { throw HostedReviewError.unsupported }
         mutations.append(.submit(revision: revision, drafts: drafts, summary: summary, verdict: verdict))
         if let submissionResult {
             if submissionResult.feedbackPublished, !remoteDrafts.isEmpty { remoteDrafts.removeFirst() }

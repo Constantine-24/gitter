@@ -379,15 +379,15 @@ struct HostedReviewRecoveryView: View {
 
     static func isAvailable(for session: HostedReviewSession) -> Bool {
         session.needsReconciliation || !session.replyRecoveries.isEmpty || !session.recoveryDrafts.isEmpty
-            || session.canRetryApproval || session.submission?.message != nil || session.submission?.verdictApplied == false
+            || session.canRetryApproval || session.presentedSubmission?.message != nil || session.presentedSubmission?.verdictApplied == false
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let message = session.submission?.message {
+            if let message = session.presentedSubmission?.message {
                 Text(verbatim: message)
             }
-            if session.submission?.verdictApplied == false, !session.needsReconciliation, let url = draftActions.browserURL {
+            if session.presentedSubmission?.verdictApplied == false, !session.needsReconciliation, let url = draftActions.browserURL {
                 Link(HostedReviewWording.openInBrowser, destination: url)
             }
             if session.canRetryApproval {

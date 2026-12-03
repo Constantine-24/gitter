@@ -15,6 +15,10 @@ struct HostedReviewSessionTests {
         await first.readTask?.value
         first.selectRequest(1)
         await first.readTask?.value
+        first.summary = "An earlier confirmed review."
+        first.prepareSubmission()
+        await first.confirmSubmission()?.value
+        try #require(first.presentedSubmission?.feedbackPublished == true)
         let actions = try #require(first.snapshot?.threadActions["17"])
         first.summary = "Existing summary"
         first.verdict = .approve
@@ -27,6 +31,7 @@ struct HostedReviewSessionTests {
         #expect(!(await first.postThreadReply(reply, presented: composer)))
         #expect(await client.threadWrites == [.reply(reply)])
         #expect(first.needsReconciliation)
+        #expect(first.presentedSubmission == nil)
         #expect(first.threadReply == nil)
         #expect(first.replyRecoveries.first?.body.utf8.elementsEqual(reply.utf8) == true)
         #expect(first.verdict == .approve)
@@ -779,6 +784,7 @@ struct HostedReviewSessionTests {
 
         await client.failDraftSave(.ambiguous)
         #expect(!(await session.saveDraft(body: "first uncertain save", anchor: anchor)))
+        #expect(session.draftOutcome == nil)
         #expect(session.needsReconciliation)
         #expect(session.recoveryDrafts.map(\.body) == ["first uncertain save"])
         #expect(session.recoveryDrafts.first?.anchor == anchor)

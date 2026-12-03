@@ -109,7 +109,7 @@
     ///     removeworktree:<folder>      removeworktreestart:<folder> removeallmissing
     ///     worktreesheet                confirmremoveworktree[:none|:<name>]  noticeopen
     ///
-    ///   The hosted review fixture requires the scratch origin in DebugHostedReviewFixture.remote:
+    ///   The hosted review fixture requires a scratch fetch remote matching DebugHostedReviewFixture.remote:
     ///
     ///     hostedFixture                  hostedFixture:advance       hostedFixture:ledger
     ///
@@ -326,14 +326,15 @@
                 }
                 return
             }
-            guard store.canEnterHostedReview, store.snapshot?.refs.remotes.contains(where: {
+            guard let root = store.root, DebugLaunchGuard.stepRefusal(root: root, ProcessInfo.processInfo.environment) == nil,
+                  store.canEnterHostedReview, store.snapshot?.refs.remotes.contains(where: {
                 $0.fetchURL == DebugHostedReviewFixture.remote
             }) == true else {
                 log("hostedFixture: set the fixture remote on the guarded scratch repository")
                 return
             }
             let client = DebugHostedReviewFixture()
-            let directory = FileManager.default.temporaryDirectory.appending(path: "gitter-hosted-preview-\(UUID())")
+            let directory = root.appending(path: ".gitter-hosted-preview-\(UUID())")
             store.enterHostedReview(services: client.services(in: directory))
             guard let session = store.hostedReview, session.projects.contains(DebugHostedReviewFixture.project) else {
                 log("hostedFixture: could not enter review")

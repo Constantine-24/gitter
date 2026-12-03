@@ -279,8 +279,8 @@ struct HostedThreadViewTests {
         #expect(element("Resolve", in: window)?.isAccessibilityFocused?() != true)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-    func refreshRestoresCommentUnlessTheRailTakesFocus(moveToRail: Bool) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: ["temporary", "rail", "header"])
+    func refreshRestoresCommentOnlyWhileTheTemporaryResponderOwnsFocus(destination: String) async throws {
         let client = Client(supportsSummary: true, includesInlineThread: true)
         let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
         defer { fixture.close() }
@@ -297,18 +297,24 @@ struct HostedThreadViewTests {
         let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
         let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
             matching: { $0.numberOfRows == 2 }))
-        if moveToRail {
+        if destination == "rail" {
             try #require(window.firstResponder !== rail)
             try #require(window.makeFirstResponder(rail) && window.firstResponder === rail)
+        }
+        if destination == "header" {
+            try focus(try #require(element("Open in Browser", in: window)))
         }
         await client.releaseRead()
         await fixture.session.readTask?.value
         try #require(element(comment, in: window) != nil)
         await settleFocus(in: window)
-        if moveToRail {
+        if destination == "header" {
+            #expect(element("Open in Browser", in: window)?.isAccessibilityFocused?() == true)
+        }
+        if destination == "rail" {
             #expect(window.firstResponder === rail)
         }
-        #expect((element(comment, in: window)?.isAccessibilityFocused?() == true) == !moveToRail)
+        #expect((element(comment, in: window)?.isAccessibilityFocused?() == true) == (destination == "temporary"))
     }
 
     @Test(.timeLimit(.minutes(1))) func leavingAnAvailableFeedbackMarkerDuringRefreshKeepsTheRailFocused() async throws {
@@ -363,6 +369,80 @@ struct HostedThreadViewTests {
         try #require(await waitUntil("native focus arriving at the wide Diff heading") {
             elements("Diff", in: window, roles: [heading]).contains { $0.isAccessibilityFocused?() == true }
         })
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["revision", "omission", "header"])
+    func replacingAWidePatchHandsLostFocusToTheHeadingUnlessTheHeaderOwnsIt(change: String) async throws {
+        let client = Client(supportsSummary: true)
+        let fixture = try await Fixture(size: NSSize(width: 1_200, height: 760), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        try focus(try #require(element("Comment on new line 1", in: window)))
+        await settleFocus(in: window)
+        await client.holdRead()
+        defer { Task { await client.releaseRead() } }
+        fixture.session.refresh()
+        try #require(await waitUntil("the comment disappearing during the held read") {
+            fixture.session.isReading && element("Comment on new line 1", in: window) == nil
+        })
+        if change == "revision" { await client.advanceRevision() }
+        else { await client.setPatch(nil) }
+        await client.releaseRead()
+        await fixture.session.readTask?.value
+        if change == "header" {
+            // Render the replacement before giving the queued heading task a main-actor turn.
+            try #require(!elements(HostedReviewWording.patchUnavailable, in: window, roles: [.staticText]).isEmpty)
+            try focus(try #require(element("Open in Browser", in: window)))
+        }
+        await settleFocus(in: window)
+        if change == "revision" {
+            #expect(fixture.session.snapshot?.revision.head == "new-head")
+        } else {
+            #expect(!elements(HostedReviewWording.patchUnavailable, in: window, roles: [.staticText]).isEmpty)
+        }
+        let heading = NSAccessibility.Role(rawValue: "AXHeading")
+        if change == "header" {
+            #expect(element("Open in Browser", in: window)?.isAccessibilityFocused?() == true)
+        } else {
+            #expect(elements("Diff", in: window, roles: [heading]).contains { $0.isAccessibilityFocused?() == true })
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["missing", "restored", "ambiguous"])
+    func anInvalidRowCannotRecoverFocusWhenDiffReopens(change: String) async throws {
+        let client = Client(supportsSummary: true)
+        let prefix = "@@ -1,80 +1,80 @@\n" + (1...80).map { " line \($0)" }.joined(separator: "\n")
+        let long = prefix + "\n@@ -100 +100 @@\n-old\n+new"
+        await client.setPatch(long)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        let scroll = try #require(diffScroll(in: window))
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: clip.documentRect.maxY))
+        scroll.reflectScrolledClipView(clip)
+        try #require(await waitUntil("the bottom row mounting") { element("Comment on new line 100", in: window) != nil })
+        try focus(try #require(element("Comment on new line 100", in: window)))
+        await settleFocus(in: window)
+        try #require(clip.bounds.minY > 100)
+        try #require(press("Review", in: window))
+        if change == "ambiguous" { await client.setFilePaths(["Policy.swift", "Policy.swift"]) }
+        else { await client.setPatch(prefix) }
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        await settleFocus(in: window)
+        if change != "missing" {
+            await client.setFilePaths(["Policy.swift", "Rules.swift"])
+            await client.setPatch(long)
+            fixture.session.refresh()
+            await fixture.session.readTask?.value
+            await settleFocus(in: window)
+        }
+        try #require(press("Diff", in: window))
+        await settleFocus(in: window)
+        #expect(abs(clip.bounds.minY - clip.documentRect.minY) < 10)
+        #expect(element("Diff", in: window)?.isAccessibilityFocused?() == true)
+        #expect(element("Comment on new line 100", in: window)?.isAccessibilityFocused?() != true)
     }
 
     @Test func compactPaneSwitchKeepsTheRailAndExcludesTheHiddenEditor() async throws {
@@ -619,7 +699,9 @@ struct HostedThreadViewTests {
         await settleFocus(in: window)
         #expect(reviewScroll.contentView.bounds.minY < 40)
         #expect(recoveryHeading.accessibilityFrame?().height ?? 0 > 0)
-        #expect(window.firstResponder !== rail)
+        #expect(elements("Recovery", in: window, roles: [NSAccessibility.Role(rawValue: "AXHeading")]).contains {
+            $0.isAccessibilityFocused?() == true
+        })
         reviewScroll.contentView.scroll(to: NSPoint(x: 0, y: 1_000))
         reviewScroll.reflectScrolledClipView(reviewScroll.contentView)
         try #require(reviewScroll.contentView.bounds.minY > 0)
@@ -634,13 +716,23 @@ struct HostedThreadViewTests {
     func acknowledgingASubmissionClearsItsActiveWarningAndPreservesKnownResults(
         feedbackPublished: Bool, verdictApplied: Bool
     ) async throws {
-        let detail = "GitLab could not verify that all feedback was published."
+        let detail = verdictApplied ? "GitLab could not verify that all feedback was published."
+            : "GitLab could not verify that the verdict was recorded."
         let result = HostedSubmission(feedbackPublished: feedbackPublished, verdictApplied: verdictApplied,
             message: detail, requiresReconciliation: true)
         let provider = DebugHostedReviewFixture(submissionResult: result)
         let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
         defer { fixture.close() }
         let window = fixture.window
+        let earlierReply = feedbackPublished && verdictApplied
+        if earlierReply {
+            let actions = try #require(fixture.session.snapshot?.threadActions["23"])
+            fixture.session.beginThreadReply(to: actions)
+            let reply = try #require(fixture.session.threadReply)
+            try #require(await fixture.session.postThreadReply("Earlier reply.", presented: reply))
+            try #require(elements("Reply posted.", in: window, roles: [.staticText]).count == 1)
+        }
+        fixture.session.verdict = .requestChanges
         try #require(press("Review", in: window))
         try #require(press("Review and Post…", in: window))
         try #require(await waitUntil("the comment confirmation attaching") { window.attachedSheet != nil })
@@ -649,14 +741,16 @@ struct HostedThreadViewTests {
             window.attachedSheet == nil && !fixture.session.isWriting && fixture.session.needsReconciliation
         })
         let warning = "Write outcome unconfirmed."
-        let knownResult = switch (feedbackPublished, verdictApplied) {
-        case (true, true): "Review verdict recorded. Some feedback posted."
-        case (true, false): "Some review feedback posted."
-        case (false, true): "Review verdict recorded."
-        case (false, false): ""
-        }
+        let known = [(feedbackPublished, "Review feedback posted."), (verdictApplied, "Review verdict recorded.")]
         let staticText: Set<NSAccessibility.Role> = [.staticText]
-        #expect(elements(warning, in: window, roles: staticText).count == 1)
+        for pane in ["Diff", "Review"] {
+            try #require(press(pane, in: window))
+            #expect(elements(warning, in: window, roles: staticText).count == 1)
+            #expect(elements("Reply posted.", in: window, roles: staticText).isEmpty)
+            for (confirmed, text) in known {
+                #expect(elements(text, in: window, roles: staticText).count == (confirmed ? 1 : 0))
+            }
+        }
         #expect(element("I Checked the Outcome", in: window)?.isAccessibilityEnabled?() == false)
         fixture.session.refresh()
         await fixture.session.readTask?.value
@@ -664,7 +758,9 @@ struct HostedThreadViewTests {
         try #require(press("I Checked the Outcome", in: window))
         try #require(!fixture.session.needsReconciliation)
         #expect(elements(warning, in: window, roles: staticText).isEmpty)
-        if !knownResult.isEmpty { #expect(elements(knownResult, in: window, roles: staticText).count == 1) }
+        for (confirmed, text) in known {
+            #expect(elements(text, in: window, roles: staticText).count == (confirmed ? 1 : 0))
+        }
         #expect(elements(detail, in: window, roles: staticText).count == 1)
 
         try #require(press("Reply", in: window))
@@ -675,9 +771,67 @@ struct HostedThreadViewTests {
         try #require(press("Diff", in: window))
         #expect(elements("Reply posted.", in: window, roles: staticText).count == 1)
         #expect(elements(warning, in: window, roles: staticText).isEmpty)
-        if !knownResult.isEmpty { #expect(elements(knownResult, in: window, roles: staticText).count == 1) }
+        for (confirmed, text) in known {
+            #expect(elements(text, in: window, roles: staticText).count == (confirmed ? 1 : 0))
+        }
         #expect(elements(detail, in: window, roles: staticText).isEmpty)
-        #expect(await provider.mutations.count == 2)
+        #expect(await provider.mutations.count == (earlierReply ? 3 : 2))
+    }
+
+    @Test func aDefinitivelyDeclinedVerdictKeepsConfirmedPublicationVisible() async throws {
+        let detail = "GitLab did not record the requested changes verdict."
+        let provider = DebugHostedReviewFixture(submissionResult: HostedSubmission(
+            feedbackPublished: true, verdictApplied: false, message: detail))
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let session = fixture.session
+        session.verdict = .requestChanges
+        session.prepareSubmission()
+        try #require(session.confirmation?.verdict == .requestChanges)
+        await session.confirmSubmission()?.value
+        for pane in ["Review", "Diff"] {
+            try #require(press(pane, in: fixture.window))
+            #expect(elements("Review feedback posted.", in: fixture.window, roles: [.staticText]).count == 1)
+            #expect(elements("Review needs attention.", in: fixture.window, roles: [.staticText]).count == 1)
+            #expect(elements("Review verdict recorded.", in: fixture.window, roles: [.staticText]).isEmpty)
+            if pane == "Review" {
+                #expect(elements(detail, in: fixture.window, roles: [.staticText]).count == 1)
+            }
+        }
+        #expect(!session.needsReconciliation)
+        #expect(await provider.mutations.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func confirmedDraftChangesRemainVisibleWhenThePendingDraftReadFails(deleting: Bool) async throws {
+        let other = HostedDraft(id: "other", body: "Separate request", anchor: nil, revision: nil)
+        let provider = DebugHostedReviewFixture(otherRequestDraft: other, failFirstPendingReadAfterWrite: true)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let session = fixture.session
+        let draft = try #require(session.drafts.first)
+        let moved = HostedLineAnchor(oldPath: DebugHostedReviewFixture.policy, newPath: DebugHostedReviewFixture.policy,
+                                     oldLine: 60, newLine: 60)
+        if deleting { try #require(await session.deleteDraft(draft)) }
+        else { try #require(await session.saveDraft(body: draft.body, anchor: moved, editing: draft)) }
+        #expect(session.drafts.contains(draft))
+        #expect(!session.canEdit)
+        let outcome = deleting ? "Draft deleted." : "Draft saved."
+        for pane in ["Review", "Diff"] {
+            try #require(press(pane, in: fixture.window))
+            #expect(elements(outcome, in: fixture.window, roles: [.staticText]).count == 1)
+            #expect(elements("Gitter could not reach the provider. Try refreshing the review.",
+                             in: fixture.window, roles: [.staticText]).count == 1)
+        }
+        let changed = HostedDraft(id: draft.id, body: draft.body, anchor: moved, revision: session.snapshot?.revision)
+        #expect(await provider.mutations == [deleting ? .delete(draft) : .save(changed)])
+        session.refresh()
+        await session.readTask?.value
+        #expect(session.canEdit && !session.drafts.contains(draft))
+        session.selectRequest(2462)
+        await session.readTask?.value
+        #expect(session.drafts == [other])
+        #expect(elements(outcome, in: fixture.window, roles: [.staticText]).isEmpty)
     }
 
     @Test func recoveryNavigationKeepsAMarkedSummaryInFocusUntilItSettles() async throws {
@@ -1349,7 +1503,8 @@ struct HostedThreadViewTests {
         }
 
         static let account = HostedIdentity(id: "1", username: "reviewer")
-        private let revision = HostedRevision(base: "base", head: "head", start: nil)
+        private var revision = HostedRevision(base: "base", head: "head", start: nil)
+        private var patch: String? = "@@ -1 +1 @@\n-old\n+new"
         private var resolved = false
         private var nextSnapshotFails = false
         private var nextThreadWriteAmbiguous = false
@@ -1365,7 +1520,7 @@ struct HostedThreadViewTests {
 
         private let supportsSummary: Bool
         private let extraRequestDiscussions: Int
-        private let filePaths: [String]
+        private var filePaths: [String]
         private let includesInlineThread: Bool
 
         init(supportsSummary: Bool = false, extraRequestDiscussions: Int = 0,
@@ -1390,6 +1545,9 @@ struct HostedThreadViewTests {
             heldRead = nil
         }
         func setInlineResolved(_ value: Bool) { inlineResolved = value }
+        func setFilePaths(_ paths: [String]) { filePaths = paths }
+        func setPatch(_ patch: String?) { self.patch = patch }
+        func advanceRevision() { revision = HostedRevision(base: "base", head: "new-head", start: nil) }
         func removeInlineThread() { removedInlineThread = true }
         func holdRefusedWrite() {
             refusesWrite = true
@@ -1435,7 +1593,7 @@ struct HostedThreadViewTests {
                 }
             }
             let files = supportsSummary ? filePaths.map {
-                HostedFile(oldPath: $0, newPath: $0, kind: .modified, patch: "@@ -1 +1 @@\n-old\n+new")
+                HostedFile(oldPath: $0, newPath: $0, kind: .modified, patch: patch)
             } : []
             return HostedReviewSnapshot(request: request(in: project, number: number), revision: revision, files: files, discussions: notes,
                 verdicts: [.comment], filesIncomplete: false, supportsSummary: supportsSummary, threadActions: threadActions)

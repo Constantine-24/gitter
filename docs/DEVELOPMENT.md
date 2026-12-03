@@ -926,7 +926,7 @@ The branch steps run in order, each waiting for the mutation the one before it s
 | `deleteremote:<remote>/<branch>` / `confirmdeleteremote` | open the delete-on-remote sheet, and answer it |
 | `cancel` | stop what the network lane is running, and wait for it to say so |
 | `hostedFixture` | open GitLab fixture request !2461 in the guarded scratch window using the injected client (see below) |
-| `hostedFixture:advance` | advance that fixture's head from `49cbe18` to `b70c3a9`, request a refresh through the store and wait for the read |
+| `hostedFixture:advance` | advance that fixture's head from `49cbe18` to `b70c3a9`, request a refresh through the store and wait for the read if the session can refresh |
 | `hostedFixture:ledger` | print `hostedFixture mutations: …` for the injected client, including thread actions, draft saves/deletes and submissions |
 | `start:<step>` / `idle` | run a step without waiting for its network lane, so the next steps run *during* it; `idle` then waits for the lane to free — a lane an automatic fetch holds does not count (below) |
 | `stageall` / `commit:<subject>` | stage everything — during an operation, when files outside it would be added, it opens Stage All's question instead (`confirmstageall`) — and commit through the composer's own path |
@@ -1067,7 +1067,8 @@ GIT_ALLOW_PROTOCOL=file GIT_SSH_COMMAND=/usr/bin/false GIT_CONFIG_GLOBAL=/dev/nu
 a fetch remote URL of `https://gitlab.review.invalid/platform/router.git`. Run
 `GITTER_DEBUG_BRANCH_ACTION=hostedFixture` to open **!2461 Harden route policy** with Maya
 Chen's account. Use the same defaults and log isolation as for any guarded launch.
-`DebugHostedReviewFixture` injects the provider and a temporary draft store. The client
+`DebugHostedReviewFixture` injects the provider and keeps draft records under a unique
+`.gitter-hosted-preview-…` directory in that scratch repository. The client
 serves all reads and records mutations in memory without reaching the provider or Keychain.
 It starts with 150 files, repeated filenames in nested folders, a rename, an omitted patch,
 four drafts and multiple inline discussions. Two threads share new line 78 of
@@ -1075,11 +1076,24 @@ four drafts and multiple inline discussions. Two threads share new line 78 of
 
 Use the real window's pointer and keyboard to open files and follow threads. Start at
 `GITTER_DEBUG_WINDOW=800x640` or `1200x760` and resize across the center area's 720-point
-threshold. Use `snapshot:<name>` for visual evidence and `hostedFixture:ledger` to inspect
-the writes produced by the interaction. Inspect the ledger after canceling a confirmation
-and again after confirming in the fixture. Use `hostedFixture:advance` to exercise stale
-drafts and moving them to a line in the refreshed diff. The revision step and ledger require
-the fixture session to be active in the guarded target.
+threshold. Set the following variables before starting the guarded binary in the same shell.
+The first 30-second pause is for opening and canceling a confirmation. During the second,
+open the confirmation again and post the fixture review.
+
+```sh
+mkdir -p "${scratch:?}/snapshots"
+export GITTER_DEBUG_SNAPSHOT_DIR="$scratch/snapshots"
+export GITTER_DEBUG_BRANCH_ACTION='hostedFixture;wait:30;hostedFixture:ledger;snapshot:after-cancel;wait:30;hostedFixture:ledger;snapshot:after-post'
+```
+
+Both ledger readings go to the launch's stderr. The window snapshots go to the specified
+directory. For scripted pointer and key events, put the post-interaction ledger and snapshot
+steps in `GITTER_DEBUG_THEN`. Each new fixture launch starts with an empty ledger.
+
+`hostedFixture:advance` changes the fixture's head and asks the active session to refresh.
+Finish any write, settle the summary and close any editor or confirmation first. If the session
+was busy when the head advanced, use **Refresh Hosted Review** after it becomes available
+to see the stale drafts and move one to a line in the current revision.
 
 ## Status / roadmap
 

@@ -216,8 +216,8 @@ on a branch, use **Compare Branches…**.
 
 When you return to **Diff**, Gitter can restore the line you were reading and the line control
 you had focused if they still match the same request, account, revision and file. If the exact
-line is unavailable, the selected file opens at its header, with an explanation and **Open in
-Browser** when the provider did not supply the patch.
+line is missing or ambiguous, the diff starts at the top. If the patch is unavailable,
+the file header shows an explanation and **Open in Browser**.
 
 Use **Rich Text** to see formatting as you edit an inline draft, a discussion reply or the
 **Review Summary**.
@@ -249,7 +249,9 @@ refresh, copy the text, close the reply sheet, then use **Refresh Hosted Review*
 discussion before starting a new reply. If another write's outcome is uncertain, follow the
 inspection and acknowledgment steps below before starting the reply again. Write results
 appear below the request details in both panes. A confirmation such as “Reply posted.”
-remains visible if the follow-up refresh fails.
+remains visible if the follow-up refresh fails. For a GitLab draft, the result tells you whether
+the save or deletion completed while the displayed draft list awaits a successful refresh.
+If a submission needs attention, confirmed feedback and verdicts appear alongside the warning.
 
 If GitLab reports that feedback posted and approval still needs attention, use **Retry Approval…**
 when Gitter offers it. It asks for approval again on the reviewed revision. Otherwise, use **Open
