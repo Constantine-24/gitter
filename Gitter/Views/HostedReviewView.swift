@@ -15,6 +15,7 @@ struct HostedReviewView: View {
     @State private var compactDiffActivation = UUID()
     @State private var lastExplicitPane = HostedReviewPane.diff
     @State private var refusedDiffSwitch = false
+    @State private var recoveryNavigation: UUID?
     @State private var paneFocus = HostedReviewPaneFocus()
     @FocusedValue(\.hostedReviewPane) private var focusedPane
     @FocusState private var selectorFocus: HostedReviewPane?
@@ -445,7 +446,8 @@ struct HostedReviewView: View {
             Divider().frame(width: isWide ? 1 : 0).opacity(isWide ? 1 : 0)
             pane(.review) {
                 HostedReviewFeedbackView(session: session, snapshot: snapshot, feedback: session.inlineFeedback,
-                    draftActions: draftActions, isPaneVisible: isWide || compactPane == .review)
+                    draftActions: draftActions, isPaneVisible: isWide || compactPane == .review,
+                    recoveryNavigation: recoveryNavigation)
             }
             .frame(width: isWide ? 310 : nil)
         }
@@ -527,8 +529,46 @@ struct HostedReviewView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            requestResults
         }
         .padding(12)
+    }
+
+    @ViewBuilder private var requestResults: some View {
+        let submission = session.submission
+        let thread = session.threadOutcome
+        let uncertain = session.needsReconciliation && !session.isWriting
+        let hasRecovery = !session.isWriting && HostedReviewRecoveryView.isAvailable(for: session)
+        if submission != nil || thread != nil || uncertain || hasRecovery {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if uncertain {
+                        Label(HostedReviewWording.writeUnconfirmed, systemImage: "exclamationmark.triangle")
+                    } else if let submission {
+                        let confirmed = submission.verdictApplied && !submission.requiresReconciliation && submission.message == nil
+                        Label(HostedReviewWording.submissionStatus(submission),
+                              systemImage: confirmed ? "checkmark.circle" : "exclamationmark.triangle")
+                    }
+                    if let thread {
+                        Label(HostedReviewWording.threadOutcome(thread), systemImage: "checkmark.circle")
+                    }
+                }
+                Spacer(minLength: 0)
+                if hasRecovery {
+                    Button(HostedReviewWording.reviewRecovery) {
+                        guard choosePane(.review) else { return }
+                        selectorFocus = nil
+                        recoveryNavigation = UUID()
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+            }
+            .font(.callout)
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary, in: .rect(cornerRadius: 6))
+        }
     }
 
     @ViewBuilder private func fileDetail(_ snapshot: HostedReviewSnapshot) -> some View {
@@ -608,6 +648,7 @@ struct HostedReviewView: View {
     private func resetFeedback() {
         reanchoring = nil
         deletion = nil
+        recoveryNavigation = nil
         expandedFeedback.removeAll()
         compactPane = .diff
         lastExplicitPane = .diff

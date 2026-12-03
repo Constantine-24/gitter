@@ -538,6 +538,226 @@ struct HostedThreadViewTests {
         #expect(await provider.mutations.isEmpty)
     }
 
+    @Test func confirmedReplyStaysVisibleInBothPanesWhenRefreshFails() async throws {
+        let client = Client(supportsSummary: true, includesInlineThread: true)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        window.appearance = NSAppearance(named: .darkAqua)
+        await client.failSnapshotAfterThreadWrite()
+        try await postInlineReply("Confirmed from Diff", in: window)
+        try #require(await waitUntil("the failed refresh after the confirmed reply") {
+            window.attachedSheet == nil && !fixture.session.isWriting
+                && fixture.session.presentedIssue == .review(.transport)
+        })
+        let staticText: Set<NSAccessibility.Role> = [.staticText]
+        #expect(element("Review and Post…", in: window) == nil)
+        #expect(elements("Reply posted.", in: window, roles: staticText).count == 1)
+        let refreshFailure = "Gitter could not reach the provider. Try refreshing the review."
+        #expect(elements(refreshFailure, in: window, roles: staticText).count == 1)
+        #expect(element("Review Recovery", in: window) == nil)
+        #expect(!fixture.session.needsReconciliation)
+
+        try #require(press("Review", in: window))
+        #expect(elements("Reply posted.", in: window, roles: staticText).count == 1)
+        #expect(elements(refreshFailure, in: window, roles: staticText).count == 1)
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        #expect(fixture.session.presentedIssue == nil)
+        #expect(elements(refreshFailure, in: window, roles: staticText).isEmpty)
+        #expect(elements("Reply posted.", in: window, roles: staticText).count == 1)
+        fixture.session.selectRequest(2)
+        await fixture.session.readTask?.value
+        #expect(fixture.session.snapshot?.request.number == 2)
+        #expect(elements("Reply posted.", in: window, roles: staticText).isEmpty)
+        #expect(await client.writes == [.init(operation: .reply("Confirmed from Diff"), target: .gitHub(rootCommentID: 27))])
+    }
+
+    @Test func anUncertainReplyOffersOneRecoveryDestinationFromEitherPane() async throws {
+        let client = Client(supportsSummary: true, extraRequestDiscussions: 18, includesInlineThread: true)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        await client.makeNextThreadWriteAmbiguous()
+        try await postInlineReply("  Keep this exact copy.  ", in: window)
+        try #require(await waitUntil("the ambiguous reply closing into recovery") {
+            window.attachedSheet == nil && !fixture.session.isWriting && fixture.session.needsReconciliation
+        })
+        let staticText: Set<NSAccessibility.Role> = [.staticText]
+        #expect(elements("Reply posted.", in: window, roles: staticText).isEmpty)
+        #expect(elements("Write outcome unconfirmed.", in: window, roles: staticText).count == 1)
+        #expect(element("Reply Copies for Recovery", in: window) == nil)
+        #expect(elements("Review Recovery", in: window).count == 1)
+        try #require(press("Review Recovery", in: window))
+        await settleFocus(in: window)
+        try #require(element("Reply Copies for Recovery", in: window) != nil)
+        #expect(elements("Write outcome unconfirmed.", in: window, roles: staticText).count == 1)
+        #expect(elements("Review Recovery", in: window).count == 1)
+        #expect(element("I Checked the Outcome", in: window)?.isAccessibilityEnabled?() == false)
+        try #require(press("Reply Copies for Recovery", in: window))
+        try #require(element("Copy Reply", in: window) != nil)
+        let copy = try #require(fixture.session.replyRecoveries.first)
+        #expect(copy.body.utf8.elementsEqual("  Keep this exact copy.  ".utf8))
+        #expect(copy.target.number == 1)
+
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        try #require(await waitUntil("a refresh enabling acknowledgement") {
+            element("I Checked the Outcome", in: window)?.isAccessibilityEnabled?() == true
+        })
+        try #require(press("Review Recovery", in: window))
+        let recoveryHeading = try #require(elements("Recovery", in: window,
+            roles: [.staticText, NSAccessibility.Role(rawValue: "AXHeading")]).first)
+        let reviewScroll = try #require(diffScroll(in: window))
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first))
+        try #require(window.makeFirstResponder(rail) && window.firstResponder === rail)
+        reviewScroll.contentView.scroll(to: NSPoint(x: 0, y: 1_000))
+        reviewScroll.reflectScrolledClipView(reviewScroll.contentView)
+        try #require(reviewScroll.contentView.bounds.minY > 0)
+        try #require(press("Review Recovery", in: window))
+        await settleFocus(in: window)
+        #expect(reviewScroll.contentView.bounds.minY < 40)
+        #expect(recoveryHeading.accessibilityFrame?().height ?? 0 > 0)
+        #expect(window.firstResponder !== rail)
+        reviewScroll.contentView.scroll(to: NSPoint(x: 0, y: 1_000))
+        reviewScroll.reflectScrolledClipView(reviewScroll.contentView)
+        try #require(reviewScroll.contentView.bounds.minY > 0)
+        try #require(press("Review Recovery", in: window))
+        await settleFocus(in: window)
+        #expect(reviewScroll.contentView.bounds.minY < 40)
+        #expect(fixture.session.replyRecoveries == [copy])
+        #expect(await client.writes == [.init(operation: .reply(copy.body), target: .gitHub(rootCommentID: 27))])
+    }
+
+    @Test func confirmationCancelAndRevisionRefusalKeepAllFourExactDraftsInTheirScope() async throws {
+        let other = HostedDraft(id: "other", body: "Second request only.", anchor: nil, revision: nil)
+        let provider = DebugHostedReviewFixture(otherRequestDraft: other)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let window = fixture.window
+        let session = fixture.session
+        let before = session.drafts
+        let beforeBodies = before.map { Data($0.body.utf8) }
+        let revision = try #require(session.snapshot?.revision)
+        let summary = "Verify **the route policy** before rollout."
+        session.summary = summary
+        try #require(press("Review", in: window))
+        try #require(press("Review and Post…", in: window))
+        try #require(await waitUntil("the exact review confirmation attaching") { window.attachedSheet != nil })
+        let sheet = try #require(window.attachedSheet)
+        let confirmation = try #require(session.confirmation)
+        #expect(confirmation.project.path == "platform/router")
+        #expect(confirmation.connection.identity.username == "Maya Chen")
+        #expect(confirmation.number == 2461)
+        #expect(confirmation.revision == revision)
+        #expect(confirmation.verdict == .comment)
+        #expect(confirmation.summary.utf8.elementsEqual(summary.utf8))
+        #expect(confirmation.drafts == before && before.map(\.id) == ["1", "2", "3", "4"])
+        #expect(confirmation.drafts.map { Data($0.body.utf8) } == beforeBodies)
+        let staticText: Set<NSAccessibility.Role> = [.staticText]
+        for label in ["platform/router · https://gitlab.review.invalid", "Maya Chen · GitLab · https://gitlab.review.invalid",
+                      "!2461", "Comment", revision.base, revision.head, try #require(revision.start),
+                      "Verify the route policy before rollout."] + before.map(\.body) {
+            #expect(!elements(label, in: sheet, roles: staticText).isEmpty, "Confirmation omitted \(label)")
+        }
+        #expect(!elements("GitLab will publish every draft pending for this account on this merge request",
+                          in: sheet, prefix: true, roles: staticText).isEmpty)
+        #expect(elements(other.body, in: sheet, roles: staticText).isEmpty)
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        #expect(sheet.performKeyEquivalent(with: escape))
+        try #require(await waitUntil("Escape closing the confirmation") { window.attachedSheet == nil })
+        #expect(session.drafts == before)
+        #expect(session.drafts.map { Data($0.body.utf8) } == beforeBodies)
+        #expect(session.summary.utf8.elementsEqual(summary.utf8))
+        #expect(await provider.mutations.isEmpty)
+
+        try #require(press("Review and Post…", in: window))
+        try #require(await waitUntil("the same review confirmation reopening") { window.attachedSheet != nil })
+        await provider.advanceRevision()
+        try #require(press("Post Review", in: try #require(window.attachedSheet)))
+        try #require(await waitUntil("the stale confirmation refusing the post") {
+            window.attachedSheet == nil && !session.isWriting && session.presentedIssue == .review(.revisionChanged)
+        })
+        #expect(session.drafts == before)
+        #expect(session.drafts.map { Data($0.body.utf8) } == beforeBodies)
+        #expect(session.summary.utf8.elementsEqual(summary.utf8))
+        #expect(element("Review and Post…", in: window) != nil)
+        #expect(await provider.mutations.isEmpty)
+        session.refresh()
+        await session.readTask?.value
+        #expect(session.drafts == before)
+        #expect(session.drafts.map { Data($0.body.utf8) } == beforeBodies)
+        #expect(await provider.mutations.isEmpty)
+        session.selectRequest(2462)
+        await session.readTask?.value
+        #expect(session.drafts == [other])
+    }
+
+    @Test func postedGitLabReviewRemainsVisibleAfterSwitchingToDiff() async throws {
+        let provider = DebugHostedReviewFixture()
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let window = fixture.window
+        let revision = try #require(fixture.session.snapshot?.revision)
+        let drafts = fixture.session.drafts
+        try #require(press("Review", in: window))
+        try #require(press("Review and Post…", in: window))
+        try #require(await waitUntil("the comment confirmation attaching") { window.attachedSheet != nil })
+        try #require(press("Post Review", in: try #require(window.attachedSheet)))
+        try #require(await waitUntil("the confirmed review finishing") {
+            window.attachedSheet == nil && !fixture.session.isWriting && fixture.session.submission?.feedbackPublished == true
+        })
+        let staticText: Set<NSAccessibility.Role> = [.staticText]
+        #expect(elements("Review feedback posted.", in: window, roles: staticText).count == 1)
+        try #require(press("Diff", in: window))
+        #expect(elements("Review feedback posted.", in: window, roles: staticText).count == 1)
+        #expect(element("Review Recovery", in: window) == nil)
+        #expect(fixture.session.drafts.isEmpty)
+        #expect(await provider.mutations == [.submit(revision: revision, drafts: drafts, summary: "", verdict: .comment)])
+    }
+
+    @Test func reviewPutsPostingBeforeTheRequestDraftCards() async throws {
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: DebugHostedReviewFixture())
+        defer { fixture.close() }
+        let window = fixture.window
+        try #require(press("Review", in: window))
+        let post = try #require(element("Review and Post…", in: window))
+        let draft = try #require(elements("Please update the rollout notes.", in: window, roles: [.staticText]).first)
+        let postFrame = try #require(post.accessibilityFrame?())
+        let draftFrame = try #require(draft.accessibilityFrame?())
+        #expect(postFrame.midY > draftFrame.midY)
+    }
+
+    @Test func aRefusedInlineReplyLeavesTheExactEditAndDoesNotSwitchPanes() async throws {
+        let client = Client(supportsSummary: true, includesInlineThread: true)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        await client.holdRefusedWrite()
+        defer { await client.releaseWrite() }
+        try await postInlineReply(" Keep after refusal. ", in: window)
+        let sheet = try #require(window.attachedSheet)
+        await client.releaseWrite()
+        try #require(await waitUntil("the definite reply refusal") {
+            !fixture.session.isWriting && fixture.session.presentedIssue == .review(.permissionDenied)
+        })
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: sheet.contentView))
+        #expect(window.attachedSheet === sheet)
+        #expect(editor.string.utf8.elementsEqual(" Keep after refusal. ".utf8))
+        #expect(fixture.session.replyRecoveries.isEmpty)
+        #expect(await client.writes == [.init(operation: .reply(" Keep after refusal. "), target: .gitHub(rootCommentID: 27))])
+        try #require(press("Cancel", in: sheet))
+        try #require(await waitUntil("the explicit discard confirmation") { sheet.attachedSheet != nil })
+        try #require(nativeButton("Discard Reply", in: sheet.attachedSheet?.contentView)).performClick(nil)
+        try #require(await waitUntil("the inline reply composer closing") { window.attachedSheet == nil })
+        #expect(element("Review and Post…", in: window) == nil)
+        #expect(element("Reply", in: window) != nil)
+        #expect(element("Review Recovery", in: window) == nil)
+    }
+
     @Test func resizingKeepsTheSummaryEditorAndItsMarkedText() async throws {
         let fixture = try await Fixture(size: NSSize(width: 1_200, height: 760), client: Client(supportsSummary: true))
         defer { fixture.close() }
@@ -919,6 +1139,19 @@ struct HostedThreadViewTests {
         try #require(press(marker, in: window))
     }
 
+    private func postInlineReply(_ body: String, in window: NSWindow) async throws {
+        try openInlineThread(in: window)
+        try #require(press("Reply", in: window))
+        try #require(await waitUntil("the inline reply editor gaining focus") {
+            window.attachedSheet?.firstResponder is HostedFeedbackTextView
+        })
+        let sheet = try #require(window.attachedSheet)
+        let editor = try #require(sheet.firstResponder as? HostedFeedbackTextView)
+        editor.insertText(body, replacementRange: editor.selectedRange())
+        try #require(await waitUntil("Post Reply enabling") { element("Post Reply", in: sheet)?.isAccessibilityEnabled?() == true })
+        try #require(press("Post Reply", in: sheet))
+    }
+
     private func settleFocus(in window: NSWindow) async {
         // SwiftUI first registers the targets from the new layout, then applies the focus request.
         for _ in 0..<4 {
@@ -1003,7 +1236,8 @@ struct HostedThreadViewTests {
             window.appearance = NSAppearance(named: .aqua)
             window.animationBehavior = .none
             window.alphaValue = 0
-            window.contentView = NSHostingView(rootView: HostedReviewView(session: session, bannerHeight: 0).environment(store))
+            window.contentView = NSHostingView(rootView: HostedReviewView(session: session, bannerHeight: 0)
+                .environment(store).environment(\.openURL, OpenURLAction { _ in .handled }))
             window.makeKeyAndOrderFront(nil)
         }
 
@@ -1024,6 +1258,8 @@ struct HostedThreadViewTests {
         private let revision = HostedRevision(base: "base", head: "head", start: nil)
         private var resolved = false
         private var nextSnapshotFails = false
+        private var nextThreadWriteAmbiguous = false
+        private var snapshotFailsAfterThreadWrite = false
         private var refusesWrite = false
         private var holdsWrite = false
         private var heldWrite: CheckedContinuation<Void, Never>?
@@ -1047,8 +1283,12 @@ struct HostedThreadViewTests {
         }
 
         func identity() async throws -> HostedIdentity { Self.account }
-        func openRequests(in project: HostedProject) async throws -> [HostedRequest] { [request(in: project)] }
+        func openRequests(in project: HostedProject) async throws -> [HostedRequest] {
+            [request(in: project, number: 1)]
+        }
         func failNextSnapshot() { nextSnapshotFails = true }
+        func failSnapshotAfterThreadWrite() { snapshotFailsAfterThreadWrite = true }
+        func makeNextThreadWriteAmbiguous() { nextThreadWriteAmbiguous = true }
         func holdRead() { holdsRead = true }
         func releaseRead() {
             holdsRead = false
@@ -1103,7 +1343,7 @@ struct HostedThreadViewTests {
             let files = supportsSummary ? filePaths.map {
                 HostedFile(oldPath: $0, newPath: $0, kind: .modified, patch: "@@ -1 +1 @@\n-old\n+new")
             } : []
-            return HostedReviewSnapshot(request: request(in: project), revision: revision, files: files, discussions: notes,
+            return HostedReviewSnapshot(request: request(in: project, number: number), revision: revision, files: files, discussions: notes,
                 verdicts: [.comment], filesIncomplete: false, supportsSummary: supportsSummary, threadActions: threadActions)
         }
 
@@ -1111,6 +1351,14 @@ struct HostedThreadViewTests {
             writes.append(.init(operation: operation, target: actions.target.id))
             if holdsWrite { await withCheckedContinuation { heldWrite = $0 } }
             if refusesWrite { throw HostedReviewError.permissionDenied }
+            if nextThreadWriteAmbiguous {
+                nextThreadWriteAmbiguous = false
+                throw HostedReviewError.ambiguous
+            }
+            if snapshotFailsAfterThreadWrite {
+                snapshotFailsAfterThreadWrite = false
+                nextSnapshotFails = true
+            }
             if case .setResolved(let value) = operation { resolved = value }
         }
 
@@ -1119,8 +1367,8 @@ struct HostedThreadViewTests {
             throw HostedReviewError.unsupported
         }
 
-        private func request(in project: HostedProject) -> HostedRequest {
-            HostedRequest(number: 1, title: "Fixture review", author: "Fixture", sourceBranch: "feature",
+        private func request(in project: HostedProject, number: Int) -> HostedRequest {
+            HostedRequest(number: number, title: number == 1 ? "Fixture review" : "Separate review", author: "Fixture", sourceBranch: "feature",
                           targetBranch: "main", isDraft: false, isOpen: true, webURL: project.baseURL)
         }
     }

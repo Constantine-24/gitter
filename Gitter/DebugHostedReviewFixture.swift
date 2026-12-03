@@ -27,6 +27,9 @@ actor DebugHostedReviewFixture: HostedReviewClient {
     private static let request = HostedRequest(number: requestNumber, title: "Harden route policy",
         author: "Maya Chen", sourceBranch: "route-policy", targetBranch: "main", isDraft: false, isOpen: true,
         webURL: baseURL.appending(path: "platform/router/-/merge_requests/2461"))
+    private static let otherRequest = HostedRequest(number: 2462, title: "Separate review",
+        author: "Noor Malik", sourceBranch: "different-change", targetBranch: "main", isDraft: false, isOpen: true,
+        webURL: baseURL.appending(path: "platform/router/-/merge_requests/2462"))
 
     private static let files: [HostedFile] = [
         modified(policy), modified("services/router/rules/policy.swift"),
@@ -53,6 +56,7 @@ actor DebugHostedReviewFixture: HostedReviewClient {
     private var revision = initial
     private var resolved: [Int: Bool] = [3: true]
     private var replies: [Int: [String]] = [:]
+    private let otherRequestDraft: HostedDraft?
     private var nextDraftID = 5
     private var remoteDrafts = [
         HostedDraft(id: "1", body: "Can we add coverage for an inherited route?", anchor: anchor(policy), revision: initial),
@@ -61,6 +65,10 @@ actor DebugHostedReviewFixture: HostedReviewClient {
         HostedDraft(id: "4", body: "Please update the rollout notes.", anchor: nil, revision: nil)
     ]
     private(set) var mutations: [Mutation] = []
+
+    init(otherRequestDraft: HostedDraft? = nil) {
+        self.otherRequestDraft = otherRequestDraft
+    }
 
     @MainActor
     func services(in directory: URL) -> HostedReviewServices {
@@ -76,10 +84,14 @@ actor DebugHostedReviewFixture: HostedReviewClient {
 
     func openRequests(in project: HostedProject) async throws -> [HostedRequest] {
         try check(project, Self.requestNumber)
-        return [Self.request]
+        return otherRequestDraft == nil ? [Self.request] : [Self.request, Self.otherRequest]
     }
 
     func snapshot(in project: HostedProject, number: Int) async throws -> HostedReviewSnapshot {
+        if project == Self.project, number == Self.otherRequest.number, otherRequestDraft != nil {
+            return HostedReviewSnapshot(request: Self.otherRequest, revision: Self.initial, files: [],
+                discussions: [], verdicts: [.comment], filesIncomplete: false)
+        }
         try check(project, number)
         var discussions: [HostedDiscussion] = []
         var actions: [String: HostedThreadActions] = [:]
@@ -118,6 +130,9 @@ actor DebugHostedReviewFixture: HostedReviewClient {
     }
 
     func pendingDrafts(in project: HostedProject, number: Int) async throws -> [HostedDraft] {
+        if project == Self.project, number == Self.otherRequest.number, let otherRequestDraft {
+            return [otherRequestDraft]
+        }
         try check(project, number)
         return remoteDrafts
     }

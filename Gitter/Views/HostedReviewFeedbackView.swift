@@ -6,82 +6,47 @@ struct HostedReviewFeedbackView: View {
     let feedback: HostedReviewInlineFeedback
     let draftActions: HostedReviewDraftActions
     var isPaneVisible = true
-
-    @State private var discardingRecovery = false
+    var recoveryNavigation: UUID?
+    @FocusState private var recoveryFocused: Bool
+    @AccessibilityFocusState private var recoveryAccessibilityFocused: Bool
+    private enum ScrollTarget { case recovery }
 
     private var browserURL: URL? { draftActions.browserURL }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                results
-                drafts
-                Divider()
-                review
-                Divider()
-                discussions
-                if !feedback.unavailableThreads.isEmpty || !feedback.unavailableDrafts.isEmpty {
-                    Divider()
-                    unavailableFeedback
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .alert(HostedReviewWording.discardRecoveryPrompt, isPresented: $discardingRecovery) {
-            Button(HostedReviewWording.discardRecoveryDrafts, role: .destructive) { session.clearRecoveryDrafts() }
-            Button(HostedReviewWording.cancel, role: .cancel) {}
-        }
-    }
-
-    @ViewBuilder private var results: some View {
-        if let outcome = session.submission {
-            VStack(alignment: .leading, spacing: 6) {
-                if let message = outcome.message {
-                    Text(verbatim: message)
-                } else if outcome.feedbackPublished {
-                    Text(outcome.verdictApplied ? HostedReviewWording.feedbackPublished : HostedReviewWording.feedbackOnly)
-                } else {
-                    Text(outcome.verdictApplied ? HostedReviewWording.verdictApplied : HostedReviewWording.reviewUnconfirmed)
-                }
-                if !outcome.verdictApplied, let browserURL {
-                    Link(HostedReviewWording.openInBrowser, destination: browserURL)
-                }
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary, in: .rect(cornerRadius: 6))
-        }
-        if session.canRetryApproval {
-            Button(HostedReviewWording.retryApproval) { session.prepareSubmission(approvalOnly: true) }
-        }
-        HostedReviewThreadResults(session: session, browserURL: browserURL)
-        if !session.recoveryDrafts.isEmpty {
-            DisclosureGroup(HostedReviewWording.recoveryDrafts) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(HostedReviewWording.recoveryDraftExplanation).font(.callout).foregroundStyle(.secondary)
-                    ForEach(Array(session.recoveryDrafts.enumerated()), id: \.offset) { entry in
-                        recoveryDraft(entry.element)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if HostedReviewRecoveryView.isAvailable(for: session) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(HostedReviewWording.recoveryHeading)
+                                .font(.headline)
+                                .accessibilityAddTraits(.isHeader)
+                                .focusable()
+                                .focused($recoveryFocused)
+                                .accessibilityFocused($recoveryAccessibilityFocused)
+                            HostedReviewRecoveryView(session: session, draftActions: draftActions)
+                        }
+                        .id(ScrollTarget.recovery)
                     }
-                    Button(HostedReviewWording.discardRecoveryDrafts, role: .destructive) { discardingRecovery = true }
-                        .disabled(session.needsReconciliation || session.isReading)
+                    review
+                    Divider()
+                    drafts
+                    Divider()
+                    discussions
+                    if !feedback.unavailableThreads.isEmpty || !feedback.unavailableDrafts.isEmpty {
+                        Divider()
+                        unavailableFeedback
+                    }
                 }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }
-    }
-
-    private func recoveryDraft(_ draft: HostedDraft) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HostedDraftText(draft: draft)
-            if draft.requiresBrowser != true {
-                let copy = HostedDraft(id: "", body: draft.body, anchor: draft.anchor, revision: draft.revision)
-                if session.canKeepDraftAnchor(draft) {
-                    Button(HostedReviewWording.useRecoveryCopy) { draftActions.edit(copy) }
-                        .disabled(!session.canEdit)
-                } else {
-                    Button(HostedReviewWording.moveRecoveryCopy) { draftActions.move(copy) }
-                        .disabled(!session.canEdit)
-                }
+            .onChange(of: recoveryNavigation) {
+                guard recoveryNavigation != nil, isPaneVisible else { return }
+                proxy.scrollTo(ScrollTarget.recovery, anchor: .top)
+                recoveryFocused = true
+                recoveryAccessibilityFocused = true
             }
         }
     }
@@ -407,6 +372,64 @@ struct HostedDiscussionCard: View {
     }
 }
 
+struct HostedReviewRecoveryView: View {
+    let session: HostedReviewSession
+    let draftActions: HostedReviewDraftActions
+    @State private var discardingRecovery = false
+
+    static func isAvailable(for session: HostedReviewSession) -> Bool {
+        session.needsReconciliation || !session.replyRecoveries.isEmpty || !session.recoveryDrafts.isEmpty
+            || session.canRetryApproval || session.submission?.message != nil || session.submission?.verdictApplied == false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let message = session.submission?.message {
+                Text(verbatim: message)
+            }
+            if session.submission?.verdictApplied == false, !session.needsReconciliation, let url = draftActions.browserURL {
+                Link(HostedReviewWording.openInBrowser, destination: url)
+            }
+            if session.canRetryApproval {
+                Button(HostedReviewWording.retryApproval) { session.prepareSubmission(approvalOnly: true) }
+            }
+            HostedReviewThreadResults(session: session, browserURL: draftActions.browserURL)
+            if !session.recoveryDrafts.isEmpty {
+                DisclosureGroup(HostedReviewWording.recoveryDrafts) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(HostedReviewWording.recoveryDraftExplanation).font(.callout).foregroundStyle(.secondary)
+                        ForEach(Array(session.recoveryDrafts.enumerated()), id: \.offset) { entry in
+                            recoveryDraft(entry.element)
+                        }
+                        Button(HostedReviewWording.discardRecoveryDrafts, role: .destructive) { discardingRecovery = true }
+                            .disabled(session.needsReconciliation || session.isReading)
+                    }
+                }
+            }
+        }
+        .alert(HostedReviewWording.discardRecoveryPrompt, isPresented: $discardingRecovery) {
+            Button(HostedReviewWording.discardRecoveryDrafts, role: .destructive) { session.clearRecoveryDrafts() }
+            Button(HostedReviewWording.cancel, role: .cancel) {}
+        }
+    }
+
+    private func recoveryDraft(_ draft: HostedDraft) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HostedDraftText(draft: draft)
+            if draft.requiresBrowser != true {
+                let copy = HostedDraft(id: "", body: draft.body, anchor: draft.anchor, revision: draft.revision)
+                if session.canKeepDraftAnchor(draft) {
+                    Button(HostedReviewWording.useRecoveryCopy) { draftActions.edit(copy) }
+                        .disabled(!session.canEdit)
+                } else {
+                    Button(HostedReviewWording.moveRecoveryCopy) { draftActions.move(copy) }
+                        .disabled(!session.canEdit)
+                }
+            }
+        }
+    }
+}
+
 struct HostedReviewThreadResults: View {
     let session: HostedReviewSession
     let browserURL: URL?
@@ -415,12 +438,6 @@ struct HostedReviewThreadResults: View {
 
     var body: some View {
         Group {
-            if let outcome = session.threadOutcome {
-                Label(HostedReviewWording.threadOutcome(outcome), systemImage: "checkmark.circle")
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary, in: .rect(cornerRadius: 6))
-            }
             if session.needsReconciliation {
                 VStack(alignment: .leading, spacing: 6) {
                     if let attempt = session.resolutionAttempt {

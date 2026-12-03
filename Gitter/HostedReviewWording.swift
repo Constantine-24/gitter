@@ -128,6 +128,10 @@ enum HostedReviewWording {
     static let verdictApplied = "Review verdict recorded."
     static let feedbackOnly = "Feedback posted. Approval still needs attention."
     static let reviewUnconfirmed = "The provider could not confirm the review result."
+    static let writeUnconfirmed = "Write outcome unconfirmed."
+    static let reviewNeedsAttention = "Review needs attention."
+    static let reviewRecovery = "Review Recovery"
+    static let recoveryHeading = "Recovery"
     static let noProject = "No GitHub or connected GitLab project matches this repository’s remotes. For a self-managed GitLab instance, add its HTTPS address in Settings."
     static let noConnection = "Connect an account for this project in Settings."
     static let chooseAnotherProject = "The selected project is no longer available. Choose another project in the sidebar."
@@ -202,6 +206,13 @@ enum HostedReviewWording {
         case .resolved: "Discussion resolved."
         case .reopened: "Discussion reopened."
         }
+    }
+
+    static func submissionStatus(_ outcome: HostedSubmission) -> String {
+        if outcome.requiresReconciliation { return writeUnconfirmed }
+        if outcome.message != nil { return reviewNeedsAttention }
+        if outcome.feedbackPublished { return outcome.verdictApplied ? feedbackPublished : feedbackOnly }
+        return outcome.verdictApplied ? verdictApplied : reviewUnconfirmed
     }
 
     static func requestLinkHint(_ project: HostedProject) -> String {
