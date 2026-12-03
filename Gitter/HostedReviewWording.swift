@@ -231,6 +231,17 @@ enum HostedReviewWording {
         return "\(discussionCount), \(draftCount)"
     }
 
+    static func fileFeedbackDetails(_ cues: HostedReviewInlineFeedback.Cues) -> String {
+        let unresolved = "\(cues.unresolved) unresolved \(cues.unresolved == 1 ? "discussion" : "discussions")"
+        let unknown = "\(cues.unknown) \(cues.unknown == 1 ? "discussion" : "discussions") with unknown status"
+        let drafts = "\(cues.drafts) \(cues.drafts == 1 ? "draft" : "drafts")"
+        return [
+            cues.unresolved > 0 ? unresolved : nil,
+            cues.unknown > 0 ? unknown : nil,
+            cues.drafts > 0 ? drafts : nil
+        ].compactMap { $0 }.joined(separator: ", ")
+    }
+
     static func inlineFeedbackLabel(isExpanded: Bool, oldLine: Int?, newLine: Int?) -> String {
         let title = isExpanded ? "Hide Inline Feedback" : "Show Inline Feedback"
         guard let line = lineLocation(old: oldLine, new: newLine) else { return title }

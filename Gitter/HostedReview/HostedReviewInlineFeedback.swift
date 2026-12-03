@@ -3,7 +3,7 @@ import GitCore
 
 /// Feedback for one loaded revision and its saved drafts. Off-diff entries stay available in the review pane.
 struct HostedReviewInlineFeedback {
-    struct Thread: Identifiable {
+    struct Thread: Identifiable, Equatable {
         let root: HostedDiscussion
         let notes: [HostedDiscussion]
         let actions: HostedThreadActions?
@@ -16,7 +16,7 @@ struct HostedReviewInlineFeedback {
         let newLine: Int?
     }
 
-    struct Row {
+    struct Row: Equatable {
         let id: RowID
         fileprivate(set) var threads: [Thread] = []
         fileprivate(set) var drafts: [HostedDraft] = []
@@ -26,8 +26,16 @@ struct HostedReviewInlineFeedback {
     struct File {
         fileprivate(set) var rows: [DiffLine.ID: Row] = [:]
         fileprivate(set) var threadCount = 0
-        fileprivate(set) var draftCount = 0
+        fileprivate(set) var cues = Cues()
+        var draftCount: Int { cues.drafts }
         var count: Int { threadCount + draftCount }
+    }
+
+    struct Cues {
+        fileprivate(set) var unresolved = 0
+        fileprivate(set) var unknown = 0
+        fileprivate(set) var drafts = 0
+        var isEmpty: Bool { unresolved == 0 && unknown == 0 && drafts == 0 }
     }
 
     private(set) var files: [Data: File] = [:]
@@ -57,6 +65,11 @@ struct HostedReviewInlineFeedback {
                 files[placement.row.path, default: File()].rows[placement.line, default: Row(id: placement.row)]
                     .threads.append(thread)
                 files[placement.row.path]?.threadCount += 1
+                switch thread.actions?.resolution?.isResolved {
+                case false?: files[placement.row.path]?.cues.unresolved += 1
+                case nil: files[placement.row.path]?.cues.unknown += 1
+                case true?: break
+                }
             } else if thread.root.hasDiffLocation {
                 unavailableThreads.append(thread)
             } else {
@@ -67,7 +80,7 @@ struct HostedReviewInlineFeedback {
             if let placement = location.flatMap({ placements[$0] }) {
                 files[placement.row.path, default: File()].rows[placement.line, default: Row(id: placement.row)]
                     .drafts.append(draft)
-                files[placement.row.path]?.draftCount += 1
+                files[placement.row.path]?.cues.drafts += 1
             } else if draft.anchor != nil || draft.requiresBrowser == true {
                 unavailableDrafts.append(draft)
             } else {

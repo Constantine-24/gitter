@@ -7,6 +7,217 @@ import Testing
 
 @MainActor @Suite(.serialized, .leavesTheRealDefaultsAlone, .timeLimit(.minutes(10)))
 struct HostedThreadViewTests {
+    @Test func clickingTheSelectedLeafOpensDiff() async throws {
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: Client(supportsSummary: true))
+        defer { fixture.close() }
+        let window = fixture.window
+        let selected = try #require(fixture.session.selectedPath)
+        try #require(press("Review", in: window))
+        _ = try #require(element("Review and Post…", in: window))
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows == 2 }))
+        try #require(rail.selectedRow >= 0)
+        try clickRow(rail.selectedRow, in: rail, window: window)
+        await Task.yield()
+        #expect(element("Review and Post…", in: window) == nil)
+        #expect(fixture.session.selectedPath == selected)
+    }
+
+    @Test func aFolderToggleKeepsReviewAndTheSelectedFile() async throws {
+        let paths = ["left/policy.swift", "right/policy.swift"]
+        let client = Client(supportsSummary: true, filePaths: paths)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows == 4 }))
+        try #require(press("Review", in: window))
+        let secondFolder = try #require(rail.rowView(atRow: 2, makeIfNecessary: false))
+        let disclosure = try #require(accessibilityDescendants(of: secondFolder).first {
+            $0.accessibilityRole?() == .disclosureTriangle
+        })
+        try click(disclosure, in: window)
+        try #require(await waitUntil("the native folder collapsing") { rail.numberOfRows == 3 })
+        try #require(element("Review and Post…", in: window) != nil)
+        #expect(fixture.session.selectedPath == Data(paths[0].utf8))
+    }
+
+    @Test func clickingASameNamedLeafUsesItsFullPath() async throws {
+        let paths = ["left/policy.swift", "right/policy.swift"]
+        let client = Client(supportsSummary: true, filePaths: paths)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows == 4 }))
+        try #require(press("Review", in: window))
+        try #require(fixture.session.selectedPath == Data(paths[0].utf8))
+        let revealed = try #require(rail.rowView(atRow: 3, makeIfNecessary: false))
+        let leaf = try #require(accessibilityDescendants(of: revealed).first { $0.accessibilityLabel?() == paths[1] })
+        try click(leaf, in: window)
+        await Task.yield()
+        #expect(fixture.session.selectedPath == Data(paths[1].utf8))
+        #expect(element("Review and Post…", in: window) == nil)
+    }
+
+    @Test func returnActivatesTheSelectedLeafAfterProgrammaticSelection() async throws {
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: Client(supportsSummary: true))
+        defer { fixture.close() }
+        let window = fixture.window
+        try #require(press("Review", in: window))
+        fixture.session.selectPath(Data("Rules.swift".utf8))
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        await Task.yield()
+        try #require(element("Review and Post…", in: window) != nil)
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows == 2 }))
+        try #require(window.makeFirstResponder(rail) && window.firstResponder === rail)
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        window.sendEvent(key)
+        await Task.yield()
+        #expect(element("Review and Post…", in: window) == nil)
+        #expect(fixture.session.selectedPath == Data("Rules.swift".utf8))
+    }
+
+    @Test func movingAStaleDraftOpensDiffAndSavesOnlyAfterChoosingALine() async throws {
+        let provider = DebugHostedReviewFixture()
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let window = fixture.window
+        await provider.advanceRevision()
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        let before = try #require(fixture.session.drafts.first)
+        try #require(press("Review", in: window))
+        try #require(press("Outside Current Diff", in: window, prefix: true))
+        try #require(press("Move to Current Diff…", in: window))
+        await Task.yield()
+        let instruction = elements("Choose a comment button on the line where this draft should move.",
+            in: window, roles: [.staticText])
+        try #require(!instruction.isEmpty)
+        #expect(element("Move to Current Diff…", in: window) == nil)
+        #expect(fixture.session.drafts.first == before)
+        try #require(press("Comment on new line 60", in: window))
+        #expect(fixture.session.drafts.first == before)
+        #expect(await provider.mutations.isEmpty)
+        try #require(await waitUntil("the editor attaching for the explicitly chosen line") { window.attachedSheet != nil })
+        let sheet = try #require(window.attachedSheet)
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: sheet.contentView))
+        try #require(editor.string == before.body)
+        try #require(press("Save Draft", in: sheet))
+        try #require(await waitUntil("the explicit reanchor save finishing") { !fixture.session.isDraftEditorOpen })
+        let expected = HostedLineAnchor(oldPath: DebugHostedReviewFixture.policy, newPath: DebugHostedReviewFixture.policy,
+            oldLine: 60, newLine: 60)
+        #expect(await provider.mutations == [.save(.init(id: before.id, body: before.body, anchor: expected,
+            revision: fixture.session.snapshot?.revision))])
+    }
+
+    @Test func railAnnouncesDistinctCurrentFeedbackCounts() async throws {
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: DebugHostedReviewFixture())
+        defer { fixture.close() }
+        let window = fixture.window
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows > 1 }))
+        let selected = try #require(rail.rowView(atRow: rail.selectedRow, makeIfNecessary: false))
+        let candidates = accessibilityDescendants(of: selected)
+        let cues = candidates.filter { $0.accessibilityLabel?() == DebugHostedReviewFixture.policy }
+        let values = cues.compactMap { node in
+            let value: (() -> String?)? = node.accessibilityValue
+            return value?()
+        }
+        #expect(values.contains { $0.contains("1 unresolved discussion") &&
+            $0.contains("1 discussion with unknown status") && $0.contains("2 drafts") })
+    }
+
+    @Test(.timeLimit(.minutes(1))) func theSecondSameLineReplyRecoversKeyboardFocusAfterRefresh() async throws {
+        let provider = DebugHostedReviewFixture()
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let window = fixture.window
+        let marker = HostedReviewWording.inlineFeedbackLabel(isExpanded: false, oldLine: nil, newLine: 78)
+        try #require(press(marker, in: window))
+        let replies = elements("Reply", in: window)
+        try #require(replies.count == 2)
+        try focus(try #require(replies.last))
+        try click(try #require(element("Review", in: window)), in: window)
+        let actions = try #require(fixture.session.snapshot?.threadActions["2"])
+        try await provider.mutateThread(.reply("A refreshed fixture note."), on: actions,
+            accountID: DebugHostedReviewFixture.account.id)
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        try #require(press("Diff", in: window))
+        try #require(await waitUntil("a Reply regaining native keyboard focus") {
+            elements("Reply", in: window).contains { $0.isAccessibilityFocused?() == true }
+        })
+        let restored = elements("Reply", in: window)
+        try #require(restored.count == 2)
+        #expect(restored[0].isAccessibilityFocused?() != true)
+        #expect(restored[1].isAccessibilityFocused?() == true)
+
+        try #require(press("Review", in: window))
+        await provider.advanceRevision()
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        try #require(press("Diff", in: window))
+        try #require(await waitUntil("fallback focus after a revision change") {
+            element("Diff", in: window)?.isAccessibilityFocused?() == true
+        })
+        #expect(elements("Reply", in: window).isEmpty)
+        let diff = try #require(diffScroll(in: window))
+        #expect(abs(diff.contentView.bounds.minY - diff.contentView.documentRect.minY) < 10)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func ordinaryDiffRowRecoversItsPositionAfterTheHiddenViewportMoves() async throws {
+        let provider = DebugHostedReviewFixture()
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let window = fixture.window
+        let diff = try #require(diffScroll(in: window))
+        try focus(try #require(element("Comment on new line 60", in: window)))
+        await Task.yield()
+        try #require(press("Review", in: window))
+        try #require(press("Diff", in: window))
+        try #require(await waitUntil("the original code control regaining keyboard focus") {
+            element("Comment on new line 60", in: window)?.isAccessibilityFocused?() == true
+        })
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows > 1 }))
+        try #require(window.makeFirstResponder(rail) && window.firstResponder === rail)
+        let clip = diff.contentView
+        let end = clip.isFlipped ? clip.documentRect.maxY - clip.bounds.height : clip.documentRect.minY
+        let start = clip.isFlipped ? clip.documentRect.minY : clip.documentRect.maxY - clip.bounds.height
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: end))
+        diff.reflectScrolledClipView(clip)
+        try #require(await waitUntil("the lower diff lines appearing in the native scroll viewport") {
+            guard let frame = element("Comment on new line 103", in: window)?.accessibilityFrame?() else { return false }
+            let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+            return clip.bounds.contains(clip.convert(point, from: nil))
+        })
+        window.contentView?.layoutSubtreeIfNeeded()
+        let previous = clip.bounds.minY
+        try #require(abs(previous - start) > 100)
+        try #require(press("Review", in: window))
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: start))
+        diff.reflectScrolledClipView(clip)
+        await Task.yield()
+        try #require(abs(clip.bounds.minY - start) < 10)
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        try #require(press("Diff", in: window))
+        await Task.yield()
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(abs(clip.bounds.minY - previous) < 30)
+    }
+
     @Test func compactPaneSwitchKeepsTheRailAndExcludesTheHiddenEditor() async throws {
         let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: Client(supportsSummary: true))
         defer { fixture.close() }
@@ -218,11 +429,9 @@ struct HostedThreadViewTests {
 
         editor.insertText("保持", replacementRange: marked)
         try #require(!fixture.session.hasUnsettledSummary)
-        files.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        try #require(await waitUntil("the settled editor hiding after file selection") {
-            element("Review and Post…", in: window) == nil && !editor.acceptsFirstResponder
-        })
-        files.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        try clickRow(1, in: files, window: window)
+        await Task.yield()
+        #expect(element("Review and Post…", in: window) == nil && !editor.acceptsFirstResponder)
         #expect(fixture.session.selectedFile?.displayPath == "Rules.swift")
         #expect(fixture.session.summary == "保持")
         #expect(await fixture.client.writes.isEmpty)
@@ -534,6 +743,44 @@ struct HostedThreadViewTests {
         return view?.subviews.lazy.compactMap { nativeButton(title, in: $0) }.first
     }
 
+    private func accessibilityDescendants(of node: AnyObject) -> [AnyObject] {
+        [node] + (node.accessibilityChildren?() ?? []).flatMap { accessibilityDescendants(of: $0 as AnyObject) }
+    }
+
+    private func diffScroll(in window: NSWindow) -> NSScrollView? {
+        let split = nativeView(NSSplitView.self, in: window.contentView)
+        return nativeView(NSScrollView.self, in: split?.arrangedSubviews.last, matching: {
+            $0.contentView.documentRect.height > $0.contentView.bounds.height
+                && !$0.isHiddenOrHasHiddenAncestor && $0.enclosingScrollView == nil
+        })
+    }
+
+    private func click(_ element: AnyObject, in window: NSWindow) throws {
+        let frame = try #require(element.accessibilityFrame?())
+        try clickPoint(window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY)), in: window)
+    }
+
+    private func focus(_ element: AnyObject) throws {
+        let setFocus: ((Bool) -> Void)? = element.setAccessibilityFocused
+        let setFocused = try #require(setFocus)
+        setFocused(true)
+        try #require(element.isAccessibilityFocused?() == true)
+    }
+
+    private func clickRow(_ row: Int, in table: NSTableView, window: NSWindow) throws {
+        let frame = table.rect(ofRow: row)
+        try clickPoint(table.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil), in: window)
+    }
+
+    private func clickPoint(_ point: NSPoint, in window: NSWindow) throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
+    }
+
     private func nativeView<View: NSView>(_ type: View.Type, in view: NSView?,
                                           matching predicate: (View) -> Bool = { _ in true }) -> View? {
         if let match = view as? View, predicate(match) { return match }
@@ -621,10 +868,13 @@ struct HostedThreadViewTests {
 
         private let supportsSummary: Bool
         private let extraRequestDiscussions: Int
+        private let filePaths: [String]
 
-        init(supportsSummary: Bool = false, extraRequestDiscussions: Int = 0) {
+        init(supportsSummary: Bool = false, extraRequestDiscussions: Int = 0,
+             filePaths: [String] = ["Policy.swift", "Rules.swift"]) {
             self.supportsSummary = supportsSummary
             self.extraRequestDiscussions = extraRequestDiscussions
+            self.filePaths = filePaths
         }
 
         func identity() async throws -> HostedIdentity { Self.account }
@@ -657,7 +907,7 @@ struct HostedThreadViewTests {
             }
             let actions = HostedThreadActions(target: .init(project: project, number: number, id: .gitHub(rootCommentID: 17)),
                 resolution: .init(gitHubThreadID: "fixture-thread", isResolved: resolved, canResolve: !resolved, canReopen: resolved))
-            let files = supportsSummary ? ["Policy.swift", "Rules.swift"].map {
+            let files = supportsSummary ? filePaths.map {
                 HostedFile(oldPath: $0, newPath: $0, kind: .modified, patch: "@@ -1 +1 @@\n-old\n+new")
             } : []
             return HostedReviewSnapshot(request: request(in: project), revision: revision, files: files, discussions: notes,

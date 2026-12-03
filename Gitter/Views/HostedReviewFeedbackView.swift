@@ -265,6 +265,7 @@ struct HostedSavedDraftCard: View {
     var location: String? = nil
     var needsMove = false
     let actions: HostedReviewDraftActions
+    var rowFocus: HostedReviewDiffRowFocus? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -279,6 +280,7 @@ struct HostedSavedDraftCard: View {
                 Text(HostedReviewWording.browserDraft).font(.callout).foregroundStyle(.secondary)
                 if let browserURL = actions.browserURL {
                     Link(HostedReviewWording.openInBrowser, destination: browserURL)
+                        .hostedDiffFocus(.draftLink(draft.id), in: rowFocus)
                 }
             } else {
                 if needsMove {
@@ -289,8 +291,10 @@ struct HostedSavedDraftCard: View {
                         Button(HostedReviewWording.reanchor) { actions.move(draft) }
                     } else {
                         Button(HostedReviewWording.editDraft) { actions.edit(draft) }
+                            .hostedDiffFocus(.editDraft(draft.id), in: rowFocus, enabled: actions.canEdit)
                     }
                     Button(HostedReviewWording.deleteDraft, role: .destructive) { actions.remove(draft) }
+                        .hostedDiffFocus(.deleteDraft(draft.id), in: rowFocus, enabled: actions.canEdit)
                 }
                 .disabled(!actions.canEdit)
                 .controlSize(.small)
@@ -307,6 +311,7 @@ struct HostedDiscussionCard: View {
     var location: String? = nil
     let session: HostedReviewSession
     let browserURL: URL?
+    var rowFocus: HostedReviewDiffRowFocus? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -343,15 +348,19 @@ struct HostedDiscussionCard: View {
             if let actions {
                 Button(HostedReviewWording.reply) { session.beginThreadReply(to: actions) }
                     .disabled(!session.canReply(to: actions))
+                    .hostedDiffFocus(.reply(thread.id), in: rowFocus, enabled: session.canReply(to: actions))
                 if offersResolution {
                     Button(desired ? HostedReviewWording.resolveDiscussion : HostedReviewWording.reopenDiscussion) {
                         Task { await session.setThreadResolved(desired, on: actions) }
                     }
                     .disabled(!session.canSetThreadResolved(desired, on: actions))
+                    .hostedDiffFocus(.resolution(thread.id, desired), in: rowFocus,
+                        enabled: session.canSetThreadResolved(desired, on: actions))
                 }
             }
             if !offersResolution, let browserURL {
                 Link(HostedReviewWording.openInBrowser, destination: browserURL).font(.caption)
+                    .hostedDiffFocus(.discussionLink(thread.id), in: rowFocus)
             }
         }
         .controlSize(.small)

@@ -5,10 +5,11 @@ import SwiftUI
 struct HostedReviewView: View {
     @Environment(RepositoryStore.self) private var store
     @State private var disclosure = WorkingCopyReviewDisclosure()
+    @State private var railSelection: Data?
     @State private var draftEditor: HostedDraftEditor.Context?
     @State private var reanchoring: HostedDraft?
     @State private var deletion: HostedDraft?
-    @State private var expandedFeedback: Set<HostedReviewInlineFeedback.RowID> = []
+    @State private var expandedFeedback: Set<HostedReviewDiffRow> = []
     @State private var isWide = false
     @State private var compactPane = HostedReviewPane.diff
     @State private var lastExplicitPane = HostedReviewPane.diff
@@ -16,6 +17,7 @@ struct HostedReviewView: View {
     @State private var paneFocus = HostedReviewPaneFocus()
     @FocusedValue(\.hostedReviewPane) private var focusedPane
     @FocusState private var selectorFocus: HostedReviewPane?
+    @FocusState private var headingFocus: HostedReviewPane?
 
     let session: HostedReviewSession
     let bannerHeight: CGFloat
@@ -102,7 +104,10 @@ struct HostedReviewView: View {
             resetFeedback()
             disclosure = WorkingCopyReviewDisclosure()
         }
-        .onChange(of: session.snapshot?.revision) { expandedFeedback.removeAll() }
+        .onChange(of: session.snapshot?.revision) {
+            reanchoring = nil
+            expandedFeedback.removeAll()
+        }
         .onChange(of: session.hasUnsettledSummary) {
             if !session.hasUnsettledSummary { refusedDiffSwitch = false }
         }
@@ -232,34 +237,25 @@ struct HostedReviewView: View {
         let kinds = Dictionary(snapshot.files.map { (Data($0.displayPath.utf8), $0.kind) }, uniquingKeysWith: { first, _ in first })
         return VStack(alignment: .leading, spacing: 0) {
             sidebarHeading(HostedReviewWording.files, count: kinds.count)
-            List(selection: Binding(get: { session.selectedPath }, set: { path in
-                if path == nil || activateDiff() { session.selectPath(path) }
-            })) {
+            List(selection: $railSelection) {
                 ReviewTreeRows(nodes: tree.roots, disclosure: $disclosure) { node, id in
-                    HStack(spacing: 6) {
-                        if let kind = kinds[id] {
-                            ChangeBadge(kind: Self.changeKind(kind))
-                                .accessibilityLabel(HostedReviewWording.changeLabel(kind))
+                    let cues = session.inlineFeedback.files[id]?.cues
+                    let kind = kinds[id]
+                    let details = cues.map(HostedReviewWording.fileFeedbackDetails) ?? ""
+                    let path = WorktreeWording.displayPath(String(decoding: id, as: UTF8.self))
+                    Button { activateFile(id) } label: {
+                        HStack(alignment: .top, spacing: 4) {
+                            if let kind { ChangeBadge(kind: Self.changeKind(kind)) }
+                            fileLeafLabel(node.name, cues: cues)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Text(verbatim: WorktreeWording.displayPath(node.name))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if let feedback = session.inlineFeedback.files[id] {
-                            Spacer(minLength: 0)
-                            Label {
-                                Text(feedback.count, format: .number).monospacedDigit()
-                            } icon: {
-                                Image(systemName: "text.bubble")
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
-                            .accessibilityLabel(HostedReviewWording.inlineFeedbackDetails(
-                                threads: feedback.threadCount, drafts: feedback.draftCount))
-                        }
+                        .contentShape(.rect)
                     }
-                    .help(WorktreeWording.displayPath(String(decoding: id, as: UTF8.self)))
-                    .accessibilityElement(children: .combine)
+                    .buttonStyle(.plain)
+                    .help(details.isEmpty ? path : path + "\n" + details)
+                    .accessibilityLabel(path)
+                    .accessibilityValue([kind.map(HostedReviewWording.changeLabel), details.isEmpty ? nil : details]
+                        .compactMap { $0 }.joined(separator: ", "))
                 }
                 if tree.roots.isEmpty {
                     Text(HostedReviewWording.noFiles).foregroundStyle(.secondary).selectionDisabled()
@@ -268,9 +264,65 @@ struct HostedReviewView: View {
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
             .accessibilityLabel(HostedReviewWording.files)
+            .onKeyPress(.return) {
+                guard let railSelection, railSelection.indices.allSatisfy({ index in
+                    railSelection[index] != 47 || disclosure.expanded.contains(Data(railSelection[..<index]))
+                }) else { return .ignored }
+                activateFile(railSelection)
+                return .handled
+            }
         }
         .onChange(of: tree.folderIDs, initial: true) { disclosure.update(tree, selection: session.selectedPath) }
-        .onChange(of: session.selectedPath) { disclosure.update(tree, selection: session.selectedPath) }
+        .onChange(of: session.selectedPath, initial: true) {
+            railSelection = session.selectedPath
+            disclosure.update(tree, selection: session.selectedPath)
+        }
+    }
+
+    private func activateFile(_ id: Data) {
+        guard session.snapshot?.files.contains(where: { Data($0.displayPath.utf8) == id }) == true,
+              activateDiff() else { return }
+        railSelection = id
+        session.selectPath(id)
+    }
+
+    @ViewBuilder private func fileLeafLabel(_ name: String, cues: HostedReviewInlineFeedback.Cues?) -> some View {
+        let filename = Text(verbatim: WorktreeWording.displayPath(name))
+            .lineLimit(1)
+            .truncationMode(.middle)
+        if let cues, !cues.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    filename.fixedSize(horizontal: true, vertical: false)
+                    fileCues(cues)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    filename
+                    fileCues(cues)
+                }
+            }
+        } else {
+            filename
+        }
+    }
+
+    private func fileCues(_ cues: HostedReviewInlineFeedback.Cues) -> some View {
+        HStack(spacing: 3) {
+            if cues.unresolved > 0 { cue(cues.unresolved, icon: "exclamationmark.bubble", color: .orange) }
+            if cues.unknown > 0 { cue(cues.unknown, icon: "questionmark.bubble") }
+            if cues.drafts > 0 { cue(cues.drafts, icon: "pencil") }
+        }
+        .font(.caption2.monospacedDigit())
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+
+    private func cue(_ count: Int, icon: String, color: Color = .secondary) -> some View {
+        HStack(spacing: 1) {
+            Image(systemName: icon)
+            Text(count, format: .number)
+        }
+        .foregroundStyle(color)
     }
 
     private static func changeKind(_ kind: FileDiffKind) -> ChangeKind {
@@ -398,6 +450,8 @@ struct HostedReviewView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if isWide {
                 sidebarHeading(pane.title)
+                    .focusable()
+                    .focused($headingFocus, equals: pane)
                 Divider()
             }
             content()
@@ -466,7 +520,11 @@ struct HostedReviewView: View {
     }
 
     @ViewBuilder private func fileDetail(_ snapshot: HostedReviewSnapshot) -> some View {
-        if let file = session.selectedFile {
+        if let file = session.selectedFile, let project = session.project, let connection = session.connection {
+            let identity = HostedReviewDiffIdentity(
+                scope: .init(project: project, accountID: connection.identity.id, number: snapshot.request.number),
+                revision: snapshot.revision, oldPath: file.oldPath.map { Data($0.utf8) },
+                newPath: file.newPath.map { Data($0.utf8) })
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
@@ -487,10 +545,12 @@ struct HostedReviewView: View {
                 Divider()
                 if let diff = file.parsedDiff, !diff.hunks.isEmpty {
                     let path = Data(file.displayPath.utf8)
-                    HostedReviewDiffView(diff: diff, lineComments: { commentActions($0, in: file) },
+                    HostedReviewDiffView(diff: diff, identity: identity, isActive: { isWide || compactPane == .diff },
+                        uniqueFile: snapshot.files.lazy.filter { Data($0.displayPath.utf8) == path }.prefix(2).count == 1,
+                        lineComments: { commentActions($0, in: file) },
                         rows: session.inlineFeedback.files[path]?.rows ?? [:], session: session, draftActions: draftActions,
-                        expanded: $expandedFeedback)
-                        .id(FileRevision(path: path, revision: snapshot.revision))
+                        expanded: $expandedFeedback, focusFallback: focusDiffHeading)
+                        .id(identity)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(verbatim: file.omission ?? HostedReviewWording.patchUnavailable)
@@ -505,9 +565,9 @@ struct HostedReviewView: View {
         }
     }
 
-    private struct FileRevision: Hashable {
-        let path: Data
-        let revision: HostedRevision
+    private func focusDiffHeading() {
+        if isWide { headingFocus = .diff }
+        else { selectorFocus = .diff }
     }
 
     private var browserURL: URL? {
@@ -522,7 +582,7 @@ struct HostedReviewView: View {
 
     private var draftActions: HostedReviewDraftActions {
         HostedReviewDraftActions(canEdit: session.canEdit, browserURL: browserURL, edit: editDraft,
-            move: { reanchoring = $0 }, remove: { deletion = $0 })
+            move: { if activateDiff() { reanchoring = $0 } }, remove: { deletion = $0 })
     }
 
     private func resetFeedback() {
@@ -669,38 +729,182 @@ private struct HostedReviewRequestLinkSheet: View {
     }
 }
 
+struct HostedReviewDiffIdentity: Hashable {
+    let scope: HostedDraftScope
+    let revision: HostedRevision
+    let oldPath: Data?
+    let newPath: Data?
+}
+
+struct HostedReviewDiffRow: Hashable {
+    let file: HostedReviewDiffIdentity
+    let oldLine: Int?
+    let newLine: Int?
+
+    init?(file: HostedReviewDiffIdentity, line: DiffLine) {
+        guard line.kind != .noNewline, line.oldNumber != nil || line.newNumber != nil else { return nil }
+        self.file = file
+        oldLine = line.oldNumber
+        newLine = line.newNumber
+    }
+
+    func resolve(in diff: FileDiff, file: HostedReviewDiffIdentity) -> DiffLine? {
+        guard self.file == file else { return nil }
+        let matches = diff.hunks.lazy.flatMap(\.lines).filter {
+            $0.kind != .noNewline && $0.oldNumber == oldLine && $0.newNumber == newLine
+        }.prefix(2)
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
+struct HostedReviewDiffControl: Hashable {
+    enum Action: Hashable {
+        case comment, feedback, reply(String), resolution(String, Bool), discussionLink(String)
+        case editDraft(String), deleteDraft(String), draftLink(String)
+    }
+
+    let row: HostedReviewDiffRow
+    let action: Action
+}
+
+struct HostedReviewDiffRowFocus {
+    let row: HostedReviewDiffRow
+    let focus: FocusState<HostedReviewDiffControl?>.Binding
+    let requested: HostedReviewDiffControl?
+    let setVisible: (Bool) -> Void
+}
+
+extension View {
+    @ViewBuilder func hostedDiffFocus(_ action: HostedReviewDiffControl.Action, in context: HostedReviewDiffRowFocus?,
+                                      enabled: Bool = true) -> some View {
+        if let context {
+            let control = HostedReviewDiffControl(row: context.row, action: action)
+            let restore = enabled && context.requested == control
+            self.focusable(enabled)
+                .focused(context.focus, equals: control)
+                .task(id: restore) {
+                    if restore {
+                        // Let the newly visible pane register its keyboard targets first.
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        context.focus.wrappedValue = control
+                    }
+                }
+        } else {
+            self
+        }
+    }
+}
+
 private struct HostedReviewDiffView: View {
     let diff: FileDiff
+    let identity: HostedReviewDiffIdentity
+    let isActive: () -> Bool
+    let uniqueFile: Bool
     let lineComments: (DiffLine) -> [DiffLineCommentAction]
     let rows: [DiffLine.ID: HostedReviewInlineFeedback.Row]
     let session: HostedReviewSession
     let draftActions: HostedReviewDraftActions
-    @Binding var expanded: Set<HostedReviewInlineFeedback.RowID>
+    @Binding var expanded: Set<HostedReviewDiffRow>
+    let focusFallback: () -> Void
 
     @State private var colours: DiffSyntax.Colours = [:]
+    @State private var bookmarks = Bookmarks()
+    @State private var requestedFocus: HostedReviewDiffControl?
+    @FocusState private var controlFocus: HostedReviewDiffControl?
+
+    private enum ScrollTarget { case top }
+
+    // Scrolling only updates bookkeeping. It does not publish a change to the diff view.
+    private final class Bookmarks {
+        var visibleLines: [DiffLine.ID: HostedReviewDiffRow] = [:]
+        var visible: HostedReviewDiffRow?
+        var control: HostedReviewDiffControl?
+    }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(diff.hunks) { hunk in
-                    DiffHunkView(file: diff, hunk: hunk, canStage: false, canCopy: false, tokens: colours[diff.id],
-                        selection: .constant(DiffLineSelection()), lineComments: lineComments, hostedFeedback: feedback(for:))
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 0).id(ScrollTarget.top).accessibilityHidden(true)
+                    ForEach(diff.hunks) { hunk in
+                        DiffHunkView(file: diff, hunk: hunk, canStage: false, canCopy: false, tokens: colours[diff.id],
+                            selection: .constant(DiffLineSelection()), lineComments: lineComments, hostedFeedback: feedback(for:),
+                            hostedRowFocus: rowFocus(for:))
+                    }
                 }
+            }
+            .onChange(of: isActive()) {
+                if isActive() { restoreBookmark(using: proxy, restoreControl: true) }
+                else { requestedFocus = nil }
+            }
+            .onChange(of: diff) {
+                if isActive() { restoreBookmark(using: proxy, restoreControl: controlFocus != nil) }
+            }
+            .onChange(of: rows) {
+                if isActive() { restoreBookmark(using: proxy, restoreControl: controlFocus != nil) }
+            }
+            .onChange(of: uniqueFile) {
+                if !uniqueFile { restoreBookmark(using: proxy, restoreControl: controlFocus != nil) }
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
+        .onChange(of: controlFocus) { _, control in
+            guard isActive() else { return }
+            bookmarks.control = control
+            if control != nil { requestedFocus = nil }
+        }
         .task(id: diff) {
             let tokens = await DiffSyntax.reviewColours(for: [diff])
             if !Task.isCancelled { colours = tokens }
         }
     }
 
+    private func rowFocus(for line: DiffLine) -> HostedReviewDiffRowFocus? {
+        guard uniqueFile, let row = HostedReviewDiffRow(file: identity, line: line) else { return nil }
+        return HostedReviewDiffRowFocus(row: row, focus: $controlFocus, requested: isActive() ? requestedFocus : nil,
+            setVisible: { visibilityChanged(row: row, line: line.id, visible: $0) })
+    }
+
+    private func visibilityChanged(row: HostedReviewDiffRow, line: DiffLine.ID, visible: Bool) {
+        if visible { bookmarks.visibleLines[line] = row }
+        else if bookmarks.visibleLines[line] == row { bookmarks.visibleLines[line] = nil }
+        guard isActive(), let top = bookmarks.visibleLines.keys.min(), let first = bookmarks.visibleLines[top] else { return }
+        bookmarks.visible = first
+    }
+
+    private func restoreBookmark(using proxy: ScrollViewProxy, restoreControl: Bool) {
+        let control = restoreControl ? bookmarks.control : nil
+        guard uniqueFile else {
+            clearBookmarks()
+            if isActive() { proxy.scrollTo(ScrollTarget.top, anchor: .top) }
+            if restoreControl { focusFallback() }
+            return
+        }
+        guard let row = control?.row ?? bookmarks.visible else { return }
+        guard let line = row.resolve(in: diff, file: identity) else {
+            clearBookmarks()
+            proxy.scrollTo(ScrollTarget.top, anchor: .top)
+            if restoreControl { focusFallback() }
+            return
+        }
+        proxy.scrollTo(line.id, anchor: .top)
+        requestedFocus = control
+    }
+
+    private func clearBookmarks() {
+        bookmarks.visible = nil
+        bookmarks.control = nil
+        requestedFocus = nil
+    }
+
     private func feedback(for line: DiffLine) -> HostedReviewLineFeedback? {
-        guard let row = rows[line.id] else { return nil }
+        guard let row = rows[line.id], let location = HostedReviewDiffRow(file: identity, line: line) else { return nil }
         return HostedReviewLineFeedback(row: row, session: session, actions: draftActions,
-            isExpanded: expanded.contains(row.id), toggle: {
-                if expanded.contains(row.id) { expanded.remove(row.id) }
-                else { expanded.insert(row.id) }
+            isExpanded: expanded.contains(location), toggle: {
+                requestedFocus = nil
+                if expanded.contains(location) { expanded.remove(location) }
+                else { expanded.insert(location) }
             })
     }
 }
@@ -738,12 +942,12 @@ struct HostedReviewLineFeedback {
         .accessibilityValue(details)
     }
 
-    var cards: some View {
+    func cards(focus: HostedReviewDiffRowFocus?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(row.threads) { thread in
-                HostedDiscussionCard(thread: thread, session: session, browserURL: actions.browserURL)
+                HostedDiscussionCard(thread: thread, session: session, browserURL: actions.browserURL, rowFocus: focus)
             }
-            ForEach(row.drafts) { draft in HostedSavedDraftCard(draft: draft, actions: actions) }
+            ForEach(row.drafts) { draft in HostedSavedDraftCard(draft: draft, actions: actions, rowFocus: focus) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
