@@ -890,9 +890,15 @@ private struct HostedReviewDiffView: View {
             }
             .onChange(of: RestoreState(visible: isActive(), activation: compactActivation, busy: isBusy,
                 uniqueFile: uniqueFile, diff: diff, rows: rows)) { old, current in
-                requestedFocus = nil
-                guard current.visible, !current.busy else { return }
+                guard current.visible, !current.busy else {
+                    requestedFocus = nil
+                    return
+                }
                 let explicit = old.activation != current.activation
+                // A refresh can settle before the rendered rows publish their update.
+                // Let an already queued fallback finish when that second update arrives.
+                if requestedFocus == .heading, !explicit { return }
+                requestedFocus = nil
                 let wantsControl = explicit || (old.visible && (old.busy || controlFocus != nil))
                 restoreBookmark(using: proxy, restoreControl: wantsControl, explicit: explicit)
                 if requestedFocus == nil { bookmarks.temporaryResponder = nil }

@@ -346,6 +346,7 @@ struct HostedThreadViewTests {
         try openInlineThread(in: window)
         try focus(try #require(element("Reply", in: window)))
         await settleFocus(in: window)
+        try #require(element("Reply", in: window)?.isAccessibilityFocused?() == true)
         await client.holdRead()
         defer { Task { await client.releaseRead() } }
         fixture.session.refresh()
@@ -359,11 +360,9 @@ struct HostedThreadViewTests {
         let heading = NSAccessibility.Role(rawValue: "AXHeading")
         let marker = HostedReviewWording.inlineFeedbackLabel(isExpanded: true, oldLine: nil, newLine: 1)
         try #require(element(marker, in: window) != nil)
-        try #require(await waitUntil("focus arriving at the heading or the remaining feedback marker") {
+        try #require(await waitUntil("native focus arriving at the wide Diff heading") {
             elements("Diff", in: window, roles: [heading]).contains { $0.isAccessibilityFocused?() == true }
-                || element(marker, in: window)?.isAccessibilityFocused?() == true
         })
-        #expect(elements("Diff", in: window, roles: [heading]).contains { $0.isAccessibilityFocused?() == true })
     }
 
     @Test func compactPaneSwitchKeepsTheRailAndExcludesTheHiddenEditor() async throws {
