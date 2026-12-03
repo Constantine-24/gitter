@@ -315,7 +315,7 @@ struct HostedReviewView: View {
 
     private func fileCues(_ cues: HostedReviewInlineFeedback.Cues) -> some View {
         HStack(spacing: 3) {
-            if cues.unresolved > 0 { cue(cues.unresolved, icon: "exclamationmark.bubble", color: .orange) }
+            if cues.unresolved > 0 { cue(cues.unresolved, icon: "exclamationmark.bubble") }
             if cues.unknown > 0 { cue(cues.unknown, icon: "questionmark.bubble") }
             if cues.drafts > 0 { cue(cues.drafts, icon: "pencil") }
         }
@@ -324,12 +324,11 @@ struct HostedReviewView: View {
         .accessibilityHidden(true)
     }
 
-    private func cue(_ count: Int, icon: String, color: Color = .secondary) -> some View {
+    private func cue(_ count: Int, icon: String) -> some View {
         HStack(spacing: 1) {
             Image(systemName: icon)
             Text(count, format: .number)
         }
-        .foregroundStyle(color)
     }
 
     private static func changeKind(_ kind: FileDiffKind) -> ChangeKind {
@@ -536,18 +535,18 @@ struct HostedReviewView: View {
 
     @ViewBuilder private var requestResults: some View {
         let submission = session.submission
+        let submissionStatus = submission.flatMap(HostedReviewWording.submissionStatus)
         let thread = session.threadOutcome
         let uncertain = session.needsReconciliation && !session.isWriting
         let hasRecovery = !session.isWriting && HostedReviewRecoveryView.isAvailable(for: session)
-        if submission != nil || thread != nil || uncertain || hasRecovery {
+        if submissionStatus != nil || thread != nil || uncertain || hasRecovery {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     if uncertain {
                         Label(HostedReviewWording.writeUnconfirmed, systemImage: "exclamationmark.triangle")
-                    } else if let submission {
-                        let confirmed = submission.verdictApplied && !submission.requiresReconciliation && submission.message == nil
-                        Label(HostedReviewWording.submissionStatus(submission),
-                              systemImage: confirmed ? "checkmark.circle" : "exclamationmark.triangle")
+                    } else if let submissionStatus, let submission {
+                        let confirmed = submission.verdictApplied || submission.requiresReconciliation
+                        Label(submissionStatus, systemImage: confirmed ? "checkmark.circle" : "info.circle")
                     }
                     if let thread {
                         Label(HostedReviewWording.threadOutcome(thread), systemImage: "checkmark.circle")
@@ -556,12 +555,13 @@ struct HostedReviewView: View {
                 Spacer(minLength: 0)
                 if hasRecovery {
                     Button(HostedReviewWording.reviewRecovery) {
-                        guard choosePane(.review) else { return }
+                        guard !session.hasUnsettledSummary, choosePane(.review) else { return }
                         selectorFocus = nil
                         recoveryNavigation = UUID()
                     }
                     .controlSize(.small)
                     .fixedSize()
+                    .disabled(session.hasUnsettledSummary)
                 }
             }
             .font(.callout)

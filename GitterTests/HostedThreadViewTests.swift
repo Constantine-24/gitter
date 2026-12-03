@@ -630,6 +630,96 @@ struct HostedThreadViewTests {
         #expect(await client.writes == [.init(operation: .reply(copy.body), target: .gitHub(rootCommentID: 27))])
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+    func acknowledgingASubmissionClearsItsActiveWarningAndPreservesKnownResults(
+        feedbackPublished: Bool, verdictApplied: Bool
+    ) async throws {
+        let detail = "GitLab could not verify that all feedback was published."
+        let result = HostedSubmission(feedbackPublished: feedbackPublished, verdictApplied: verdictApplied,
+            message: detail, requiresReconciliation: true)
+        let provider = DebugHostedReviewFixture(submissionResult: result)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), injected: provider)
+        defer { fixture.close() }
+        let window = fixture.window
+        try #require(press("Review", in: window))
+        try #require(press("Review and Post…", in: window))
+        try #require(await waitUntil("the comment confirmation attaching") { window.attachedSheet != nil })
+        try #require(press("Post Review", in: try #require(window.attachedSheet)))
+        try #require(await waitUntil("the uncertain submission finishing") {
+            window.attachedSheet == nil && !fixture.session.isWriting && fixture.session.needsReconciliation
+        })
+        let warning = "Write outcome unconfirmed."
+        let knownResult = switch (feedbackPublished, verdictApplied) {
+        case (true, true): "Review verdict recorded. Some feedback posted."
+        case (true, false): "Some review feedback posted."
+        case (false, true): "Review verdict recorded."
+        case (false, false): ""
+        }
+        let staticText: Set<NSAccessibility.Role> = [.staticText]
+        #expect(elements(warning, in: window, roles: staticText).count == 1)
+        #expect(element("I Checked the Outcome", in: window)?.isAccessibilityEnabled?() == false)
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        #expect(elements(warning, in: window, roles: staticText).count == 1)
+        try #require(press("I Checked the Outcome", in: window))
+        try #require(!fixture.session.needsReconciliation)
+        #expect(elements(warning, in: window, roles: staticText).isEmpty)
+        if !knownResult.isEmpty { #expect(elements(knownResult, in: window, roles: staticText).count == 1) }
+        #expect(elements(detail, in: window, roles: staticText).count == 1)
+
+        try #require(press("Reply", in: window))
+        try await postOpenReply("A separate confirmed reply.", in: window)
+        try #require(await waitUntil("the confirmed reply settling") {
+            window.attachedSheet == nil && !fixture.session.isWriting && fixture.session.threadOutcome == .replyPosted
+        })
+        try #require(press("Diff", in: window))
+        #expect(elements("Reply posted.", in: window, roles: staticText).count == 1)
+        #expect(elements(warning, in: window, roles: staticText).isEmpty)
+        if !knownResult.isEmpty { #expect(elements(knownResult, in: window, roles: staticText).count == 1) }
+        #expect(elements(detail, in: window, roles: staticText).isEmpty)
+        #expect(await provider.mutations.count == 2)
+    }
+
+    @Test func recoveryNavigationKeepsAMarkedSummaryInFocusUntilItSettles() async throws {
+        let fixture = try await Fixture(recoveryBodies: ["Retained reply"], recoveriesAcknowledged: true,
+            size: NSSize(width: 800, height: 640), client: Client(supportsSummary: true, extraRequestDiscussions: 18))
+        defer { fixture.close() }
+        let window = fixture.window
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        try #require(fixture.session.snapshot != nil && !fixture.session.needsReconciliation)
+        try #require(press("Review", in: window))
+        await settleFocus(in: window)
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: window.contentView))
+        try #require(editor.acceptsFirstResponder && window.makeFirstResponder(editor) && window.firstResponder === editor)
+        editor.setMarkedText("保", selectedRange: NSRange(location: 1, length: 0), replacementRange: editor.selectedRange())
+        try #require(editor.hasMarkedText() && fixture.session.hasUnsettledSummary)
+        let marked = editor.markedRange()
+        let scroll = try #require(diffScroll(in: window))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let offset = scroll.contentView.bounds.minY
+        try #require(offset > 40)
+        #expect(element("Review Recovery", in: window)?.isAccessibilityEnabled?() == false)
+        _ = press("Review Recovery", in: window)
+        await settleFocus(in: window)
+        #expect(scroll.contentView.bounds.minY == offset)
+        #expect(window.firstResponder === editor)
+        #expect(editor.markedRange() == marked)
+        #expect(fixture.session.summary.isEmpty)
+
+        editor.insertText("保持", replacementRange: marked)
+        try #require(!fixture.session.hasUnsettledSummary)
+        #expect(element("Review Recovery", in: window)?.isAccessibilityEnabled?() == true)
+        try #require(press("Review Recovery", in: window))
+        await settleFocus(in: window)
+        #expect(scroll.contentView.bounds.minY < 40)
+        #expect(window.firstResponder !== editor)
+        #expect(fixture.session.summary == "保持")
+        #expect(fixture.session.replyRecoveries.map(\.body) == ["Retained reply"])
+        #expect(await fixture.client.writes.isEmpty)
+    }
+
     @Test func confirmationCancelAndRevisionRefusalKeepAllFourExactDraftsInTheirScope() async throws {
         let other = HostedDraft(id: "other", body: "Second request only.", anchor: nil, revision: nil)
         let provider = DebugHostedReviewFixture(otherRequestDraft: other)
@@ -1142,6 +1232,10 @@ struct HostedThreadViewTests {
     private func postInlineReply(_ body: String, in window: NSWindow) async throws {
         try openInlineThread(in: window)
         try #require(press("Reply", in: window))
+        try await postOpenReply(body, in: window)
+    }
+
+    private func postOpenReply(_ body: String, in window: NSWindow) async throws {
         try #require(await waitUntil("the inline reply editor gaining focus") {
             window.attachedSheet?.firstResponder is HostedFeedbackTextView
         })

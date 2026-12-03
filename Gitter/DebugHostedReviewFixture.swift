@@ -57,6 +57,7 @@ actor DebugHostedReviewFixture: HostedReviewClient {
     private var resolved: [Int: Bool] = [3: true]
     private var replies: [Int: [String]] = [:]
     private let otherRequestDraft: HostedDraft?
+    private let submissionResult: HostedSubmission?
     private var nextDraftID = 5
     private var remoteDrafts = [
         HostedDraft(id: "1", body: "Can we add coverage for an inherited route?", anchor: anchor(policy), revision: initial),
@@ -66,8 +67,9 @@ actor DebugHostedReviewFixture: HostedReviewClient {
     ]
     private(set) var mutations: [Mutation] = []
 
-    init(otherRequestDraft: HostedDraft? = nil) {
+    init(otherRequestDraft: HostedDraft? = nil, submissionResult: HostedSubmission? = nil) {
         self.otherRequestDraft = otherRequestDraft
+        self.submissionResult = submissionResult
     }
 
     @MainActor
@@ -184,6 +186,10 @@ actor DebugHostedReviewFixture: HostedReviewClient {
         guard Set(drafts) == Set(remoteDrafts) else { throw HostedReviewError.draftsChanged }
         guard verdict == .comment else { throw HostedReviewError.unsupported }
         mutations.append(.submit(revision: revision, drafts: drafts, summary: summary, verdict: verdict))
+        if let submissionResult {
+            if submissionResult.feedbackPublished, !remoteDrafts.isEmpty { remoteDrafts.removeFirst() }
+            return submissionResult
+        }
         remoteDrafts.removeAll()
         return HostedSubmission(feedbackPublished: !drafts.isEmpty || !summary.isEmpty, verdictApplied: true)
     }

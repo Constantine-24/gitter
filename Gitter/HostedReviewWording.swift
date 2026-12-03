@@ -125,7 +125,9 @@ enum HostedReviewWording {
     static let discardRecoveryDrafts = "Discard Recovery Copies"
     static let discardRecoveryPrompt = "Discard these local draft copies?"
     static let feedbackPublished = "Review feedback posted."
+    static let someFeedbackPublished = "Some review feedback posted."
     static let verdictApplied = "Review verdict recorded."
+    static let verdictWithPartialFeedback = "Review verdict recorded. Some feedback posted."
     static let feedbackOnly = "Feedback posted. Approval still needs attention."
     static let reviewUnconfirmed = "The provider could not confirm the review result."
     static let writeUnconfirmed = "Write outcome unconfirmed."
@@ -208,8 +210,11 @@ enum HostedReviewWording {
         }
     }
 
-    static func submissionStatus(_ outcome: HostedSubmission) -> String {
-        if outcome.requiresReconciliation { return writeUnconfirmed }
+    static func submissionStatus(_ outcome: HostedSubmission) -> String? {
+        if outcome.requiresReconciliation {
+            if outcome.feedbackPublished { return outcome.verdictApplied ? verdictWithPartialFeedback : someFeedbackPublished }
+            return outcome.verdictApplied ? verdictApplied : nil
+        }
         if outcome.message != nil { return reviewNeedsAttention }
         if outcome.feedbackPublished { return outcome.verdictApplied ? feedbackPublished : feedbackOnly }
         return outcome.verdictApplied ? verdictApplied : reviewUnconfirmed

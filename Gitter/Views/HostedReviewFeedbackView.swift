@@ -43,7 +43,7 @@ struct HostedReviewFeedbackView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .onChange(of: recoveryNavigation) {
-                guard recoveryNavigation != nil, isPaneVisible else { return }
+                guard recoveryNavigation != nil, isPaneVisible, !session.hasUnsettledSummary else { return }
                 proxy.scrollTo(ScrollTarget.recovery, anchor: .top)
                 recoveryFocused = true
                 recoveryAccessibilityFocused = true
