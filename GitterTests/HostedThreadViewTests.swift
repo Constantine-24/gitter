@@ -44,7 +44,7 @@ struct HostedThreadViewTests {
         #expect(fixture.session.selectedPath == Data(paths[0].utf8))
     }
 
-    @Test func clickingASameNamedLeafUsesItsFullPath() async throws {
+    @Test func activatingASameNamedLeafUsesItsFullPath() async throws {
         let paths = ["left/policy.swift", "right/policy.swift"]
         let client = Client(supportsSummary: true, filePaths: paths)
         let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
@@ -57,7 +57,7 @@ struct HostedThreadViewTests {
         try #require(fixture.session.selectedPath == Data(paths[0].utf8))
         let revealed = try #require(rail.rowView(atRow: 3, makeIfNecessary: false))
         let leaf = try #require(accessibilityDescendants(of: revealed).first { $0.accessibilityLabel?() == paths[1] })
-        try click(leaf, in: window)
+        try #require(leaf.accessibilityPerformPress?() == true)
         await Task.yield()
         #expect(fixture.session.selectedPath == Data(paths[1].utf8))
         #expect(element("Review and Post…", in: window) == nil)
@@ -216,6 +216,154 @@ struct HostedThreadViewTests {
         await Task.yield()
         window.contentView?.layoutSubtreeIfNeeded()
         #expect(abs(clip.bounds.minY - previous) < 30)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func wideningPreservesTheFocusedReviewEditor(marked: Bool) async throws {
+        let client = Client(supportsSummary: true, includesInlineThread: true)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        try openInlineThread(in: window)
+        try focus(try #require(element("Reply", in: window)))
+        await Task.yield()
+        try #require(press("Review", in: window))
+        try #require(press("Diff", in: window))
+        try #require(await waitUntil("the original Reply regaining native focus") {
+            element("Reply", in: window)?.isAccessibilityFocused?() == true
+        })
+        try #require(press("Review", in: window))
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: window.contentView))
+        try #require(await waitUntil("the visible Review editor accepting first responder") { editor.acceptsFirstResponder })
+        try #require(window.makeFirstResponder(editor) && window.firstResponder === editor)
+        if marked { editor.setMarkedText("保", selectedRange: NSRange(location: 1, length: 0), replacementRange: editor.selectedRange()) }
+        try #require(editor.hasMarkedText() == marked)
+        let range = editor.markedRange()
+
+        window.setContentSize(NSSize(width: 1_200, height: 760))
+        try #require(await waitUntil("the two panes becoming visible") {
+            element("Diff", in: window) == nil && element("Reply", in: window) != nil
+        })
+        await Task.yield()
+        await Task.yield()
+        #expect(window.firstResponder === editor)
+        #expect(editor.markedRange() == range)
+        #expect(element("Reply", in: window)?.isAccessibilityFocused?() != true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func replacedResolveDoesNotComeBackWithStaleFocus() async throws {
+        let client = Client(supportsSummary: true, includesInlineThread: true)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        try openInlineThread(in: window)
+        try focus(try #require(element("Resolve", in: window)))
+        await Task.yield()
+        try #require(press("Review", in: window))
+        await client.setInlineResolved(true)
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        try #require(press("Diff", in: window))
+        try #require(element("Reopen", in: window) != nil)
+        #expect(element("Diff", in: window)?.isAccessibilityFocused?() == true)
+
+        try #require(press("Review", in: window))
+        await client.setInlineResolved(false)
+        fixture.session.refresh()
+        await fixture.session.readTask?.value
+        try #require(press("Diff", in: window))
+        try #require(element("Resolve", in: window) != nil)
+        await Task.yield()
+        await Task.yield()
+        #expect(element("Diff", in: window)?.isAccessibilityFocused?() == true)
+        #expect(element("Resolve", in: window)?.isAccessibilityFocused?() != true)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func refreshRestoresCommentUnlessTheRailTakesFocus(moveToRail: Bool) async throws {
+        let client = Client(supportsSummary: true, includesInlineThread: true)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        let comment = "Comment on new line 1"
+        try focus(try #require(element(comment, in: window)))
+        await Task.yield()
+        await client.holdRead()
+        defer { Task { await client.releaseRead() } }
+        fixture.session.refresh()
+        try #require(await waitUntil("the line comment control disappearing during the held provider read") {
+            fixture.session.isReading && element(comment, in: window) == nil
+        })
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows == 2 }))
+        if moveToRail {
+            try #require(window.firstResponder !== rail)
+            try #require(window.makeFirstResponder(rail) && window.firstResponder === rail)
+        }
+        await client.releaseRead()
+        await fixture.session.readTask?.value
+        try #require(element(comment, in: window) != nil)
+        await settleFocus(in: window)
+        if moveToRail {
+            #expect(window.firstResponder === rail)
+        }
+        #expect((element(comment, in: window)?.isAccessibilityFocused?() == true) == !moveToRail)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func leavingAnAvailableFeedbackMarkerDuringRefreshKeepsTheRailFocused() async throws {
+        let client = Client(supportsSummary: true, includesInlineThread: true)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        let marker = HostedReviewWording.inlineFeedbackLabel(isExpanded: false, oldLine: nil, newLine: 1)
+        try focus(try #require(element(marker, in: window)))
+        await settleFocus(in: window)
+        await client.holdRead()
+        defer { Task { await client.releaseRead() } }
+        fixture.session.refresh()
+        try #require(await waitUntil("the read removing writable controls while leaving the feedback marker focused") {
+            fixture.session.isReading && element("Comment on new line 1", in: window) == nil
+                && element(marker, in: window)?.isAccessibilityFocused?() == true
+        })
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first,
+            matching: { $0.numberOfRows == 2 }))
+        try #require(window.makeFirstResponder(rail) && window.firstResponder === rail)
+        await settleFocus(in: window)
+        await client.releaseRead()
+        await fixture.session.readTask?.value
+        await settleFocus(in: window)
+        #expect(window.firstResponder === rail)
+        #expect(element(marker, in: window)?.isAccessibilityFocused?() != true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func removalOfWideDiffReplyFocusesTheDiffHeading() async throws {
+        let client = Client(supportsSummary: true, includesInlineThread: true)
+        let fixture = try await Fixture(size: NSSize(width: 1_200, height: 760), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+        try openInlineThread(in: window)
+        try focus(try #require(element("Reply", in: window)))
+        await settleFocus(in: window)
+        await client.holdRead()
+        defer { Task { await client.releaseRead() } }
+        fixture.session.refresh()
+        try #require(await waitUntil("the active wide Diff reflecting the held refresh") {
+            fixture.session.isReading && element("Comment on new line 1", in: window) == nil
+        })
+        await client.removeInlineThread()
+        await client.releaseRead()
+        await fixture.session.readTask?.value
+        try #require(element("Reply", in: window) == nil)
+        let heading = NSAccessibility.Role(rawValue: "AXHeading")
+        let marker = HostedReviewWording.inlineFeedbackLabel(isExpanded: true, oldLine: nil, newLine: 1)
+        try #require(element(marker, in: window) != nil)
+        try #require(await waitUntil("focus arriving at the heading or the remaining feedback marker") {
+            elements("Diff", in: window, roles: [heading]).contains { $0.isAccessibilityFocused?() == true }
+                || element(marker, in: window)?.isAccessibilityFocused?() == true
+        })
+        #expect(elements("Diff", in: window, roles: [heading]).contains { $0.isAccessibilityFocused?() == true })
     }
 
     @Test func compactPaneSwitchKeepsTheRailAndExcludesTheHiddenEditor() async throws {
@@ -719,7 +867,7 @@ struct HostedThreadViewTests {
             var matches: [AnyObject] = []
             if let role = node.accessibilityRole?(), roles.contains(role) {
                 var titles = [node.accessibilityLabel?(), node.accessibilityTitle?()].compactMap { $0 }
-                if role == .staticText {
+                if role == .staticText || role.rawValue == "AXHeading" {
                     let textValue: (() -> String?)? = node.accessibilityValue
                     if let value = textValue?() { titles.append(value) }
                 }
@@ -765,6 +913,22 @@ struct HostedThreadViewTests {
         let setFocused = try #require(setFocus)
         setFocused(true)
         try #require(element.isAccessibilityFocused?() == true)
+    }
+
+    private func openInlineThread(in window: NSWindow) throws {
+        let marker = HostedReviewWording.inlineFeedbackLabel(isExpanded: false, oldLine: nil, newLine: 1)
+        try #require(press(marker, in: window))
+    }
+
+    private func settleFocus(in window: NSWindow) async {
+        // SwiftUI first registers the targets from the new layout, then applies the focus request.
+        for _ in 0..<4 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
     }
 
     private func clickRow(_ row: Int, in table: NSTableView, window: NSWindow) throws {
@@ -864,22 +1028,36 @@ struct HostedThreadViewTests {
         private var refusesWrite = false
         private var holdsWrite = false
         private var heldWrite: CheckedContinuation<Void, Never>?
+        private var holdsRead = false
+        private var heldRead: CheckedContinuation<Void, Never>?
+        private var inlineResolved = false
+        private var removedInlineThread = false
         private(set) var writes: [Write] = []
 
         private let supportsSummary: Bool
         private let extraRequestDiscussions: Int
         private let filePaths: [String]
+        private let includesInlineThread: Bool
 
         init(supportsSummary: Bool = false, extraRequestDiscussions: Int = 0,
-             filePaths: [String] = ["Policy.swift", "Rules.swift"]) {
+             filePaths: [String] = ["Policy.swift", "Rules.swift"], includesInlineThread: Bool = false) {
             self.supportsSummary = supportsSummary
             self.extraRequestDiscussions = extraRequestDiscussions
             self.filePaths = filePaths
+            self.includesInlineThread = includesInlineThread
         }
 
         func identity() async throws -> HostedIdentity { Self.account }
         func openRequests(in project: HostedProject) async throws -> [HostedRequest] { [request(in: project)] }
         func failNextSnapshot() { nextSnapshotFails = true }
+        func holdRead() { holdsRead = true }
+        func releaseRead() {
+            holdsRead = false
+            heldRead?.resume()
+            heldRead = nil
+        }
+        func setInlineResolved(_ value: Bool) { inlineResolved = value }
+        func removeInlineThread() { removedInlineThread = true }
         func holdRefusedWrite() {
             refusesWrite = true
             holdsWrite = true
@@ -891,11 +1069,12 @@ struct HostedThreadViewTests {
         }
 
         func snapshot(in project: HostedProject, number: Int) async throws -> HostedReviewSnapshot {
+            if holdsRead { await withCheckedContinuation { heldRead = $0 } }
             if nextSnapshotFails {
                 nextSnapshotFails = false
                 throw HostedReviewError.transport
             }
-            let notes = [
+            var notes = [
                 HostedDiscussion(id: "17", author: "Fixture", body: "Outside-diff discussion",
                                  anchor: .init(oldPath: "Missing.swift", newPath: "Missing.swift", oldLine: nil, newLine: 100),
                                  revision: revision, isOutdated: false),
@@ -907,11 +1086,26 @@ struct HostedThreadViewTests {
             }
             let actions = HostedThreadActions(target: .init(project: project, number: number, id: .gitHub(rootCommentID: 17)),
                 resolution: .init(gitHubThreadID: "fixture-thread", isResolved: resolved, canResolve: !resolved, canReopen: resolved))
+            var threadActions = ["17": actions]
+            if includesInlineThread, let path = filePaths.first {
+                let anchor = HostedLineAnchor(oldPath: path, newPath: path, oldLine: nil, newLine: 1)
+                if removedInlineThread {
+                    notes.append(HostedDiscussion(id: "28", author: "Fixture", body: "Remaining read-only discussion",
+                        anchor: anchor, revision: revision, isOutdated: false))
+                } else {
+                    notes.append(HostedDiscussion(id: "27", author: "Fixture", body: "Inline discussion",
+                        anchor: anchor, revision: revision, isOutdated: false))
+                    threadActions["27"] = HostedThreadActions(
+                        target: .init(project: project, number: number, id: .gitHub(rootCommentID: 27)),
+                        resolution: .init(gitHubThreadID: "inline-thread", isResolved: inlineResolved,
+                            canResolve: !inlineResolved, canReopen: inlineResolved))
+                }
+            }
             let files = supportsSummary ? filePaths.map {
                 HostedFile(oldPath: $0, newPath: $0, kind: .modified, patch: "@@ -1 +1 @@\n-old\n+new")
             } : []
             return HostedReviewSnapshot(request: request(in: project), revision: revision, files: files, discussions: notes,
-                verdicts: [.comment], filesIncomplete: false, supportsSummary: supportsSummary, threadActions: ["17": actions])
+                verdicts: [.comment], filesIncomplete: false, supportsSummary: supportsSummary, threadActions: threadActions)
         }
 
         func mutateThread(_ operation: HostedThreadOperation, on actions: HostedThreadActions, accountID: String) async throws {

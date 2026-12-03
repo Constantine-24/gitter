@@ -12,6 +12,7 @@ struct HostedReviewView: View {
     @State private var expandedFeedback: Set<HostedReviewDiffRow> = []
     @State private var isWide = false
     @State private var compactPane = HostedReviewPane.diff
+    @State private var compactDiffActivation = UUID()
     @State private var lastExplicitPane = HostedReviewPane.diff
     @State private var refusedDiffSwitch = false
     @State private var paneFocus = HostedReviewPaneFocus()
@@ -154,6 +155,11 @@ struct HostedReviewView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .controlBackgroundColor))
+        .background {
+            HostedReviewPaneProbe(pane: nil, focus: paneFocus)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private func contextRow<Choice: Hashable>(
@@ -449,9 +455,14 @@ struct HostedReviewView: View {
         let visible = isWide || compactPane == pane
         return VStack(alignment: .leading, spacing: 0) {
             if isWide {
-                sidebarHeading(pane.title)
+                Text(pane.title)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                     .focusable()
                     .focused($headingFocus, equals: pane)
+                    .accessibilityAddTraits(.isHeader)
                 Divider()
             }
             content()
@@ -484,6 +495,7 @@ struct HostedReviewView: View {
         if !isWide, compactPane != pane {
             compactPane = pane
             selectorFocus = pane
+            if pane == .diff { compactDiffActivation = UUID() }
         }
         return true
     }
@@ -546,6 +558,8 @@ struct HostedReviewView: View {
                 if let diff = file.parsedDiff, !diff.hunks.isEmpty {
                     let path = Data(file.displayPath.utf8)
                     HostedReviewDiffView(diff: diff, identity: identity, isActive: { isWide || compactPane == .diff },
+                        compactActivation: compactDiffActivation, canRestoreFocus: canRestoreDiffFocus,
+                        firstResponder: { paneFocus.firstResponder },
                         uniqueFile: snapshot.files.lazy.filter { Data($0.displayPath.utf8) == path }.prefix(2).count == 1,
                         lineComments: { commentActions($0, in: file) },
                         rows: session.inlineFeedback.files[path]?.rows ?? [:], session: session, draftActions: draftActions,
@@ -568,6 +582,12 @@ struct HostedReviewView: View {
     private func focusDiffHeading() {
         if isWide { headingFocus = .diff }
         else { selectorFocus = .diff }
+    }
+
+    private func canRestoreDiffFocus(allowing temporaryResponder: NSResponder?) -> Bool {
+        guard paneFocus.responderPane != .review, focusedPane != .review,
+              selectorFocus != .review, headingFocus != .review else { return false }
+        return !paneFocus.responderIsInRail || paneFocus.firstResponder === temporaryResponder
     }
 
     private var browserURL: URL? {
@@ -636,9 +656,24 @@ private extension FocusedValues {
 final class HostedReviewPaneFocus {
     weak var diff: NSView?
     weak var review: NSView?
+    weak var rail: NSView?
+
+    var firstResponder: NSResponder? { diff?.window?.firstResponder }
 
     var responderPane: HostedReviewPane? {
-        guard let window = diff?.window, let responder = window.firstResponder as? NSView,
+        guard let frame = responderFrame else { return nil }
+        if let diff, diff.convert(diff.bounds, to: nil).contains(frame) { return .diff }
+        if let review, review.convert(review.bounds, to: nil).contains(frame) { return .review }
+        return nil
+    }
+
+    var responderIsInRail: Bool {
+        guard let rail, let frame = responderFrame else { return false }
+        return rail.convert(rail.bounds, to: nil).contains(frame)
+    }
+
+    private var responderFrame: CGRect? {
+        guard let responder = firstResponder as? NSView,
               !responder.isHiddenOrHasHiddenAncestor else { return nil }
         var focusRegion = responder.enclosingScrollView ?? responder
         // A text view keeps first responder when its scroll view clips out of Review.
@@ -646,23 +681,21 @@ final class HostedReviewPaneFocus {
         while focusRegion.visibleRect.isEmpty, let enclosing = focusRegion.enclosingScrollView {
             focusRegion = enclosing
         }
-        let responderFrame = focusRegion.convert(focusRegion.visibleRect, to: nil)
-        guard !responderFrame.isEmpty else { return nil }
-        if let diff, diff.convert(diff.bounds, to: nil).contains(responderFrame) { return .diff }
-        if let review, review.convert(review.bounds, to: nil).contains(responderFrame) { return .review }
-        return nil
+        let frame = focusRegion.convert(focusRegion.visibleRect, to: nil)
+        return frame.isEmpty ? nil : frame
     }
 }
 
 private struct HostedReviewPaneProbe: NSViewRepresentable {
-    let pane: HostedReviewPane
+    let pane: HostedReviewPane?
     let focus: HostedReviewPaneFocus
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         switch pane {
-        case .diff: focus.diff = view
-        case .review: focus.review = view
+        case .diff?: focus.diff = view
+        case .review?: focus.review = view
+        case nil: focus.rail = view
         }
         return view
     }
@@ -771,6 +804,7 @@ struct HostedReviewDiffRowFocus {
     let row: HostedReviewDiffRow
     let focus: FocusState<HostedReviewDiffControl?>.Binding
     let requested: HostedReviewDiffControl?
+    let mayTakeFocus: () -> Bool
     let setVisible: (Bool) -> Void
 }
 
@@ -786,7 +820,7 @@ extension View {
                     if restore {
                         // Let the newly visible pane register its keyboard targets first.
                         await Task.yield()
-                        guard !Task.isCancelled else { return }
+                        guard !Task.isCancelled, context.mayTakeFocus() else { return }
                         context.focus.wrappedValue = control
                     }
                 }
@@ -800,6 +834,9 @@ private struct HostedReviewDiffView: View {
     let diff: FileDiff
     let identity: HostedReviewDiffIdentity
     let isActive: () -> Bool
+    let compactActivation: UUID
+    let canRestoreFocus: (NSResponder?) -> Bool
+    let firstResponder: () -> NSResponder?
     let uniqueFile: Bool
     let lineComments: (DiffLine) -> [DiffLineCommentAction]
     let rows: [DiffLine.ID: HostedReviewInlineFeedback.Row]
@@ -810,16 +847,33 @@ private struct HostedReviewDiffView: View {
 
     @State private var colours: DiffSyntax.Colours = [:]
     @State private var bookmarks = Bookmarks()
-    @State private var requestedFocus: HostedReviewDiffControl?
+    @State private var requestedFocus: FocusRequest?
     @FocusState private var controlFocus: HostedReviewDiffControl?
 
     private enum ScrollTarget { case top }
+
+    private enum FocusRequest: Equatable {
+        case control(HostedReviewDiffControl, explicit: Bool)
+        case heading
+    }
+
+    private struct RestoreState: Equatable {
+        let visible: Bool
+        let activation: UUID
+        let busy: Bool
+        let uniqueFile: Bool
+        let diff: FileDiff
+        let rows: [DiffLine.ID: HostedReviewInlineFeedback.Row]
+    }
+
+    private var isBusy: Bool { session.isReading || session.isWriting }
 
     // Scrolling only updates bookkeeping. It does not publish a change to the diff view.
     private final class Bookmarks {
         var visibleLines: [DiffLine.ID: HostedReviewDiffRow] = [:]
         var visible: HostedReviewDiffRow?
         var control: HostedReviewDiffControl?
+        weak var temporaryResponder: NSResponder?
     }
 
     var body: some View {
@@ -834,25 +888,38 @@ private struct HostedReviewDiffView: View {
                     }
                 }
             }
-            .onChange(of: isActive()) {
-                if isActive() { restoreBookmark(using: proxy, restoreControl: true) }
-                else { requestedFocus = nil }
-            }
-            .onChange(of: diff) {
-                if isActive() { restoreBookmark(using: proxy, restoreControl: controlFocus != nil) }
-            }
-            .onChange(of: rows) {
-                if isActive() { restoreBookmark(using: proxy, restoreControl: controlFocus != nil) }
-            }
-            .onChange(of: uniqueFile) {
-                if !uniqueFile { restoreBookmark(using: proxy, restoreControl: controlFocus != nil) }
+            .onChange(of: RestoreState(visible: isActive(), activation: compactActivation, busy: isBusy,
+                uniqueFile: uniqueFile, diff: diff, rows: rows)) { old, current in
+                requestedFocus = nil
+                guard current.visible, !current.busy else { return }
+                let explicit = old.activation != current.activation
+                let wantsControl = explicit || (old.visible && (old.busy || controlFocus != nil))
+                restoreBookmark(using: proxy, restoreControl: wantsControl, explicit: explicit)
+                if requestedFocus == nil { bookmarks.temporaryResponder = nil }
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .onChange(of: controlFocus) { _, control in
+        .onChange(of: controlFocus) { previous, control in
             guard isActive() else { return }
-            bookmarks.control = control
-            if control != nil { requestedFocus = nil }
+            if let control {
+                bookmarks.control = control
+                bookmarks.temporaryResponder = nil
+                requestedFocus = nil
+            } else if isBusy, let previous, !controlRemainsAvailable(previous) {
+                // AppKit can move focus to a rail control when the focused button disappears.
+                bookmarks.temporaryResponder = firstResponder()
+            } else {
+                bookmarks.control = nil
+                bookmarks.temporaryResponder = nil
+            }
+        }
+        .task(id: requestedFocus == .heading) {
+            guard requestedFocus == .heading else { return }
+            await Task.yield()
+            guard !Task.isCancelled, requestedFocus == .heading, isActive(), !isBusy else { return }
+            focusFallback()
+            bookmarks.temporaryResponder = nil
+            requestedFocus = nil
         }
         .task(id: diff) {
             let tokens = await DiffSyntax.reviewColours(for: [diff])
@@ -862,7 +929,16 @@ private struct HostedReviewDiffView: View {
 
     private func rowFocus(for line: DiffLine) -> HostedReviewDiffRowFocus? {
         guard uniqueFile, let row = HostedReviewDiffRow(file: identity, line: line) else { return nil }
-        return HostedReviewDiffRowFocus(row: row, focus: $controlFocus, requested: isActive() ? requestedFocus : nil,
+        let expected = requestedFocus
+        let control: HostedReviewDiffControl?
+        if case .control(let target, _) = expected, isActive(), !isBusy { control = target }
+        else { control = nil }
+        return HostedReviewDiffRowFocus(row: row, focus: $controlFocus, requested: control,
+            mayTakeFocus: {
+                guard case .control(_, let explicit) = expected, requestedFocus == expected,
+                      isActive(), !isBusy else { return false }
+                return explicit || mayRestorePassiveFocus()
+            },
             setVisible: { visibilityChanged(row: row, line: line.id, visible: $0) })
     }
 
@@ -873,28 +949,57 @@ private struct HostedReviewDiffView: View {
         bookmarks.visible = first
     }
 
-    private func restoreBookmark(using proxy: ScrollViewProxy, restoreControl: Bool) {
+    private func restoreBookmark(using proxy: ScrollViewProxy, restoreControl: Bool, explicit: Bool) {
+        if restoreControl, !explicit, !mayRestorePassiveFocus() { bookmarks.control = nil }
         let control = restoreControl ? bookmarks.control : nil
         guard uniqueFile else {
             clearBookmarks()
             if isActive() { proxy.scrollTo(ScrollTarget.top, anchor: .top) }
-            if restoreControl { focusFallback() }
+            if control != nil { requestedFocus = .heading }
             return
         }
         guard let row = control?.row ?? bookmarks.visible else { return }
         guard let line = row.resolve(in: diff, file: identity) else {
             clearBookmarks()
             proxy.scrollTo(ScrollTarget.top, anchor: .top)
-            if restoreControl { focusFallback() }
+            if control != nil { requestedFocus = .heading }
             return
         }
         proxy.scrollTo(line.id, anchor: .top)
-        requestedFocus = control
+        if let control {
+            if canRestoreControl(control.action, on: line) {
+                if controlFocus != control { requestedFocus = .control(control, explicit: explicit) }
+            } else {
+                bookmarks.control = nil
+                requestedFocus = .heading
+            }
+        }
+    }
+
+    private func mayRestorePassiveFocus() -> Bool {
+        canRestoreFocus(bookmarks.temporaryResponder)
+    }
+
+    private func controlRemainsAvailable(_ control: HostedReviewDiffControl) -> Bool {
+        guard session.canNavigate, uniqueFile, let line = control.row.resolve(in: diff, file: identity) else { return false }
+        return canRestoreControl(control.action, on: line)
+    }
+
+    private func canRestoreControl(_ action: HostedReviewDiffControl.Action, on line: DiffLine) -> Bool {
+        if action == .comment { return !lineComments(line).isEmpty }
+        guard let row = rows[line.id] else { return false }
+        if action == .feedback { return true }
+        guard let location = HostedReviewDiffRow(file: identity, line: line), expanded.contains(location) else { return false }
+        return row.threads.contains { thread in
+            HostedDiscussionCard.Controls(thread: thread, session: session, browserURL: draftActions.browserURL)
+                .canFocus(action, threadID: thread.id)
+        } || row.drafts.contains { draftActions.canFocus(action, draft: $0) }
     }
 
     private func clearBookmarks() {
         bookmarks.visible = nil
         bookmarks.control = nil
+        bookmarks.temporaryResponder = nil
         requestedFocus = nil
     }
 
