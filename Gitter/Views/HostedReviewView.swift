@@ -556,7 +556,7 @@ struct HostedReviewView: View {
     }
 }
 
-private enum HostedReviewPane: Hashable {
+enum HostedReviewPane: Hashable {
     case diff, review
 
     var title: String {
@@ -573,14 +573,20 @@ private extension FocusedValues {
 
 /// The native summary editor and other AppKit controls can hold first responder outside SwiftUI's focus system.
 @MainActor
-private final class HostedReviewPaneFocus {
+final class HostedReviewPaneFocus {
     weak var diff: NSView?
     weak var review: NSView?
 
     var responderPane: HostedReviewPane? {
-        guard let window = diff?.window, let responder = window.firstResponder as? NSView else { return nil }
-        let visibleResponder = responder.enclosingScrollView ?? responder
-        let responderFrame = visibleResponder.convert(visibleResponder.visibleRect, to: nil)
+        guard let window = diff?.window, let responder = window.firstResponder as? NSView,
+              !responder.isHiddenOrHasHiddenAncestor else { return nil }
+        var focusRegion = responder.enclosingScrollView ?? responder
+        // A text view keeps first responder when its scroll view clips out of Review.
+        // Use the enclosing viewport to find the pane that owns it.
+        while focusRegion.visibleRect.isEmpty, let enclosing = focusRegion.enclosingScrollView {
+            focusRegion = enclosing
+        }
+        let responderFrame = focusRegion.convert(focusRegion.visibleRect, to: nil)
         guard !responderFrame.isEmpty else { return nil }
         if let diff, diff.convert(diff.bounds, to: nil).contains(responderFrame) { return .diff }
         if let review, review.convert(review.bounds, to: nil).contains(responderFrame) { return .review }

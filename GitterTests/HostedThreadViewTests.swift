@@ -45,10 +45,17 @@ struct HostedThreadViewTests {
         #expect(window.firstResponder !== editor)
         #expect(editor.isHiddenOrHasHiddenAncestor)
         #expect(window.contentView?.hitTest(point)?.isDescendant(of: editor) != true)
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let rail = try #require(nativeView(NSTableView.self, in: split.arrangedSubviews.first))
+        try #require(window.makeFirstResponder(rail) && window.firstResponder === rail)
+        var reachedAnotherResponder = false
         for _ in 0..<12 {
+            let previous = window.firstResponder
             window.selectNextKeyView(nil)
+            if let current = window.firstResponder, current !== previous { reachedAnotherResponder = true }
             #expect(window.firstResponder !== editor)
         }
+        #expect(reachedAnotherResponder)
         #expect(nativeView(HostedFeedbackTextView.self, in: window.contentView) === editor)
     }
 
@@ -68,6 +75,48 @@ struct HostedThreadViewTests {
         try #require(element("Diff", in: window) != nil)
         #expect(element("Review and Post…", in: window) != nil)
         #expect(window.firstResponder === editor)
+        #expect(nativeView(HostedFeedbackTextView.self, in: window.contentView) === editor)
+    }
+
+    @Test func collapsingKeepsTheFocusedSummaryWhenItIsClippedByTheReviewScrollView() async throws {
+        let client = Client(supportsSummary: true, extraRequestDiscussions: 20)
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
+        defer { fixture.close() }
+        let window = fixture.window
+
+        try #require(press("Review", in: window))
+        try #require(press("Diff", in: window))
+        window.setContentSize(NSSize(width: 1_200, height: 760))
+        await Task.yield()
+        try #require(element("Diff", in: window) == nil)
+
+        let editor = try #require(nativeView(HostedFeedbackTextView.self, in: window.contentView))
+        let editorScroll = try #require(editor.enclosingScrollView)
+        let reviewScroll = try #require(editorScroll.enclosingScrollView)
+        try #require(window.makeFirstResponder(editor))
+        let clip = reviewScroll.contentView
+        let end = clip.isFlipped ? clip.documentRect.maxY - clip.bounds.height : clip.documentRect.minY
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: end))
+        reviewScroll.reflectScrolledClipView(clip)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try #require(window.firstResponder === editor)
+        try #require(editorScroll.visibleRect.isEmpty)
+        try #require(!fixture.session.hasUnsettledSummary)
+
+        let split = try #require(nativeView(NSSplitView.self, in: window.contentView))
+        let diffScroll = try #require(nativeView(NSScrollView.self, in: split.arrangedSubviews.last, matching: {
+            $0 !== reviewScroll && !$0.isDescendant(of: reviewScroll)
+        }))
+        let paneFocus = HostedReviewPaneFocus()
+        paneFocus.diff = diffScroll
+        paneFocus.review = reviewScroll
+        #expect(paneFocus.responderPane == .review)
+
+        window.setContentSize(NSSize(width: 800, height: 640))
+        await Task.yield()
+        try #require(element("Diff", in: window) != nil)
+        #expect(window.firstResponder === editor)
+        #expect(!editorScroll.isHiddenOrHasHiddenAncestor)
         #expect(nativeView(HostedFeedbackTextView.self, in: window.contentView) === editor)
     }
 
@@ -571,8 +620,12 @@ struct HostedThreadViewTests {
         private(set) var writes: [Write] = []
 
         private let supportsSummary: Bool
+        private let extraRequestDiscussions: Int
 
-        init(supportsSummary: Bool = false) { self.supportsSummary = supportsSummary }
+        init(supportsSummary: Bool = false, extraRequestDiscussions: Int = 0) {
+            self.supportsSummary = supportsSummary
+            self.extraRequestDiscussions = extraRequestDiscussions
+        }
 
         func identity() async throws -> HostedIdentity { Self.account }
         func openRequests(in project: HostedProject) async throws -> [HostedRequest] { [request(in: project)] }
@@ -598,7 +651,10 @@ struct HostedThreadViewTests {
                                  revision: revision, isOutdated: false),
                 HostedDiscussion(id: "25", author: "Read-only reviewer", body: "Read-only request discussion",
                                  anchor: nil, revision: nil, isOutdated: false)
-            ]
+            ] + (0..<extraRequestDiscussions).map { index in
+                HostedDiscussion(id: "additional-\(index)", author: "Fixture", body: "Request discussion \(index)",
+                                 anchor: nil, revision: nil, isOutdated: false)
+            }
             let actions = HostedThreadActions(target: .init(project: project, number: number, id: .gitHub(rootCommentID: 17)),
                 resolution: .init(gitHubThreadID: "fixture-thread", isResolved: resolved, canResolve: !resolved, canReopen: resolved))
             let files = supportsSummary ? ["Policy.swift", "Rules.swift"].map {
