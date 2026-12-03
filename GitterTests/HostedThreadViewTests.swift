@@ -975,6 +975,38 @@ struct HostedThreadViewTests {
         #expect(postFrame.midY > draftFrame.midY)
     }
 
+    @Test func publishedRequestDiscussionFormatsMarkdownAlongsideProviderText() async throws {
+        let body = """
+        I reviewed the changes with @reviewer.
+
+        ### Follow up
+
+        - **Correctness**: Check `Sources/Example.swift`.
+        - Revisit `abc1234`.
+
+        *Automated review for @reviewer.*
+
+        <!-- provider metadata -->
+        """
+        let fixture = try await Fixture(size: NSSize(width: 800, height: 900),
+            client: Client(supportsSummary: true, requestDiscussionBody: body))
+        defer { fixture.close() }
+        let window = fixture.window
+        try #require(press("Review", in: window))
+        let staticText: Set<NSAccessibility.Role> = [.staticText]
+        // The author confirms the discussion card is mounted before looking for formatted content.
+        try #require(!elements("Read-only reviewer", in: window, roles: staticText).isEmpty)
+        let textRoles = staticText.union([.init(rawValue: "AXHeading")])
+        for text in ["Follow up", "Correctness: Check Sources/Example.swift.", "Revisit abc1234.",
+                     "Automated review for @reviewer.", "<!-- provider metadata -->"] {
+            let matches = elements(text, in: window, roles: textRoles)
+            #expect(matches.contains { ($0.accessibilityFrame?().height ?? 0) > 0 }, Comment(rawValue: text))
+        }
+        #expect(elements("•", in: window, roles: staticText).count == 2)
+        #expect(elements(body, in: window, roles: staticText).isEmpty)
+        #expect(fixture.session.inlineFeedback.requestThreads.first?.root.body == body)
+    }
+
     @Test func aRefusedInlineReplyLeavesTheExactEditAndDoesNotSwitchPanes() async throws {
         let client = Client(supportsSummary: true, includesInlineThread: true)
         let fixture = try await Fixture(size: NSSize(width: 800, height: 640), client: client)
@@ -1522,13 +1554,16 @@ struct HostedThreadViewTests {
         private let extraRequestDiscussions: Int
         private var filePaths: [String]
         private let includesInlineThread: Bool
+        private let requestDiscussionBody: String
 
         init(supportsSummary: Bool = false, extraRequestDiscussions: Int = 0,
-             filePaths: [String] = ["Policy.swift", "Rules.swift"], includesInlineThread: Bool = false) {
+             filePaths: [String] = ["Policy.swift", "Rules.swift"], includesInlineThread: Bool = false,
+             requestDiscussionBody: String = "Read-only request discussion") {
             self.supportsSummary = supportsSummary
             self.extraRequestDiscussions = extraRequestDiscussions
             self.filePaths = filePaths
             self.includesInlineThread = includesInlineThread
+            self.requestDiscussionBody = requestDiscussionBody
         }
 
         func identity() async throws -> HostedIdentity { Self.account }
@@ -1569,7 +1604,7 @@ struct HostedThreadViewTests {
                 HostedDiscussion(id: "17", author: "Fixture", body: "Outside-diff discussion",
                                  anchor: .init(oldPath: "Missing.swift", newPath: "Missing.swift", oldLine: nil, newLine: 100),
                                  revision: revision, isOutdated: false),
-                HostedDiscussion(id: "25", author: "Read-only reviewer", body: "Read-only request discussion",
+                HostedDiscussion(id: "25", author: "Read-only reviewer", body: requestDiscussionBody,
                                  anchor: nil, revision: nil, isOutdated: false)
             ] + (0..<extraRequestDiscussions).map { index in
                 HostedDiscussion(id: "additional-\(index)", author: "Fixture", body: "Request discussion \(index)",

@@ -338,7 +338,7 @@ struct HostedDiscussionCard: View {
                             Text(HostedReviewWording.resolvedDiscussion).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    HostedFeedbackText(source: note.body)
+                    HostedDiscussionText(source: note.body)
                 }
             }
             threadControls

@@ -114,7 +114,18 @@ actor DebugHostedReviewFixture: HostedReviewClient {
             case 2: "Can we preserve the rejection reason?"
             case 21: "Older feedback about the source policy."
             case 22: "The file for this discussion is missing."
-            case 23: "Coordinate the rollout with the platform team."
+            case 23: """
+                Coordinate the rollout with @platform.
+
+                ### Follow up
+
+                - **Correctness**: Check `services/router/policy.swift` before widening the rollout.
+                - Keep the recovery test from `abc1234`.
+
+                ### Notes
+
+                *Automated review for @platform.*
+                """
             default: "Please check this route rule."
             }
             discussions.append(HostedDiscussion(id: id, author: index.isMultiple(of: 2) ? "Noor Malik" : "Eli Park",

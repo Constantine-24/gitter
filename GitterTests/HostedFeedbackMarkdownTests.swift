@@ -310,4 +310,30 @@ struct HostedFeedbackMarkdownTests {
         #expect(Markdown.serialize([.prose([.init(text: "See @reviewer", style: .plain)])]) == nil)
         #expect(Markdown.serialize([.prose([.init(text: "First\n\nSecond", style: .bold)])]) == nil)
     }
+
+    @Test func publishedDiscussionsRenderWrappedItemsAndKeepUnsupportedBlocksLiteral() {
+        let literalBlocks = [
+            "<!-- provider metadata\n\n### Still metadata\n-->",
+            "[custom destination](file:///tmp/test)",
+            "![image](https://example.test/image)",
+            "```suggestion\n### Suggested source\n\nreplacement()\n```"
+        ]
+        let source = (["### Details", "- **Fix** the check.\n  Rerun `test()`.\n- Review abc1234."]
+            + literalBlocks + ["Read the [guide](https://example.test/docs)."])
+            .joined(separator: "\n\n").replacingOccurrences(of: "\n", with: "\r\n")
+        let expected: [Markdown.Block] = [
+            .heading(level: 3, spans: [.init(text: "Details", style: .plain)]),
+            .list(orderedStart: nil, items: [
+                [.init(text: "Fix", style: .bold), .init(text: " the check.\nRerun ", style: .plain),
+                 .init(text: "test()", style: .inlineCode), .init(text: ".", style: .plain)],
+                [.init(text: "Review abc1234.", style: .plain)]
+            ])
+        ] + literalBlocks.map { .prose([.init(text: $0, style: .plain)]) } + [
+            .prose([.init(text: "Read the ", style: .plain),
+                    .init(text: "guide", style: .plain, link: "https://example.test/docs"),
+                    .init(text: ".", style: .plain)])
+        ]
+        #expect(Markdown.discussionBlocks(source) == expected)
+        #expect(Markdown.parse(source) == nil)
+    }
 }

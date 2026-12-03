@@ -1210,6 +1210,14 @@ struct HostedFeedbackText: View {
     }
 }
 
+struct HostedDiscussionText: View {
+    let source: String
+
+    var body: some View {
+        HostedFeedbackBlocks(blocks: HostedFeedbackMarkdown.discussionBlocks(source))
+    }
+}
+
 private struct HostedFeedbackBlocks: View {
     let blocks: [HostedFeedbackMarkdown.Block]
 
