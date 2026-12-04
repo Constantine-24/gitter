@@ -51,6 +51,32 @@ struct HostedReviewInlineFeedbackTests {
         ])
     }
 
+    @Test func readOnlyResolutionMetadataCountsEachCurrentUnresolvedOrUnknownThreadOnce() throws {
+        let file = renamedFile()
+        let location = anchor("old.swift", "new.swift", old: 1, new: 1)
+        let project = HostedProject(provider: .gitLab, baseURL: URL(string: "https://example.test")!, path: "review/app")
+        let actions = [
+            "resolved": HostedThreadActions(target: .init(project: project, number: 1,
+                id: .gitLab(discussionID: "resolved", rootNoteID: 1)), resolution: .init(gitHubThreadID: nil,
+                    isResolved: true, canResolve: false, canReopen: false)),
+            "unresolved": HostedThreadActions(target: .init(project: project, number: 1,
+                id: .gitLab(discussionID: "unresolved", rootNoteID: 2)), resolution: .init(gitHubThreadID: nil,
+                    isResolved: false, canResolve: false, canReopen: false))
+        ]
+        let feedback = try index(files: [file], notes: [
+            note("resolved", at: location),
+            note("unresolved", at: location),
+            note("reply", thread: "unresolved", at: location),
+            note("unknown", at: location),
+            note("unavailable", at: anchor("other.swift", "other.swift", old: 1, new: 1))
+        ], drafts: [draft("draft", at: location)], actions: actions)
+        let contents = try #require(feedback.files[Data("new.swift".utf8)])
+        #expect(contents.cues.unresolved == 1)
+        #expect(contents.cues.unknown == 1)
+        #expect(contents.cues.drafts == 1)
+        #expect(contents.rows[0]?.threads.map(\.id) == ["resolved", "unresolved", "unknown"])
+    }
+
     @Test func matchesProviderPathsForAddedAndDeletedFiles() throws {
         let files = [
             HostedFile(oldPath: nil, newPath: "added", kind: .added, patch: "@@ -0,0 +1 @@\n+added\n"),
@@ -141,18 +167,74 @@ struct HostedReviewInlineFeedbackTests {
         #expect(nextRow.drafts.map(\.id) == ["saved"])
     }
 
+    @Test func aBookmarkResolvesByCoordinatesEvenWhenItsParseIndexChanges() throws {
+        let project = HostedProject(provider: .gitLab, baseURL: URL(string: "https://example.test")!, path: "review/app")
+        let scope = HostedDraftScope(project: project, accountID: "original", number: 12)
+        let original = HostedReviewDiffIdentity(scope: scope, revision: revision,
+            oldPath: Data("caf\u{E9}".utf8), newPath: Data("renamed".utf8))
+        let earlier = DiffLine(id: 1, kind: .context, oldNumber: 8, newNumber: 9, text: "same")
+        let reparsed = DiffLine(id: 3, kind: .context, oldNumber: 8, newNumber: 9, text: "same")
+        let row = try #require(HostedReviewDiffRow(file: original, line: earlier))
+        let file = diff([reparsed])
+        #expect(row.resolve(in: file, file: original) == reparsed)
+        #expect(row.resolve(in: diff([]), file: original) == nil)
+        let duplicate = DiffLine(id: 45, kind: .context, oldNumber: 8, newNumber: 9, text: "same")
+        #expect(row.resolve(in: diff([reparsed, duplicate]), file: original) == nil)
+    }
+
+    @Test func aBookmarkCannotCrossScopeRevisionOrEitherRawPath() throws {
+        let project = HostedProject(provider: .gitLab, baseURL: URL(string: "https://example.test")!, path: "review/app")
+        let anotherProject = HostedProject(provider: .gitLab, baseURL: project.baseURL, path: "other/app")
+        let scope = HostedDraftScope(project: project, accountID: "original", number: 12)
+        let oldPath = Data("caf\u{E9}".utf8)
+        let newPath = Data("renam\u{E9}d".utf8)
+        let original = HostedReviewDiffIdentity(scope: scope, revision: revision, oldPath: oldPath, newPath: newPath)
+        let line = DiffLine(id: 1, kind: .removed, oldNumber: 8, newNumber: nil, text: "same")
+        let row = try #require(HostedReviewDiffRow(file: original, line: line))
+        let file = diff([line])
+        let rejected = [
+            HostedReviewDiffIdentity(scope: .init(project: anotherProject, accountID: "original", number: 12),
+                revision: revision, oldPath: oldPath, newPath: newPath),
+            HostedReviewDiffIdentity(scope: .init(project: project, accountID: "different", number: 12),
+                revision: revision, oldPath: oldPath, newPath: newPath),
+            HostedReviewDiffIdentity(scope: .init(project: project, accountID: "original", number: 13),
+                revision: revision, oldPath: oldPath, newPath: newPath),
+            HostedReviewDiffIdentity(scope: scope, revision: .init(base: "other", head: "head", start: "start"),
+                oldPath: oldPath, newPath: newPath),
+            HostedReviewDiffIdentity(scope: scope, revision: .init(base: "base", head: "other", start: "start"),
+                oldPath: oldPath, newPath: newPath),
+            HostedReviewDiffIdentity(scope: scope, revision: .init(base: "base", head: "head", start: "other"),
+                oldPath: oldPath, newPath: newPath),
+            HostedReviewDiffIdentity(scope: scope, revision: revision,
+                oldPath: Data("cafe\u{301}".utf8), newPath: newPath),
+            HostedReviewDiffIdentity(scope: scope, revision: revision,
+                oldPath: oldPath, newPath: Data("rename\u{301}d".utf8))
+        ]
+        #expect(row.resolve(in: file, file: original) == line)
+        for identity in rejected {
+            #expect(row.resolve(in: file, file: identity) == nil)
+        }
+    }
+
+    private func diff(_ lines: [DiffLine]) -> FileDiff {
+        FileDiff(oldPath: "original", newPath: "renamed", kind: .renamed, isBinary: false, hunks: [
+            Hunk(header: "@@", oldStart: 8, oldCount: 1, newStart: 9, newCount: 1, lines: lines)
+        ])
+    }
+
     private func renamedFile(old: String = "old.swift", new: String = "new.swift") -> HostedFile {
         HostedFile(oldPath: old, newPath: new, kind: .renamed,
             patch: "@@ -1,2 +1,2 @@\n context\n-deleted\n+inserted\n\\ No newline at end of file\n")
     }
 
     private func index(provider: HostedProvider = .gitLab, files: [HostedFile],
-                       notes: [HostedDiscussion], drafts: [HostedDraft] = []) throws -> HostedReviewInlineFeedback {
+                       notes: [HostedDiscussion], drafts: [HostedDraft] = [],
+                       actions: [String: HostedThreadActions] = [:]) throws -> HostedReviewInlineFeedback {
         let request = HostedRequest(number: 1, title: "Change", author: "author", sourceBranch: "source",
             targetBranch: "target", isDraft: false, isOpen: true,
             webURL: try #require(URL(string: "https://example.test/changes/1")))
         let snapshot = HostedReviewSnapshot(request: request, revision: revision, files: files, discussions: notes,
-            verdicts: [.comment], filesIncomplete: false)
+            verdicts: [.comment], filesIncomplete: false, threadActions: actions)
         return HostedReviewInlineFeedback(snapshot: snapshot, drafts: drafts, provider: provider)
     }
 

@@ -3,6 +3,9 @@ import GitCore
 // Provider text is passed to Text(verbatim:). These strings describe Gitter's own state and actions.
 enum HostedReviewWording {
     static let title = "Hosted Review"
+    static let diffPane = "Diff"
+    static let reviewPane = "Review"
+    static let finishSummaryBeforeDiff = "Finish or discard the unsaved Review Summary before switching to Diff."
     static let connections = "Review Connections"
     static let openSettings = "Open Settings"
     static let provider = "Provider"
@@ -122,9 +125,14 @@ enum HostedReviewWording {
     static let discardRecoveryDrafts = "Discard Recovery Copies"
     static let discardRecoveryPrompt = "Discard these local draft copies?"
     static let feedbackPublished = "Review feedback posted."
+    static let draftSaved = "Draft saved."
+    static let draftDeleted = "Draft deleted."
     static let verdictApplied = "Review verdict recorded."
-    static let feedbackOnly = "Feedback posted. Approval still needs attention."
     static let reviewUnconfirmed = "The provider could not confirm the review result."
+    static let writeUnconfirmed = "Write outcome unconfirmed."
+    static let reviewNeedsAttention = "Review needs attention."
+    static let reviewRecovery = "Review Recovery"
+    static let recoveryHeading = "Recovery"
     static let noProject = "No GitHub or connected GitLab project matches this repository’s remotes. For a self-managed GitLab instance, add its HTTPS address in Settings."
     static let noConnection = "Connect an account for this project in Settings."
     static let chooseAnotherProject = "The selected project is no longer available. Choose another project in the sidebar."
@@ -201,6 +209,12 @@ enum HostedReviewWording {
         }
     }
 
+    static func submissionAttention(_ outcome: HostedSubmission) -> String? {
+        guard !outcome.requiresReconciliation else { return nil }
+        if outcome.message != nil || (outcome.feedbackPublished && !outcome.verdictApplied) { return reviewNeedsAttention }
+        return outcome.feedbackPublished || outcome.verdictApplied ? nil : reviewUnconfirmed
+    }
+
     static func requestLinkHint(_ project: HostedProject) -> String {
         let kind = project.provider == .gitHub ? "pull request" : "merge request"
         return "Paste a \(kind) link for \(project.path) on \(project.baseURL.absoluteString)."
@@ -226,6 +240,17 @@ enum HostedReviewWording {
         if threads == 0 { return draftCount }
         if drafts == 0 { return discussionCount }
         return "\(discussionCount), \(draftCount)"
+    }
+
+    static func fileFeedbackDetails(_ cues: HostedReviewInlineFeedback.Cues) -> String {
+        let unresolved = "\(cues.unresolved) unresolved \(cues.unresolved == 1 ? "discussion" : "discussions")"
+        let unknown = "\(cues.unknown) \(cues.unknown == 1 ? "discussion" : "discussions") with unknown status"
+        let drafts = "\(cues.drafts) \(cues.drafts == 1 ? "draft" : "drafts")"
+        return [
+            cues.unresolved > 0 ? unresolved : nil,
+            cues.unknown > 0 ? unknown : nil,
+            cues.drafts > 0 ? drafts : nil
+        ].compactMap { $0 }.joined(separator: ", ")
     }
 
     static func inlineFeedbackLabel(isExpanded: Bool, oldLine: Int?, newLine: Int?) -> String {

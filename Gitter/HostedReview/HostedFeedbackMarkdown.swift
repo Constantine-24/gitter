@@ -34,8 +34,10 @@ enum HostedFeedbackMarkdown {
         pattern: #"^[ ]{0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|(?:=+|-+)[ ]*$|/[A-Za-z_])"#)
     private static let ruleSyntax = try! NSRegularExpression(
         pattern: #"^[ ]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$"#)
-    private static let providerSyntax = try! NSRegularExpression(
-        pattern: #"(?i)(?:(?:https?|ftp)://|www\.|@[\p{L}\p{N}_-]|[!$&][0-9]|(?<=[\p{L}\p{M}\p{N}_./-])#[0-9]|[%~][\p{L}\p{N}_"]|\^[\p{L}\p{N}_]|\b(?:GH|GL)-[0-9]|\b[0-9a-f]{7,40}\b|:[A-Za-z0-9_+\-]+:|&(?:[a-z][a-z0-9]*|#x[0-9a-f]+|#[0-9]+);|\$[^\s$][^\n$]*\$|\$\$)"#)
+    private static let providerReferences = try! NSRegularExpression(
+        pattern: #"(?i)(?:(?:https?|ftp)://|www\.|@[\p{L}\p{N}_-]|[!$&][0-9]|(?<=[\p{L}\p{M}\p{N}_./-])#[0-9]|[%~][\p{L}\p{N}_"]|\^[\p{L}\p{N}_]|\b(?:GH|GL)-[0-9]|\b[0-9a-f]{7,40}\b|:[A-Za-z0-9_+\-]+:)"#)
+    private static let providerMarkup = try! NSRegularExpression(
+        pattern: #"(?i)&(?:[a-z][a-z0-9]*|#x[0-9a-f]+|#[0-9]+);|\$[^\s$][^\n$]*\$|\$\$"#)
     private static let colorSyntax = try! NSRegularExpression(
         pattern: #"(?i)\A(?:\\?#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?)\([0-9.,% +/-]+\))\z"#)
     private static let linkEscapeSyntax = try! NSRegularExpression(
@@ -67,59 +69,99 @@ enum HostedFeedbackMarkdown {
                 && scalar.properties.generalCategory != .control
         }) else { return nil }
 
-        let lines = source.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        return parseBlocks(lines, quoteDepth: 0)
+        return parseBlocks(lines(in: source), quoteDepth: 0, forDiscussion: false)
     }
 
-    private static func parseBlocks(_ lines: [String], quoteDepth: Int) -> [Block]? {
+    /// Published notes may display supported blocks alongside provider-specific source.
+    static func discussionBlocks(_ source: String) -> [Block] {
+        if let blocks = parse(source) { return blocks }
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return parseBlocks(lines(in: normalized), quoteDepth: 0, forDiscussion: true) ?? [.prose(literal(source))]
+    }
+
+    private static func lines(in source: String) -> [String] {
+        source.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    private static func literal(_ source: String) -> [Span] {
+        [.init(text: source, style: .plain)]
+    }
+
+    private static func parseBlocks(_ lines: [String], quoteDepth: Int, forDiscussion: Bool) -> [Block]? {
         var index = 0
         var blocks: [Block] = []
         while index < lines.count {
-            let line = lines[index]
-            if isBlank(line) {
+            if isBlank(lines[index]) {
                 index += 1
-            } else if let fence = Fence(opening: line) {
-                let start = index + 1
-                guard !fence.indented, validLanguage(fence.language),
-                      let end = lines[start...].firstIndex(where: fence.closes) else { return nil }
-                let payload = lines[start..<end]
-                // One empty payload line renders a newline, which an empty model block cannot distinguish.
-                guard payload.count != 1 || !payload[start].isEmpty else { return nil }
-                blocks.append(.codeBlock(text: payload.joined(separator: "\n"), language: fence.language))
-                index = end + 1
-            } else if let heading = headingParts(line) {
-                guard !heading.text.unicodeScalars.contains("\t"),
-                      let spans = parseProse(heading.text) else { return nil }
-                blocks.append(.heading(level: heading.level, spans: spans))
-                index += 1
-            } else if quoteContent(line) != nil {
-                guard quoteDepth < maximumQuoteDepth else { return nil }
-                var quoted: [String] = []
-                while index < lines.count, let content = quoteContent(lines[index]) {
-                    quoted.append(content)
-                    index += 1
-                }
-                // Without an explicit marker this could be a lazy continuation of the quote.
-                guard index == lines.count || isBlank(lines[index]),
-                      let nested = parseBlocks(quoted, quoteDepth: quoteDepth + 1) else { return nil }
-                blocks.append(.quote(nested))
-            } else if let item = ListItem(line) {
-                guard let items = parseList(lines, at: &index, first: item) else { return nil }
-                blocks.append(.list(orderedStart: item.ordinal, items: items))
+                continue
+            }
+            let start = index
+            if let block = parseBlock(lines, at: &index, quoteDepth: quoteDepth, forDiscussion: forDiscussion) {
+                blocks.append(block)
+            } else if forDiscussion {
+                blocks.append(.prose(literal(lines[start..<index].joined(separator: "\n"))))
             } else {
-                let start = index
-                repeat {
-                    guard isProseLine(lines[index]) else { return nil }
-                    index += 1
-                } while index < lines.count && !endsProse(lines[index])
-
-                let paragraph = lines[start..<index]
-                guard paragraph.dropLast().allSatisfy({ !$0.hasSuffix("  ") }),
-                      let spans = parseProse(paragraph.joined(separator: "\n")) else { return nil }
-                blocks.append(.prose(spans))
+                return nil
             }
         }
         return blocks
+    }
+
+    // Consume a whole candidate block, including unsupported fenced content, before falling back to literal text.
+    private static func parseBlock(
+        _ lines: [String], at index: inout Int, quoteDepth: Int, forDiscussion: Bool
+    ) -> Block? {
+        let line = lines[index]
+        if let fence = Fence(opening: line) {
+            let start = index + 1
+            let end = lines[start...].firstIndex(where: fence.closes)
+            index = end.map { $0 + 1 } ?? lines.count
+            guard !fence.indented, validLanguage(fence.language), let end else { return nil }
+            let payload = lines[start..<end]
+            // One empty payload line renders a newline, which an empty model block cannot distinguish.
+            guard payload.count != 1 || !payload[start].isEmpty else { return nil }
+            return .codeBlock(text: payload.joined(separator: "\n"), language: fence.language)
+        }
+        if forDiscussion {
+            if let end = opaqueHTMLEnd(in: lines, at: index) {
+                index = end
+                return nil
+            }
+            if matches(ruleSyntax, in: line) {
+                index += 1
+                return nil
+            }
+        }
+        if let heading = headingParts(line) {
+            index += 1
+            guard !heading.text.unicodeScalars.contains("\t"),
+                  let spans = parseProse(heading.text, forDiscussion: forDiscussion) else { return nil }
+            return .heading(level: heading.level, spans: spans)
+        }
+        if quoteContent(line) != nil {
+            var quoted: [String] = []
+            while index < lines.count, let content = quoteContent(lines[index]) {
+                quoted.append(content)
+                index += 1
+            }
+            // Without an explicit marker this could be a lazy continuation of the quote.
+            guard quoteDepth < maximumQuoteDepth, index == lines.count || isBlank(lines[index]),
+                  let nested = parseBlocks(quoted, quoteDepth: quoteDepth + 1, forDiscussion: forDiscussion) else { return nil }
+            return .quote(nested)
+        }
+        if let item = ListItem(line) {
+            return parseList(lines, at: &index, first: item, forDiscussion: forDiscussion).map {
+                .list(orderedStart: item.ordinal, items: $0)
+            }
+        }
+
+        let start = index
+        repeat { index += 1 } while index < lines.count && !endsProse(lines[index], forDiscussion: forDiscussion)
+        let paragraph = lines[start..<index]
+        guard paragraph.allSatisfy(isProseLine), paragraph.dropLast().allSatisfy({ !$0.hasSuffix("  ") }),
+              let spans = parseProse(paragraph.joined(separator: "\n"), forDiscussion: forDiscussion) else { return nil }
+        return .prose(spans)
     }
 
     static func serialize(_ blocks: [Block]) -> String? {
@@ -219,8 +261,13 @@ enum HostedFeedbackMarkdown {
         let marker: Character
         let ordinal: Int?
         let indentation: Int
+        let contentIndentation: Int
         let text: String
         var isOrdered: Bool { ordinal != nil }
+
+        func containsContinuation(_ line: String) -> Bool {
+            line.utf8.prefix(while: { $0 == 32 }).count >= contentIndentation
+        }
 
         init?(_ line: String) {
             guard !matches(ruleSyntax, in: line),
@@ -232,39 +279,146 @@ enum HostedFeedbackMarkdown {
             self.marker = marker
             self.ordinal = match.3.flatMap { Int($0) }
             self.indentation = match.1.count
+            self.contentIndentation = match.1.count + match.2.count + max(padding, 1)
             self.text = text
         }
     }
 
-    private static func parseList(_ lines: [String], at index: inout Int, first: ListItem) -> [[Span]]? {
+    private static func parseList(
+        _ lines: [String], at index: inout Int, first: ListItem, forDiscussion: Bool
+    ) -> [[Span]]? {
+        var owner = first
+        func unsupported() -> [[Span]]? {
+            if forDiscussion { consumeUnsupportedList(lines, at: &index, owner: owner) }
+            return nil
+        }
         var items: [[Span]] = []
         while index < lines.count, let item = ListItem(lines[index]),
               item.marker == first.marker, item.indentation == first.indentation {
-            guard Fence(opening: item.text) == nil, isProseLine(item.text),
-                  let spans = parseProse(item.text) else { return nil }
-            items.append(spans)
+            owner = item
             index += 1
+            guard Fence(opening: item.text) == nil, isProseLine(item.text) else { return unsupported() }
+            var text = item.text
+            if forDiscussion {
+                while index < lines.count, !isBlank(lines[index]), item.containsContinuation(lines[index]) {
+                    let continuation = String(lines[index].unicodeScalars.dropFirst(item.contentIndentation))
+                    guard Fence(opening: continuation) == nil, isProseLine(continuation) else { return unsupported() }
+                    text += "\n" + continuation
+                    index += 1
+                }
+            }
+            guard let spans = parseProse(text, forDiscussion: forDiscussion) else { return unsupported() }
+            items.append(spans)
         }
-        // The flat model cannot represent lazy or indented continuations and loose items.
+        // Check for remaining continuation lines and loose items that the flat model cannot represent.
         guard let nextIndex = lines[index...].firstIndex(where: { !isBlank($0) }) else { return items }
         let next = lines[nextIndex]
         let indent = next.utf8.prefix(while: { $0 == 32 }).count
-        guard indent <= first.indentation, next.utf8.dropFirst(indent).first != 9 else { return nil }
+        guard indent <= first.indentation, next.utf8.dropFirst(indent).first != 9 else { return unsupported() }
         if let nextItem = ListItem(next) {
             // An adjacent list of the same kind would merge when we write canonical markers.
-            guard nextItem.isOrdered != first.isOrdered else { return nil }
+            guard forDiscussion || nextItem.isOrdered != first.isOrdered else { return unsupported() }
         } else {
-            guard nextIndex > index else { return nil }
+            guard nextIndex > index || (forDiscussion && endsProse(next, forDiscussion: true)) else { return unsupported() }
         }
         return items
     }
 
-    private static func endsProse(_ line: String) -> Bool {
+    private static func consumeUnsupportedList(_ lines: [String], at index: inout Int, owner: ListItem) {
+        // Keep indented content inside the literal list, including fences and HTML that span blank lines.
+        var owner = owner
+        while index < lines.count {
+            if isBlank(lines[index]) {
+                guard let next = lines[index...].firstIndex(where: { !isBlank($0) }),
+                      owner.containsContinuation(lines[next]) else { return }
+                index = next
+            }
+            let line = lines[index]
+            if let item = ListItem(line) {
+                if item.indentation == owner.indentation { owner = item }
+            } else if !owner.containsContinuation(line), endsProse(line, forDiscussion: true) {
+                return
+            }
+            index += 1
+        }
+    }
+
+    private static func endsProse(_ line: String, forDiscussion: Bool) -> Bool {
         if isBlank(line) || Fence(opening: line) != nil || headingParts(line) != nil || quoteContent(line) != nil {
             return true
         }
+        if forDiscussion, matches(ruleSyntax, in: line) || htmlTermination(in: line) != nil { return true }
         guard let item = ListItem(line), !item.text.isEmpty else { return false }
         return item.ordinal == nil || item.ordinal == 1
+    }
+
+    private static func opaqueHTMLEnd(in lines: [String], at index: Int) -> Int? {
+        switch htmlTermination(in: lines[index], allowsStandaloneTag: true) {
+        case .blankLine:
+            return lines[(index + 1)...].firstIndex(where: isBlank) ?? lines.count
+        case .delimiter(let suffix, let closer):
+            if suffix.range(of: closer, options: .caseInsensitive) != nil { return index + 1 }
+            return lines[(index + 1)...].firstIndex { $0.range(of: closer, options: .caseInsensitive) != nil }
+                .map { $0 + 1 } ?? lines.count
+        case nil:
+            return nil
+        }
+    }
+
+    private enum HTMLTermination {
+        case blankLine
+        case delimiter(suffix: String, closer: String)
+    }
+
+    // CommonMark block tags end at a blank line. Inline tags stay in the surrounding paragraph.
+    private static let htmlBlockTags: Set<String> = [
+        "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col",
+        "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
+        "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe",
+        "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p",
+        "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul"
+    ]
+
+    private static let standaloneHTMLTag = try! NSRegularExpression(
+        pattern: #"""
+        \A\x20{0,3}<
+        (?: /[A-Za-z][A-Za-z0-9-]*[\x20\t]*
+          | [A-Za-z][A-Za-z0-9-]*
+            (?: [\x20\t]+[A-Za-z_:][A-Za-z0-9_.:-]*
+                (?: [\x20\t]*=[\x20\t]*(?: "[^"]*" | '[^']*' | [^\x20\t"'=<>`]+ ) )?
+            )*[\x20\t]*/?
+        )>[\x20\t]*\z
+        """#, options: .allowCommentsAndWhitespace)
+
+    private static func htmlTermination(in line: String, allowsStandaloneTag: Bool = false) -> HTMLTermination? {
+        guard line.unicodeScalars.contains("<") else { return nil }
+        // CommonMark's raw-text HTML blocks keep their contents opaque across blank lines.
+        if let tag = line.firstMatch(of: #/^[ ]{0,3}<(pre|script|style|textarea)(?=[ \t>]|$)/#.ignoresCase()) {
+            return .delimiter(suffix: String(line[tag.range.upperBound...]), closer: "</\(tag.1)>")
+        }
+        if let tag = line.firstMatch(of: #/^[ ]{0,3}<\/?([A-Za-z][A-Za-z0-9-]*)(?=[ \t>]|\/>|$)/#),
+           htmlBlockTags.contains(tag.1.lowercased()) {
+            return .blankLine
+        }
+        // A complete standalone tag may start a block, but it cannot interrupt a paragraph.
+        if allowsStandaloneTag, matches(standaloneHTMLTag, in: line) { return .blankLine }
+        guard line.contains("<!--") else { return nil }
+        let scalars = Array(line.unicodeScalars)
+        var index = 0
+        while index < scalars.count {
+            if scalars[index] == "\\", index + 1 < scalars.count, isASCIIPunctuation(scalars[index + 1]) {
+                index += 2
+            } else if scalars[index] == "`" {
+                let openingEnd = endOfRun(scalars, from: index)
+                index = closingCodeDelimiter(scalars, openingEnd: openingEnd, width: openingEnd - index)?.upperBound
+                    ?? openingEnd
+            } else if scalars[index] == "<", scalars[index...].starts(with: "<!--".unicodeScalars) {
+                return .delimiter(suffix: String(String.UnicodeScalarView(scalars[(index + 4)...])), closer: "-->")
+            } else {
+                index += 1
+            }
+        }
+        return nil
     }
 
     private struct Fence {
@@ -321,7 +475,7 @@ enum HostedFeedbackMarkdown {
         return !matches(blockSyntax, in: line) && !matches(ruleSyntax, in: line)
     }
 
-    private static func parseProse(_ source: String, allowsLinks: Bool = true) -> [Span]? {
+    private static func parseProse(_ source: String, allowsLinks: Bool = true, forDiscussion: Bool) -> [Span]? {
         let scalars = Array(source.unicodeScalars)
         var spans: [Span] = []
         var index = 0
@@ -329,8 +483,8 @@ enum HostedFeedbackMarkdown {
         while index < scalars.count {
             let marker = scalars[index]
             if marker == "[" {
-                guard allowsLinks, !hasUnsupportedInline(plain),
-                      let label = readLink(scalars, at: &index) else { return nil }
+                guard allowsLinks, !hasUnsupportedInline(plain, forDiscussion: forDiscussion),
+                      let label = readLink(scalars, at: &index, forDiscussion: forDiscussion) else { return nil }
                 append(plain, style: .plain, to: &spans)
                 plain = ""
                 // Adjacent links to the same target cannot retain separate activation ranges.
@@ -345,24 +499,24 @@ enum HostedFeedbackMarkdown {
                     index = runEnd
                     continue
                 }
-                guard !hasUnsupportedInline(plain) else { return nil }
+                guard !hasUnsupportedInline(plain, forDiscussion: forDiscussion) else { return nil }
                 append(plain, style: .plain, to: &spans)
                 plain = ""
                 guard let span = marker == "`"
                     ? readCodeSpan(scalars, at: &index, openingEnd: runEnd)
-                    : readEmphasis(scalars, at: &index, openingEnd: runEnd) else { return nil }
+                    : readEmphasis(scalars, at: &index, openingEnd: runEnd, forDiscussion: forDiscussion) else { return nil }
                 append(span.text, style: span.style, to: &spans)
             } else if !readLiteral(scalars, at: &index, into: &plain) {
                 return nil
             }
         }
-        guard !hasUnsupportedInline(plain) else { return nil }
+        guard !hasUnsupportedInline(plain, forDiscussion: forDiscussion) else { return nil }
         append(plain, style: .plain, to: &spans)
         guard spansAlignWithCharacters(spans), !hasInlineDiff(spans) else { return nil }
         return spans
     }
 
-    private static func readLink(_ scalars: [Unicode.Scalar], at index: inout Int) -> [Span]? {
+    private static func readLink(_ scalars: [Unicode.Scalar], at index: inout Int, forDiscussion: Bool) -> [Span]? {
         let labelStart = index + 1
         var end = labelStart
         while end < scalars.count, scalars[end] != "]" {
@@ -379,7 +533,8 @@ enum HostedFeedbackMarkdown {
             }
         }
         guard end + 1 < scalars.count, scalars[end + 1] == "(",
-              var spans = parseProse(String(String.UnicodeScalarView(scalars[labelStart..<end])), allowsLinks: false),
+              var spans = parseProse(String(String.UnicodeScalarView(scalars[labelStart..<end])),
+                                     allowsLinks: false, forDiscussion: forDiscussion),
               !spans.isEmpty else { return nil }
         var targetEnd = end + 2
         guard let target = readLinkTarget(scalars, at: &targetEnd),
@@ -454,9 +609,9 @@ enum HostedFeedbackMarkdown {
         return true
     }
 
-    private static func hasUnsupportedInline(_ text: String) -> Bool {
-        // Bare issue references keep their exact spelling so the provider can link them on publication.
-        matches(providerSyntax, in: text)
+    private static func hasUnsupportedInline(_ text: String, forDiscussion: Bool) -> Bool {
+        // A published note can show provider references as inert text.
+        matches(providerMarkup, in: text) || (!forDiscussion && matches(providerReferences, in: text))
     }
 
     private static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
@@ -472,7 +627,22 @@ enum HostedFeedbackMarkdown {
     }
 
     private static func readCodeSpan(_ scalars: [Unicode.Scalar], at index: inout Int, openingEnd: Int) -> Span? {
-        let width = openingEnd - index
+        guard let closing = closingCodeDelimiter(scalars, openingEnd: openingEnd, width: openingEnd - index) else { return nil }
+        let end = closing.upperBound
+        // GitLab and GitHub also render dollar-wrapped backticks as math.
+        if index > 0, scalars[index - 1] == "$", end < scalars.count, scalars[end] == "$" { return nil }
+        var contents = scalars[openingEnd..<closing.lowerBound]
+        if contents.first == " ", contents.last == " ", contents.contains(where: { $0 != " " }) {
+            contents = contents.dropFirst().dropLast()
+        }
+        let text = String(String.UnicodeScalarView(contents))
+        // GitLab can display a color swatch beside these inline code forms.
+        guard !matches(colorSyntax, in: text) else { return nil }
+        index = end
+        return Span(text: text, style: .inlineCode)
+    }
+
+    private static func closingCodeDelimiter(_ scalars: [Unicode.Scalar], openingEnd: Int, width: Int) -> Range<Int>? {
         var cursor = openingEnd
         while cursor < scalars.count, scalars[cursor] != "\n" {
             guard scalars[cursor] == "`" else {
@@ -480,25 +650,15 @@ enum HostedFeedbackMarkdown {
                 continue
             }
             let runEnd = endOfRun(scalars, from: cursor)
-            if runEnd - cursor == width {
-                // GitLab and GitHub also render dollar-wrapped backticks as math.
-                if index > 0, scalars[index - 1] == "$", runEnd < scalars.count, scalars[runEnd] == "$" { return nil }
-                var contents = scalars[openingEnd..<cursor]
-                if contents.first == " ", contents.last == " ", contents.contains(where: { $0 != " " }) {
-                    contents = contents.dropFirst().dropLast()
-                }
-                let text = String(String.UnicodeScalarView(contents))
-                // GitLab can display a color swatch beside these inline code forms.
-                guard !matches(colorSyntax, in: text) else { return nil }
-                index = runEnd
-                return Span(text: text, style: .inlineCode)
-            }
+            if runEnd - cursor == width { return cursor..<runEnd }
             cursor = runEnd
         }
         return nil
     }
 
-    private static func readEmphasis(_ scalars: [Unicode.Scalar], at index: inout Int, openingEnd: Int) -> Span? {
+    private static func readEmphasis(
+        _ scalars: [Unicode.Scalar], at index: inout Int, openingEnd: Int, forDiscussion: Bool
+    ) -> Span? {
         let marker = scalars[index]
         let width = openingEnd - index
         let styles: [Style] = [.italic, .bold, .boldItalic]
@@ -518,7 +678,7 @@ enum HostedFeedbackMarkdown {
                 }
                 guard next == marker, runEnd - cursor == width,
                       canUseDelimiter(scalars, from: cursor, to: runEnd, opening: false),
-                      !hasUnsupportedInline(contents) else { return nil }
+                      !hasUnsupportedInline(contents, forDiscussion: forDiscussion) else { return nil }
                 index = runEnd
                 return Span(text: contents, style: styles[width - 1])
             }

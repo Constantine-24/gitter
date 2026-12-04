@@ -844,7 +844,8 @@ own feed (below), so nothing a script or a test does reaches GitHub.
 `DebugLaunchHooks+Continue.swift`, `DebugLaunchHooks+History.swift`,
 `DebugLaunchHooks+RemoteAdmin.swift`, `DebugLaunchHooks+Navigation.swift`,
 `DebugLaunchHooks+Search.swift`,
-`DebugLaunchHooks+Controls.swift`, `DebugLaunchHooks+Layout.swift`, `HarnessControls.swift` and
+`DebugLaunchHooks+Controls.swift`, `DebugLaunchHooks+Layout.swift`, `DebugHostedReviewFixture.swift`,
+`HarnessControls.swift` and
 `DebugLaunchGuard.swift` exist only in Debug builds
 (`#if DEBUG`, compiled out of Release) and drive the UI from environment variables, read once at
 startup. They exist because the verification environment has Screen Recording but not
@@ -924,6 +925,9 @@ The branch steps run in order, each waiting for the mutation the one before it s
 | `forcepush` / `confirmforcepush` | open the force push sheet (only possible after a rejected `push`), and answer it |
 | `deleteremote:<remote>/<branch>` / `confirmdeleteremote` | open the delete-on-remote sheet, and answer it |
 | `cancel` | stop what the network lane is running, and wait for it to say so |
+| `hostedFixture` | open GitLab fixture request !2461 in the guarded scratch window using the injected client (see below) |
+| `hostedFixture:advance` | advance that fixture's head from `49cbe18` to `b70c3a9`, request a refresh through the store and wait for the read if the session can refresh |
+| `hostedFixture:ledger` | print `hostedFixture mutations: …` for the injected client, including thread actions, draft saves/deletes and submissions |
 | `start:<step>` / `idle` | run a step without waiting for its network lane, so the next steps run *during* it; `idle` then waits for the lane to free — a lane an automatic fetch holds does not count (below) |
 | `stageall` / `commit:<subject>` | stage everything — during an operation, when files outside it would be added, it opens Stage All's question instead (`confirmstageall`) — and commit through the composer's own path |
 | `snapshot:<name>` | draw the window into `GITTER_DEBUG_SNAPSHOT_DIR/<name>.png`. On macOS 26 the drawing leaves the sidebar blank and has no key-window chrome (dimmed toolbar buttons, grey traffic lights), so a picture for the public docs is cropped to what draws as on screen: `docs/screenshots/conflict.png` is the three columns, headers and bottom bar of Resolve Conflicts, cut out at 1,400 points wide from a 1,641×790 window |
@@ -1058,6 +1062,38 @@ GIT_ALLOW_PROTOCOL=file GIT_SSH_COMMAND=/usr/bin/false GIT_CONFIG_GLOBAL=/dev/nu
   GITTER_DEBUG_DUMP_RESPONDER=1 GITTER_LOG_DIR="${scratch:?}/logs" \
   .build/DerivedData/Build/Products/Debug/Gitter.app/Contents/MacOS/Gitter 2> harness.log
 ```
+
+**Hosted Review fixture.** In the scratch repository named by `GITTER_DEBUG_OPEN`, configure
+a fetch remote URL of `https://gitlab.review.invalid/platform/router.git`. Run
+`GITTER_DEBUG_BRANCH_ACTION=hostedFixture` to open **!2461 Harden route policy** with Maya
+Chen's account. Use the same defaults and log isolation as for any guarded launch.
+`DebugHostedReviewFixture` injects the provider and keeps draft records under a unique
+`.gitter-hosted-preview-…` directory in that scratch repository. The client
+serves all reads and records mutations in memory without reaching the provider or Keychain.
+It starts with 150 files, repeated filenames in nested folders, a rename, an omitted patch,
+four drafts and multiple inline discussions. Two threads share new line 78 of
+`services/review/rules/policy.swift`.
+
+Use the real window's pointer and keyboard to open files and follow threads. Start at
+`GITTER_DEBUG_WINDOW=800x640` or `1200x760` and resize across the center area's 720-point
+threshold. Set the following variables before starting the guarded binary in the same shell.
+The first 30-second pause is for opening and canceling a confirmation. During the second,
+open the confirmation again and post the fixture review.
+
+```sh
+mkdir -p "${scratch:?}/snapshots"
+export GITTER_DEBUG_SNAPSHOT_DIR="$scratch/snapshots"
+export GITTER_DEBUG_BRANCH_ACTION='hostedFixture;wait:30;hostedFixture:ledger;snapshot:after-cancel;wait:30;hostedFixture:ledger;snapshot:after-post'
+```
+
+Both ledger readings go to the launch's stderr. The window snapshots go to the specified
+directory. For scripted pointer and key events, put the post-interaction ledger and snapshot
+steps in `GITTER_DEBUG_THEN`. Each new fixture launch starts with an empty ledger.
+
+`hostedFixture:advance` changes the fixture's head and asks the active session to refresh.
+Finish any write, settle the summary and close any editor or confirmation first. If the session
+was busy when the head advanced, use **Refresh Hosted Review** after it becomes available
+to see the stale drafts and move one to a line in the current revision.
 
 ## Status / roadmap
 
@@ -1265,3 +1301,36 @@ matching read and explicit acknowledgment before another write. Reply recovery c
 separately from review drafts. The provider, session and hosted view tests cover action
 eligibility, refusal, uncertain outcomes across restart and confirmed results after a failed
 refresh.
+
+The 0.8.8 preview keeps the resizable Hosted Review rail and request header outside the
+adaptive center panes. `HostedReviewView` measures the space left by the rail. At 720
+points or more it shows **Diff** and **Review** side by side. Below that it shows a pane
+selector. Both panes keep their view identity through the layout change. The inactive
+pane is hidden from hit testing and accessibility and its controls are disabled. The
+compact layout follows the AppKit first responder or SwiftUI focus on collapse, then the
+last explicit pane choice. An unsettled summary keeps Review visible and blocks compact
+navigation to Diff. File rows open Diff on a click or Return on a highlighted file,
+including on the selected file. Folder disclosure and refresh-driven selection leave the
+pane choice alone.
+
+`HostedReviewInlineFeedback` supplies file cues from the feedback placed on rendered diff
+rows. It counts unique unresolved threads, threads with unknown resolution and saved drafts
+separately. The row label supplies the path and counts for accessibility. Request-level
+and unplaced or older feedback stay in Review. **Move to Current Diff…** opens Diff before
+the user selects a new anchor.
+
+The hosted diff remembers the first visible logical row and focused line action, including
+on ordinary diff lines. The identity includes project, account, request, base/start/head
+revision, and the raw old and new paths. Restoration requires a unique match for the old
+and new coordinates. If the row disappears or becomes ambiguous, the diff scrolls back
+to the file header. A missing focused action can fall back to the Diff heading or selector.
+An omitted patch still uses its existing file-level fallback. The shared renderer only
+registers these row focus targets when Hosted Review supplies them.
+
+The request header shows confirmed write results and a **Review Recovery** shortcut
+when recovery is available. The shortcut brings the Review recovery section into view
+and gives its heading focus. A failed follow-up read keeps the confirmed outcome visible.
+If the write needs reconciliation, the recovery section offers inspection, acknowledgment
+after a matching refresh, and any saved recovery copies. An initial read failure can still
+show reconciliation and reply recovery without a snapshot. All writes still go through
+the existing session checks and provider confirmation.

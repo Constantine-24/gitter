@@ -109,6 +109,10 @@
     ///     removeworktree:<folder>      removeworktreestart:<folder> removeallmissing
     ///     worktreesheet                confirmremoveworktree[:none|:<name>]  noticeopen
     ///
+    ///   The hosted review fixture requires a scratch fetch remote matching DebugHostedReviewFixture.remote:
+    ///
+    ///     hostedFixture                  hostedFixture:advance       hostedFixture:ledger
+    ///
     ///   The window's layout (`DebugLaunchHooks+Layout`):
     ///
     ///     split                        togglesidebar                resize:<w>x<h>
@@ -303,6 +307,48 @@
             text?.replacingOccurrences(of: "\n", with: " \u{23CE} ") ?? "nil"
         }
 
+        private static weak var fixtureSession: HostedReviewSession?
+        private static var fixtureClient: DebugHostedReviewFixture?
+
+        private static func useHostedReviewFixture(_ command: String?, store: RepositoryStore) async {
+            if let command {
+                guard let session = fixtureSession, store.hostedReview === session, let fixtureClient else {
+                    log("hostedFixture: no fixture in the guarded target")
+                    return
+                }
+                switch command {
+                case "advance":
+                    await fixtureClient.advanceRevision()
+                    store.refreshHostedReview()
+                    await session.readTask?.value
+                case "ledger": log("hostedFixture mutations: \(await fixtureClient.mutations)")
+                default: log("unknown hostedFixture action: \(command)")
+                }
+                return
+            }
+            guard let root = store.root, DebugLaunchGuard.stepRefusal(root: root, ProcessInfo.processInfo.environment) == nil,
+                  store.canEnterHostedReview, store.snapshot?.refs.remotes.contains(where: {
+                $0.fetchURL == DebugHostedReviewFixture.remote
+            }) == true else {
+                log("hostedFixture: set the fixture remote on the guarded scratch repository")
+                return
+            }
+            let client = DebugHostedReviewFixture()
+            let directory = root.appending(path: ".gitter-hosted-preview-\(UUID())")
+            store.enterHostedReview(services: client.services(in: directory))
+            guard let session = store.hostedReview, session.projects.contains(DebugHostedReviewFixture.project) else {
+                log("hostedFixture: could not enter review")
+                return
+            }
+            fixtureSession = session
+            fixtureClient = client
+            session.selectProject(DebugHostedReviewFixture.project)
+            await session.readTask?.value
+            session.selectRequest(DebugHostedReviewFixture.requestNumber)
+            await session.readTask?.value
+            log("hostedFixture: \(session.snapshot?.files.count ?? 0) files, \(session.drafts.count) drafts")
+        }
+
         // MARK: - One step
 
         private static func perform(_ step: String, store: RepositoryStore) async {
@@ -315,6 +361,7 @@
             let second = fields.count > 2 ? fields[2] : nil
 
             switch command {
+            case "hostedFixture": await useHostedReviewFixture(first, store: store)
             case "switch": first.map { store.switchTo(branch: $0) }
             // A remote branch is spelled `origin/x`, which has no colon, so re-joining is only
             // needed for the ones that take two names.

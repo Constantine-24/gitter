@@ -26,6 +26,7 @@ struct DiffHunkView: View {
     @Binding var selection: DiffLineSelection
     var lineComments: ((DiffLine) -> [DiffLineCommentAction])? = nil
     var hostedFeedback: ((DiffLine) -> HostedReviewLineFeedback?)? = nil
+    var hostedRowFocus: ((DiffLine) -> HostedReviewDiffRowFocus?)? = nil
 
     @Environment(RepositoryStore.self) private var store
 
@@ -45,13 +46,15 @@ struct DiffHunkView: View {
         // text of each line costs one pass per reload and nothing while scrolling.
         ForEach(hunk.lines, id: \.self) { line in
             let feedback = hostedFeedback?(line)
+            let focus = hostedRowFocus?(line)
             let row = DiffLineRow(
                 line: line,
                 tokens: tokens?[line.id],
                 isSelected: ids.contains(line.id),
                 isSelectable: canStage && (line.kind == .added || line.kind == .removed),
                 comments: lineComments?(line) ?? [],
-                hostedFeedback: feedback
+                hostedFeedback: feedback,
+                hostedFocus: focus
             ) { extending in
                 if extending {
                     selection.extend(to: line, in: hunk)
@@ -59,11 +62,13 @@ struct DiffHunkView: View {
                     selection.toggle(line, in: hunk)
                 }
             }
-            if let feedback {
+            if let focus {
                 VStack(alignment: .leading, spacing: 0) {
-                    row
-                    if feedback.isExpanded { feedback.cards }
+                    row.onScrollVisibilityChange(threshold: 0.01, focus.setVisible)
+                        .onDisappear { focus.setVisible(false) }
+                    if let feedback, feedback.isExpanded { feedback.cards(focus: focus) }
                 }
+                .id(line.id)
             } else {
                 row
             }
@@ -171,6 +176,7 @@ private struct DiffLineRow: View {
     let isSelectable: Bool
     let comments: [DiffLineCommentAction]
     let hostedFeedback: HostedReviewLineFeedback?
+    let hostedFocus: HostedReviewDiffRowFocus?
     /// Called with `true` for a shift-click, which extends the range instead of toggling.
     let onTap: (Bool) -> Void
 
@@ -195,7 +201,7 @@ private struct DiffLineRow: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 6)
                 .padding(.trailing, 12)
-            if let hostedFeedback { hostedFeedback.marker }
+            if let hostedFeedback { hostedFeedback.marker.hostedDiffFocus(.feedback, in: hostedFocus) }
             ForEach(comments, id: \.title) { comment in
                 Button(action: comment.perform) {
                     Label(comment.title, systemImage: "plus.bubble")
@@ -206,6 +212,7 @@ private struct DiffLineRow: View {
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
                 .help(comment.title)
+                .hostedDiffFocus(.comment, in: hostedFocus)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

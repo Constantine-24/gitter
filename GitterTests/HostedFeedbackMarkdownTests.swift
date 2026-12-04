@@ -310,4 +310,92 @@ struct HostedFeedbackMarkdownTests {
         #expect(Markdown.serialize([.prose([.init(text: "See @reviewer", style: .plain)])]) == nil)
         #expect(Markdown.serialize([.prose([.init(text: "First\n\nSecond", style: .bold)])]) == nil)
     }
+
+    @Test func publishedDiscussionsRenderWrappedItemsAndKeepUnsupportedBlocksLiteral() {
+        let literalBlocks = [
+            "<!-- provider metadata\n\n### Still metadata\n-->",
+            "[custom destination](file:///tmp/test)",
+            "![image](https://example.test/image)",
+            "```suggestion\n### Suggested source\n\nreplacement()\n```"
+        ]
+        let source = (["### Details", "- **Fix** the check.\n  Rerun `test()`.\n- Review abc1234."]
+            + literalBlocks + ["Read the [guide](https://example.test/docs)."])
+            .joined(separator: "\n\n").replacingOccurrences(of: "\n", with: "\r\n")
+        let expected: [Markdown.Block] = [
+            .heading(level: 3, spans: [.init(text: "Details", style: .plain)]),
+            .list(orderedStart: nil, items: [
+                [.init(text: "Fix", style: .bold), .init(text: " the check.\nRerun ", style: .plain),
+                 .init(text: "test()", style: .inlineCode), .init(text: ".", style: .plain)],
+                [.init(text: "Review abc1234.", style: .plain)]
+            ])
+        ] + literalBlocks.map { .prose([.init(text: $0, style: .plain)]) } + [
+            .prose([.init(text: "Read the ", style: .plain),
+                    .init(text: "guide", style: .plain, link: "https://example.test/docs"),
+                    .init(text: ".", style: .plain)])
+        ]
+        #expect(Markdown.discussionBlocks(source) == expected)
+        #expect(Markdown.parse(source) == nil)
+    }
+
+    @Test(arguments: [
+        "<pre>\n\n[example](https://example.test)\n\n</pre>",
+        "<PRE class=\"sample\">\n\n### Still HTML\n\n</pRE>",
+        "<div>\n### [example](https://example.test)\n</div>",
+        "<details open>\n### [example](https://example.test)\n</details>",
+        "<kbd>\n### [example](https://example.test)\n</kbd>",
+        "<kbd title=\"A > B\" data-key=enter>\n### [example](https://example.test)\n</kbd>",
+        "</kbd>\n### [example](https://example.test)",
+        "Text <!-- metadata\n\n[example](https://example.test)\n\n-->",
+        "- <pre>\n\n  [example](https://example.test)\n\n  </pre>",
+        "- ```suggestion\n  ### Example\n  ```",
+        "-   First\n- ```suggestion\n  ### Example\n  ```",
+        "- Explanation\n  ```suggestion\n\n  [example](https://example.test)\n  ```"
+    ])
+    func publishedDiscussionOpaqueBlocksKeepTheirSourceAndEndBeforeTheNextHeading(_ block: String) {
+        let expected: [Markdown.Block] = [
+            .prose([.init(text: block, style: .plain)]),
+            .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
+        ]
+        let source = block + "\n\n### Next"
+        #expect(Markdown.discussionBlocks(source) == expected)
+        #expect(Markdown.parse(source) == nil)
+    }
+
+    @Test(arguments: ["<https://example.test>", "<reader@example.test>", "<kbd>Enter</kbd> to continue."])
+    func publishedDiscussionInlineMarkupDoesNotStartAnHTMLBlock(_ markup: String) {
+        #expect(Markdown.discussionBlocks(markup + "\n### Next") == [
+            .prose([.init(text: markup, style: .plain)]),
+            .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
+        ])
+    }
+
+    @Test func publishedDiscussionStandaloneTagDoesNotInterruptAParagraph() {
+        let paragraph = "Read the shortcut\n<kbd>"
+        #expect(Markdown.discussionBlocks(paragraph + "\n### Next") == [
+            .prose([.init(text: paragraph, style: .plain)]),
+            .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
+        ])
+    }
+
+    @Test func publishedDiscussionCodeDoesNotStartAnHTMLBlock() {
+        let source = "Use `<!--` and `<pre>` literally.\n\n```html\n<!--\n<pre>\n```\n\n### Next"
+        let expected: [Markdown.Block] = [
+            .prose([.init(text: "Use ", style: .plain), .init(text: "<!--", style: .inlineCode),
+                    .init(text: " and ", style: .plain), .init(text: "<pre>", style: .inlineCode),
+                    .init(text: " literally.", style: .plain)]),
+            .codeBlock(text: "<!--\n<pre>", language: "html"),
+            .heading(level: 3, spans: [.init(text: "Next", style: .plain)])
+        ]
+        #expect(Markdown.discussionBlocks(source) == expected)
+    }
+
+    @Test func publishedDiscussionThematicBreakPreservesFormattedParagraphsOnBothSides() {
+        let source = "**Before**\n***\n**After**"
+        #expect(Markdown.discussionBlocks(source) == [
+            .prose([.init(text: "Before", style: .bold)]),
+            .prose([.init(text: "***", style: .plain)]),
+            .prose([.init(text: "After", style: .bold)])
+        ])
+        #expect(Markdown.parse(source) == nil)
+    }
 }
