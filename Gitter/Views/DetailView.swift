@@ -152,20 +152,13 @@ struct DetailView: View {
     // MARK: - File list
 
     private var commitFileList: some View {
-        let showsCommit: Bool = if case .commit = store.selection { true } else { false }
-        // A newly selected commit can briefly retain the previous commit's file rows.
-        let markedPath = showsCommit && store.detailFilesSelection == store.selection
-            ? store.selectedPath : nil
-        return List(store.detailFiles, selection: pathBinding) { file in
+        List(store.detailFiles, selection: pathBinding) { file in
             HStack(spacing: 6) {
                 ChangeBadge(kind: file.staged)
                 Text(file.path)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            .padding(.leading, showsCommit ? SignatureSelectionCorners.contentInset : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .signatureSelection(markedPath == file.path)
             .tag(file.path)
         }
         .listStyle(.inset)

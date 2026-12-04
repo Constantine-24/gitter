@@ -83,12 +83,10 @@ final class RepositoryStore {
     var hostedReview: HostedReviewSession?
     var selectedPath: String?
     private(set) var detailFiles: [FileStatus] = []
-    private(set) var detailFilesSelection: Selection = .workingCopy
     /// The selected stash entry's files and diffs, both parts; nil unless a stash is selected
     /// and loaded. See `RepositoryStore+Detail`.
     private(set) var stashContents: StashContents?
     private(set) var diff: [FileDiff] = []
-    private(set) var displayedDiffSelection: Selection = .workingCopy
     /// Which side the loaded `diff` came from. `stagedView` flips the instant the user picks a
     /// row, while the matching `git diff` is still running, so for the time in between the two
     /// disagree. Anything that has to describe the diff actually on screen — the hunk buttons'
@@ -729,7 +727,7 @@ final class RepositoryStore {
         historyRows = .empty
         isLoadingOlderCommits = false
         detailCommit = nil
-        setDetailFiles([])
+        detailFiles = []
         stashContents = nil
         setDiff([], staged: stagedView)
         setConflict(nil, progress: nil)
@@ -1090,7 +1088,6 @@ final class RepositoryStore {
     /// internal (not private(set) write): used by +Detail.swift
     func setDetailFiles(_ files: [FileStatus]) {
         detailFiles = files
-        detailFilesSelection = selection
     }
 
     /// internal (not private(set) write): used by +Detail.swift
@@ -1731,7 +1728,6 @@ final class RepositoryStore {
             return new == diff.first { $0.id == id }
         }
         diff = newDiff
-        displayedDiffSelection = selection
         diffIsStaged = staged
         displayedDiffAllowsClipboardCopy = allowsClipboardCopy
         diffSyntaxTask?.cancel()

@@ -495,8 +495,7 @@ final class ResolverTextView: NSTextView {
 }
 
 /// One column: its text view in a scroll view, and over it the overlay with the line numbers,
-/// the bars, the outline of the current conflict and, in the Result, the selection corners,
-/// slot and badges.
+/// the bars, the outline of the current conflict and, in the Result, the slot and the badges.
 final class ResolverTextColumn: NSView {
     let column: ResolverColumn
     let scrollView = NSScrollView()
@@ -549,8 +548,8 @@ final class ResolverTextColumn: NSView {
 }
 
 /// Over a column, scrolled with it vertically but not sideways: the line numbers on their row's
-/// tint, the 3 pt bars, the outline of the current conflict and, in the Result, the selection
-/// corners, dashed slot with its chips, and badges. Clicks go through to the text, except on a chip.
+/// tint, the 3 pt bars, the outline of the current conflict and, in the Result, the dashed slot
+/// with its chips and the badges. Clicks go through to the text, except on a chip.
 final class ResolverColumnOverlay: NSView {
     static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
     static let badgeFont = NSFont.systemFont(ofSize: 10, weight: .medium)
@@ -613,10 +612,7 @@ final class ResolverColumnOverlay: NSView {
                 text.draw(at: NSPoint(x: numberWidth - 8 - size.width, y: y + (height - size.height) / 2), withAttributes: numberAttributes)
             }
         }
-        if column == .result {
-            drawSelection(dirtyRect)
-            drawSlots(dirtyRect)
-        }
+        if column == .result { drawSlots(dirtyRect) }
         drawOutline()
         if column == .result { drawBadges(dirtyRect) }
     }
@@ -663,22 +659,6 @@ final class ResolverColumnOverlay: NSView {
         palette.accent.setStroke()
         let path = NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4)
         path.lineWidth = 1.5
-        path.stroke()
-    }
-
-    private func drawSelection(_ dirtyRect: NSRect) {
-        // Use the row where navigation puts the Result caret, below any Show Base rows.
-        guard let current = model.current, let row = model.firstRow[current] else { return }
-        let rowRect = NSRect(x: bounds.minX, y: ResolverGeometry.y(ofRow: row),
-            width: bounds.width, height: ResolverGeometry.rowHeight)
-        guard rowRect.intersects(dirtyRect) else { return }
-        // Shorter legs fit between the column outline and the right edge of the slot and badges.
-        let corners = SignatureSelectionCorners().path(in: rowRect.insetBy(dx: 1.5, dy: 4))
-        let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        SignatureSelectionCorners.color(dark: dark, increasedContrast: increasedContrast).setStroke()
-        let path = NSBezierPath(cgPath: corners.cgPath)
-        path.lineWidth = SignatureSelectionCorners.lineWidth(increasedContrast: increasedContrast)
         path.stroke()
     }
 
