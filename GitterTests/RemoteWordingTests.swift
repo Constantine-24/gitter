@@ -7,6 +7,15 @@ import Testing
 /// lines a successful push turns into a notice.
 @Suite struct RemoteWordingTests {
 
+    @Test func goneUpstreamHelpDistinguishesLocalAndRemoteBranches() {
+        #expect(RemoteWording.trackingHelp(.gone, upstream: "main", tracksLocalBranch: true)
+            == "Its local upstream, \"main\", no longer exists.")
+        #expect(RemoteWording.trackingHelp(.gone, upstream: nil, tracksLocalBranch: true)
+            == "Its local upstream no longer exists.")
+        #expect(RemoteWording.trackingHelp(.gone, upstream: "origin/main", tracksLocalBranch: false)
+            == "Its upstream, \"origin/main\", no longer exists on the remote.")
+    }
+
     // MARK: - plain
 
     /// An ANSI colour escape goes whole (no `[31m` left behind), a BEL goes, a tab becomes a

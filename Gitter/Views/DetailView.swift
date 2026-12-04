@@ -126,16 +126,17 @@ struct DetailView: View {
     }
 
     private func commitHeader(_ commit: Commit) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let prefix = Text(verbatim: commit.shortSha).fontWeight(.semibold)
+        let suffix = Text(verbatim: String(commit.sha.dropFirst(commit.shortSha.count))).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 4) {
             Text(commit.summary)
                 .font(.headline)
                 .textSelection(.enabled)
             Text("\(commit.authorName) · \(commit.authorDate.formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(commit.sha)
+            Text("\(prefix)\(suffix)")
                 .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             if !commit.parents.isEmpty {
                 Text("Parents: " + commit.parents.map { String($0.prefix(7)) }.joined(separator: ", "))

@@ -122,22 +122,22 @@ struct CommitListView: View {
         let rows = historyRows.rows
         let graphWidth = historyRows.graphWidth
         Table(rows, selection: selectionBinding(historyRows.shas)) {
-            TableColumn("") { row in
-                switch row {
-                case .workingCopy:
-                    CommitGraphCell(row: nil, isMerge: false, width: graphWidth)
-                case .commit(let commit, let graphRow, let hasIncomingEdge):
-                    CommitGraphCell(
-                        row: graphRow,
-                        isMerge: commit.isMerge,
-                        hasIncomingEdge: hasIncomingEdge,
-                        width: graphWidth
-                    )
-                case .end:
-                    EmptyView()
+            // On macOS, changing a fixed column's width can leave its native cell frames at
+            // the old width until the window resizes. Replace just this column when more
+            // lanes appear, so Summary moves and the table keeps its scroll and selection.
+            TableColumnForEach([graphWidth], id: \.self) { width in
+                TableColumn("") { (row: CommitRow) in
+                    switch row {
+                    case .workingCopy:
+                        CommitGraphCell(row: nil, isMerge: false)
+                    case .commit(let commit, let graphRow, let hasIncomingEdge):
+                        CommitGraphCell(row: graphRow, isMerge: commit.isMerge, hasIncomingEdge: hasIncomingEdge)
+                    case .end:
+                        EmptyView()
+                    }
                 }
+                .width(width + CommitGraphCell.cellHorizontalPadding)
             }
-            .width(graphWidth + CommitGraphCell.cellHorizontalPadding)
 
             TableColumn("Summary") { row in
                 switch row {

@@ -10,7 +10,7 @@ extension RepositoryStore {
 
     // MARK: - HEAD
 
-    /// The branch HEAD is on, or nil when HEAD is detached (or the repository has no commits).
+    /// The branch HEAD names, including before its first commit, or nil without a branch.
     var currentBranch: String? {
         snapshot?.status.branch
     }
@@ -30,17 +30,15 @@ extension RepositoryStore {
         headSha.map { String($0.prefix(7)) }
     }
 
-    /// What the toolbar's branch button says: "main", or "detached at 1a2b3c4".
+    /// A compact, standalone display name for HEAD.
     var headLabel: String {
-        if let currentBranch { return currentBranch }
-        if let shortHeadSha { return "detached at \(shortHeadSha)" }
-        return "no commits yet"
+        BranchWording.headLabel(branch: currentBranch, shortHeadSha: shortHeadSha)
     }
 
     /// Where HEAD is, as a noun phrase that reads inside a sentence: `"main"` with its quotes,
     /// or `the detached HEAD at 1a2b3c4`.
     ///
-    /// `headLabel` is a *label* — it is what a button says on its own, and "detached at 1a2b3c4"
+    /// `headLabel` is a *label* — it can stand on its own, and "detached at 1a2b3c4"
     /// is not something a sentence can be built around. This is the other half, and it is one
     /// property because three places need the same phrase: what a merge merges into
     /// (`MergeSheet`, `LocalBranchMenu`) and what `git branch -d` compared a branch against
