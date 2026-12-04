@@ -6,7 +6,7 @@ import SwiftUI
 /// the narrower stacked inspector beside the full-height list.
 struct DetailView: View {
     @Environment(RepositoryStore.self) private var store
-    var wideWorkingCopy = false
+    @State private var lineSelection = DiffLineSelection()
     /// Makes the commit's file list claim keyboard focus when it is clicked, so its selection
     /// draws in the system highlight colour rather than the unemphasized grey. Defensive and
     /// undiagnosed, exactly as in `WorkingCopyFileList.isFocused` — see the reasoning there.
@@ -18,7 +18,7 @@ struct DetailView: View {
                 KeptChangesBar()
                 Divider()
             }
-            if wideWorkingCopy && store.selection == .workingCopy {
+            if JournalSplitView.showsWideWorkingCopy(in: store) {
                 workingCopyWorkspace
             } else {
                 VSplitView {
@@ -27,10 +27,32 @@ struct DetailView: View {
                 }
             }
         }
+        // Line ids are local to the displayed parse. A new file, side or changed payload
+        // invalidates them; rearranging the inspector or rereading an equal diff doesn't.
+        .onChange(of: DiffSource(store), initial: true) {
+            lineSelection.clearAll()
+            #if DEBUG
+                DebugLaunchHooks.preselectLines(in: store.diff, selection: &lineSelection)
+            #endif
+        }
+    }
+
+    private struct DiffSource: Equatable {
+        let selection: Selection
+        let path: String?
+        let isStaged: Bool
+        let diffs: [FileDiff]
+
+        @MainActor init(_ store: RepositoryStore) {
+            selection = store.selection
+            path = store.selectedPath
+            isStaged = store.diffIsStaged
+            diffs = store.diff
+        }
     }
 
     private var diff: some View {
-        DiffView(diffs: store.diff, hasSelection: store.selectedPath != nil)
+        DiffView(diffs: store.diff, hasSelection: store.selectedPath != nil, selection: $lineSelection)
             .frame(minHeight: 140)
     }
 
@@ -48,7 +70,7 @@ struct DetailView: View {
             GeometryReader { workspace in
                 let controlsWidth = min(312, max(248, workspace.size.width * 0.26))
                 HSplitView {
-                    workingCopyControls(minimumListHeight: 76)
+                    WorkingCopyControls(minimumListHeight: 76)
                         .frame(minWidth: 248, maxWidth: controlsWidth)
                     diff
                         .frame(minWidth: 300)
@@ -66,23 +88,13 @@ struct DetailView: View {
         }
     }
 
-    private func workingCopyControls(minimumListHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            WorkingCopyFileList()
-                .frame(minHeight: minimumListHeight)
-                .layoutPriority(1)
-            Divider()
-            CommitComposerView()
-        }
-    }
-
     @ViewBuilder
     private var top: some View {
         switch store.selection {
         case .workingCopy:
             VStack(spacing: 0) {
                 operationHeader
-                workingCopyControls(minimumListHeight: 120)
+                WorkingCopyControls(minimumListHeight: 120)
             }
             // In the narrow inspector, cap the file list and composer to keep the diff visible.
             .frame(minHeight: 280, maxHeight: 460)
@@ -217,6 +229,33 @@ struct DetailView: View {
                 store.selectPath(newValue)
             }
         )
+    }
+}
+
+/// Keep the draft and its actions in reach when the outer divider gives the lower pane
+/// less height than the file list and a long operation message need together.
+private struct WorkingCopyControls: View {
+    let minimumListHeight: CGFloat
+    @State private var composerHeight: CGFloat?
+
+    var body: some View {
+        GeometryReader { pane in
+            let listMinimum = min(minimumListHeight, pane.size.height / 2)
+            let maximumComposerHeight = max(0, pane.size.height - listMinimum - 1)
+            VStack(spacing: 0) {
+                WorkingCopyFileList()
+                    .frame(minHeight: listMinimum)
+                    .layoutPriority(1)
+                Divider()
+                ScrollView(.vertical) {
+                    CommitComposerView()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { composerHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(composerHeight ?? maximumComposerHeight, maximumComposerHeight))
+            }
+        }
     }
 }
 

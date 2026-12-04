@@ -277,6 +277,102 @@ import Testing
         #expect(split.autosaveName == nil)
     }
 
+    @Test(.timeLimit(.minutes(1))) func linePicksSurviveFindAndIdenticalReadsButResetWhenTheDisplayedDiffChanges() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "head-a\n", "first file")
+        try repo.commit("b.txt", "head-b\n", "second file")
+        try repo.write("a.txt", "index-a\n")
+        try repo.git("add", "--", "a.txt")
+        try repo.write("a.txt", "work-a\n")
+        try repo.write("b.txt", "work-b\n")
+        let (store, cleanup) = await openedTestStore(repo)
+        defer { cleanup() }
+        store.select("a.txt", staged: false)
+        await waitUntilIdle(store)
+
+        let host = NSHostingView(rootView: MainWindow().environment(store))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+
+        func element(_ title: String, in node: AnyObject) -> AnyObject? {
+            if node.accessibilityLabel?() == title || node.accessibilityTitle?() == title {
+                return node
+            }
+            if node.accessibilityRole?() == .staticText {
+                let value: (() -> String?)? = node.accessibilityValue
+                if value?() == title { return node }
+            }
+            return node.accessibilityChildren?()?.lazy.compactMap { element(title, in: $0 as AnyObject) }.first
+        }
+        func visible(_ title: String) -> Bool {
+            host.layoutSubtreeIfNeeded()
+            return element(title, in: host) != nil
+        }
+        func pick(_ text: String) async throws {
+            let line = try #require(store.diff.flatMap(\.hunks).flatMap(\.lines).first {
+                $0.displayText == text && $0.kind != .context
+            })
+            let label = "Toggle diff line \(line.id)"
+            let key = ObjectIdentifier(store)
+            try #require(await waitUntil("the mounted gutter action for \(text)") {
+                host.layoutSubtreeIfNeeded()
+                return HarnessControls.shared.controls(store: key).contains { $0.label == label && $0.isEnabled }
+            })
+            try #require(HarnessControls.shared.act(label, value: nil, kind: .button, store: key) == nil)
+        }
+
+        try #require(await waitUntil("the original hunk and its removed line to be displayed") {
+            visible("Stage Hunk") && visible("index-a")
+        })
+        try await pick("index-a")
+        try #require(await waitUntil("the gutter action to select one line") { visible("Stage 1 Line") })
+
+        let table = try #require(Self.historyTable(in: host))
+        let split = try #require(SplitViewAutosave.enclosingSplitView(of: table))
+        store.openSearch()
+        try #require(await waitUntil("Find to use the taller browsing layout") {
+            host.layoutSubtreeIfNeeded()
+            return split.isVertical
+        })
+        #expect(visible("Stage 1 Line"))
+        store.leaveSearch()
+        try #require(await waitUntil("Working Copy to take the wide layout again") {
+            host.layoutSubtreeIfNeeded()
+            return !split.isVertical
+        })
+        #expect(visible("Stage 1 Line"))
+
+        store.loadDiff()
+        await waitUntilIdle(store)
+        #expect(visible("Stage 1 Line"))
+        try repo.write("a.txt", "new-work-a\n")
+        store.loadDiff()
+        await waitUntilIdle(store)
+        try #require(await waitUntil("the changed diff to clear its old pick") {
+            visible("Stage Hunk") && visible("new-work-a")
+        })
+        try await pick("index-a")
+        try #require(await waitUntil("a new pick after refresh") { visible("Stage 1 Line") })
+        store.select("a.txt", staged: true)
+        await waitUntilIdle(store)
+        try #require(await waitUntil("the staged side to start with a whole-hunk action") { visible("Unstage Hunk") })
+        try await pick("head-a")
+        try #require(await waitUntil("a pick in the staged diff") { visible("Unstage 1 Line") })
+        store.select("b.txt", staged: false)
+        await waitUntilIdle(store)
+        try #require(await waitUntil("the new file to start with no lines selected") {
+            visible("Stage Hunk") && visible("work-b")
+        })
+    }
+
     private static func historyTable(in view: NSView) -> NSTableView? {
         if let table = view as? NSTableView, table.numberOfColumns >= 5 { return table }
         return view.subviews.lazy.compactMap { historyTable(in: $0) }.first

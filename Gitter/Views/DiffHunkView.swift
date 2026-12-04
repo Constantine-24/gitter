@@ -246,6 +246,9 @@ private struct DiffLineRow: View {
                 .background(isHovering ? Color.accentColor.opacity(0.18) : Color.clear)
                 .contentShape(.rect)
                 .onTapGesture { onTap(NSEvent.modifierFlags.contains(.shift)) }
+                #if DEBUG
+                    .harnessButton("Toggle diff line \(line.id)") { onTap(false) }
+                #endif
                 .onHover { isHovering = $0 }
         } else {
             content

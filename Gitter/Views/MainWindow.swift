@@ -9,7 +9,7 @@ import SwiftUI
 /// `NavigationSplitView` gets its own part of the toolbar and its divider runs up through the
 /// title bar, so a long branch name or title in the commit column's part was drawn across that
 /// divider. The Journal and detail share a native split within one detail column, below the
-/// toolbar. Working Copy turns that split so the diff has the full content width.
+/// toolbar. Working Copy turns that split so its file controls and diff share the lower pane.
 struct MainWindow: View {
     @Environment(RepositoryStore.self) private var store
 
@@ -215,9 +215,7 @@ struct MainWindow: View {
     }
 
     private var commitsAndDetail: some View {
-        // Find and Compare need the full-height list too, including Find's empty query state.
-        JournalSplitView(wideWorkingCopy: store.selection == .workingCopy
-            && store.commitSearch == nil && store.comparison == nil)
+        JournalSplitView(wideWorkingCopy: JournalSplitView.showsWideWorkingCopy(in: store))
             .frame(minWidth: 681, minHeight: 417)
     }
 

@@ -41,8 +41,8 @@
     @MainActor
     enum DebugLaunchHooks {
 
-        /// Handed to `DiffView` the first time a diff arrives, then dropped: the view owns the
-        /// selection, and this is the only way in without making that state public.
+        /// Handed to the inspector the first time a diff arrives, then dropped. This seeds its
+        /// line selection for a debug launch without exposing that state on the store.
         private static var pendingLineIDs: Set<DiffLine.ID>?
 
         static func preselectLines(in diffs: [FileDiff], selection: inout DiffLineSelection) {

@@ -10,6 +10,11 @@ struct JournalSplitView: NSViewRepresentable {
 
     var wideWorkingCopy: Bool
 
+    /// Find and Compare need the full-height list, including while Find's query is blank.
+    static func showsWideWorkingCopy(in store: RepositoryStore) -> Bool {
+        store.selection == .workingCopy && store.commitSearch == nil && store.comparison == nil
+    }
+
     func makeNSView(context: Context) -> NativeSplit {
         NativeSplit(
             history: history, detail: detail, wideWorkingCopy: wideWorkingCopy,
@@ -23,11 +28,11 @@ struct JournalSplitView: NSViewRepresentable {
             split.history.rootView = history
             split.focusRequest = findCommitsFocusRequest
         }
-        let changedDirection = split.isVertical == wideWorkingCopy
-        if changedDirection {
-            split.reorient(wideWorkingCopy: wideWorkingCopy)
+        let sameRepository = split.updateRoot(store.root)
+        if split.isVertical == wideWorkingCopy {
+            split.reorient(wideWorkingCopy: wideWorkingCopy, preserveScroll: sameRepository && !changedStore)
         }
-        if changedDirection || changedStore || changedEnabled {
+        if changedStore || changedEnabled {
             split.detail.rootView = detail
         }
         split.store = store
@@ -43,7 +48,7 @@ struct JournalSplitView: NSViewRepresentable {
     }
 
     private var detail: AnyView {
-        AnyView(DetailView(wideWorkingCopy: wideWorkingCopy).environment(store).disabled(!isEnabled))
+        AnyView(DetailView().environment(store).disabled(!isEnabled))
     }
 
     final class NativeSplit: NSSplitView, NSSplitViewDelegate {
@@ -53,6 +58,7 @@ struct JournalSplitView: NSViewRepresentable {
         var focusRequest: Int
         var enabled: Bool
 
+        private var repositoryRoot: URL?
         private var journalFraction: CGFloat?
         private var journalHorizontalOffset: CGFloat?
         private var workingCopyFraction: CGFloat?
@@ -65,6 +71,7 @@ struct JournalSplitView: NSViewRepresentable {
             self.history = NSHostingView(rootView: history)
             self.detail = NSHostingView(rootView: detail)
             self.store = store
+            repositoryRoot = store.root
             self.focusRequest = focusRequest
             self.enabled = enabled
             super.init(frame: .zero)
@@ -82,8 +89,17 @@ struct JournalSplitView: NSViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-        func reorient(wideWorkingCopy: Bool) {
-            let scroll = Self.historyTable(in: history)?.enclosingScrollView
+        /// The sidebar can reuse one store and window to open another worktree. Its Journal
+        /// starts with no horizontal offset saved by the previous repository's browsing pane.
+        func updateRoot(_ root: URL?) -> Bool {
+            guard repositoryRoot != root else { return true }
+            repositoryRoot = root
+            journalHorizontalOffset = nil
+            return false
+        }
+
+        func reorient(wideWorkingCopy: Bool, preserveScroll: Bool) {
+            let scroll = preserveScroll ? Self.historyTable(in: history)?.enclosingScrollView : nil
             let origin = scroll?.contentView.bounds.origin
             if isVertical {
                 journalHorizontalOffset = origin?.x
