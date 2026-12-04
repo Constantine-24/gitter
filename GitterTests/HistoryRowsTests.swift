@@ -1,6 +1,7 @@
 import Foundation
 import GitCore
 import GitCoreTestSupport
+import SwiftUI
 import Testing
 
 @testable import Gitter
@@ -126,6 +127,58 @@ import Testing
         #expect(kept.graphWidth == first.graphWidth)
         let wider = HistoryRows.build(Self.snapshot(commits: commits, graph: wide), previousWidth: fresh.graphWidth)
         #expect(wider.graphWidth == first.graphWidth)
+    }
+
+    /// The next page can introduce many lanes below the visible rows. AppKit can update
+    /// NSTableColumn.width while keeping the old cell frames until the window is resized.
+    @Test(.timeLimit(.minutes(1))) func olderLanesMoveTheSummaryInTheMountedTable() async throws {
+        let first = (0..<500).map { Self.commit("c\($0)", parents: ["c\($0 + 1)"]) }
+        let branches = (0..<10).map { "branch\($0)" }
+        let older = [Self.commit("c500", parents: branches)] + branches.map { Self.commit($0) }
+        let (store, _, cleanup) = makeTestStore()
+        defer { cleanup() }
+        func load(_ commits: [Commit]) {
+            store.setSnapshot(Self.snapshot(commits: commits, graph: GraphLayout.layout(commits)))
+        }
+        load(first)
+        let host = NSHostingView(rootView: CommitListView().environment(store))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+
+        func historyTable(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { historyTable(in: $0) }.first
+        }
+        try #require(await waitUntil("the history table to lay out its first page") {
+            host.layoutSubtreeIfNeeded()
+            return historyTable(in: host)?.numberOfRows == first.count + 1
+        })
+        let table = try #require(historyTable(in: host))
+        let firstEnd = table.rect(ofColumn: 1).minX
+        table.selectRowIndexes(IndexSet(integer: 398), byExtendingSelection: false)
+        #expect(table.selectedRow == 398)
+        table.scrollRowToVisible(400)
+        let offset = table.visibleRect.minY
+        #expect(offset > 0)
+
+        load(first + older)
+        try #require(await waitUntil("the history table to lay out its older rows") {
+            host.layoutSubtreeIfNeeded()
+            return table.numberOfRows == first.count + older.count + 1
+        })
+        let cell = table.frameOfCell(atColumn: 0, row: first.count)
+        #expect(historyTable(in: host) === table)
+        #expect(table.selectedRow == 398)
+        #expect(table.visibleRect.minY == offset)
+        #expect(cell.width >= store.historyRows.graphWidth)
+        #expect(table.rect(ofColumn: 1).minX > firstEnd)
+        #expect(cell.maxX <= table.rect(ofColumn: 1).minX)
     }
 
     /// The loaded commits and their merges, as sets built with the rows.

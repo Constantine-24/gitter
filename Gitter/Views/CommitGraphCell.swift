@@ -10,14 +10,12 @@ struct CommitGraphCell: View {
     /// True when the row above routes an edge into this row's lane. That edge stops at the
     /// previous row's bottom edge, so this row draws the other half, down into the node.
     var hasIncomingEdge: Bool = false
-    /// Width of the drawing area, shared by every row so lanes line up (see `contentWidth`).
-    let width: CGFloat
 
     nonisolated static let laneWidth: CGFloat = 14
-    static let rowHeight: CGFloat = 24
+    static let rowHeight: CGFloat = 28
     /// The vertical padding `Table` puts around a cell's content, cancelled out so the
     /// graph canvas spans the whole row and edges join up between rows.
-    static let cellPadding: CGFloat = 2
+    static let cellPadding: CGFloat = 4
     /// Slack added to the column so the table's horizontal cell inset can't clip the canvas.
     static let cellHorizontalPadding: CGFloat = 20
 
@@ -44,7 +42,7 @@ struct CommitGraphCell: View {
             }
             draw(row, in: &context, size: size)
         }
-        .frame(width: width)
+        .clipped()
         .frame(minHeight: Self.rowHeight)
         .frame(maxHeight: .infinity)
         .padding(.vertical, -Self.cellPadding)
