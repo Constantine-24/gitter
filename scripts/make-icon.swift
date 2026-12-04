@@ -1,24 +1,16 @@
 // Draws Gitter's app icon and writes it into an asset catalog's AppIcon set.
 //
-// A flat indigo (#5B4DFF) rounded square on Apple's macOS icon grid (an 824 px body centred in 1024,
-// corner radius 185, continuous corners), no gradient, highlight or shadow. On it a white G drawn as
-// one round-capped stroke: an arc that runs from the upper right the long way round through the top,
-// left and bottom, then a bar back in toward the centre. The G doubles as a commit graph: a white
-// commit sits where the arc starts and a yellow (#FFC83D) commit where the bar ends.
-//
-// The coordinates are the Figma master's, on a 1024 canvas with the y axis pointing down; the context
-// is flipped once. It draws into an sRGB bitmap so the colours in the PNG are the ones written here.
-//
-// The icon is drawn once per pixel size, not scaled down from one big PNG, so the small sizes stay
-// crisp. For 64 px and below the stroke and both commits are thickened a little so the G still
-// reads in the Dock's and the Finder's smallest sizes. It writes the ten macOS files
-// (16, 32, 128, 256, 512 pt at 1x and 2x) and rewrites the folder's Contents.json to list them.
+// Two ivory corners enclose an ultramarine square on a midnight tile. The tile
+// uses Apple's continuous rounded rectangle on the macOS icon grid. Draw each
+// size directly in sRGB, with heavier corners at 16 px and a pixel-aligned
+// centre square at 16 and 32 px.
 //
 // Re-run it from the repository root after changing the drawing, and commit what it writes:
 //
 //     swift scripts/make-icon.swift Gitter/Assets.xcassets/AppIcon.appiconset
-import AppKit
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 guard CommandLine.arguments.count == 2 else {
     FileHandle.standardError.write(Data("usage: swift scripts/make-icon.swift <appiconset-folder>\n".utf8))
@@ -29,9 +21,13 @@ let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 /// Draws the icon at `px` x `px` pixels and returns it as PNG data.
 func render(px: Int) -> Data {
     let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
-    let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0, space: srgb,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    // Flip once and scale: everything below is on the 1024 canvas, y down, as in Figma.
+    func bitmap() -> CGContext {
+        CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: px * 4, space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    }
+    let ctx = bitmap()
+    let canvas = CGRect(x: 0, y: 0, width: px, height: px)
+    ctx.saveGState()
     ctx.translateBy(x: 0, y: CGFloat(px))
     ctx.scaleBy(x: CGFloat(px) / 1024, y: -CGFloat(px) / 1024)
     func color(_ hex: UInt32) -> CGColor {
@@ -39,41 +35,52 @@ func render(px: Int) -> Data {
                                                CGFloat(hex & 255) / 255, 1])!
     }
 
-    // Apple's macOS grid: an 824 body centred in 1024, corner radius 185, solid indigo.
     let body = CGRect(x: 100, y: 100, width: 824, height: 824)
-    ctx.setFillColor(color(0x5B4DFF))
-    ctx.addPath(RoundedRectangle(cornerRadius: 185, style: .continuous).path(in: body).cgPath)
-    ctx.fillPath()
+    ctx.setFillColor(color(0x161C2C))
+    ctx.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
 
-    // The small sizes thicken the stroke and the commits so the G still reads.
-    let boost: CGFloat = px >= 128 ? 1 : px >= 64 ? 1.12 : px >= 32 ? 1.25 : 1.4
-
-    let centre = CGPoint(x: 512, y: 512)
-    let start = CGPoint(x: 689.7, y: 362.9)
-    let barEnd = CGPoint(x: 540, y: 512)
-    let startAngle = atan2(start.y - centre.y, start.x - centre.x)   // about -40 degrees, upper right
-
-    // The G: from the start the long way round through the top, left and bottom (angles falling from
-    // -40 to -360 degrees), then a straight bar in toward the centre.
-    let g = CGMutablePath()
-    g.move(to: start)
-    g.addArc(center: centre, radius: 232, startAngle: startAngle, endAngle: -2 * .pi, clockwise: true)
-    g.addLine(to: barEnd)
-    ctx.setStrokeColor(color(0xFFFFFF))
-    ctx.setLineWidth(76 * boost)
+    // Corner coordinates are fractions of the tile, measured from its top left.
+    ctx.saveGState()
+    ctx.translateBy(x: body.minX, y: body.minY)
+    ctx.scaleBy(x: body.width, y: body.height)
+    let corner = CGMutablePath()
+    corner.move(to: CGPoint(x: 0.47, y: 0.235))
+    corner.addLine(to: CGPoint(x: 0.30, y: 0.235))
+    corner.addQuadCurve(to: CGPoint(x: 0.23, y: 0.305), control: CGPoint(x: 0.23, y: 0.235))
+    corner.addLine(to: CGPoint(x: 0.23, y: 0.58))
+    ctx.setStrokeColor(color(0xF8F7F1))
+    ctx.setLineWidth(px == 16 ? 0.119 : 0.10)
     ctx.setLineCap(.round)
-    ctx.setLineJoin(.round)
-    ctx.addPath(g)
+    ctx.addPath(corner)
     ctx.strokePath()
 
-    func disc(_ c: CGPoint, _ r: CGFloat, _ fill: CGColor) {
-        ctx.setFillColor(fill)
-        ctx.fillEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
-    }
-    disc(start, 66 * boost, color(0xFFFFFF))
-    disc(CGPoint(x: 532, y: 512), 78 * boost, color(0xFFC83D))
+    var halfTurn = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 1, ty: 1)
+    ctx.addPath(corner.copy(using: &halfTurn)!)
+    ctx.strokePath()
+    ctx.restoreGState()
 
-    return NSBitmapImageRep(cgImage: ctx.makeImage()!).representation(using: .png, properties: [:])!
+    let pixelsPerUnit = CGFloat(px) / 1024
+    let nominalSide = body.width * 0.23
+    let side = px <= 32 ? (nominalSide * pixelsPerUnit / 2).rounded() * 2 / pixelsPerUnit : nominalSide
+    ctx.setFillColor(color(0x2847D6))
+    ctx.fill(CGRect(x: body.midX - side / 2, y: body.midY - side / 2, width: side, height: side))
+
+    ctx.restoreGState()
+
+    // Apply the continuous-corner silhouette to the finished artwork as an alpha mask.
+    let mask = bitmap()
+    mask.translateBy(x: 0, y: CGFloat(px))
+    mask.scaleBy(x: pixelsPerUnit, y: -pixelsPerUnit)
+    mask.addPath(RoundedRectangle(cornerRadius: 185, style: .continuous).path(in: body).cgPath)
+    mask.fillPath()
+    ctx.setBlendMode(.destinationIn)
+    ctx.draw(mask.makeImage()!, in: canvas)
+
+    let data = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, ctx.makeImage()!, nil)
+    precondition(CGImageDestinationFinalize(destination))
+    return data as Data
 }
 
 // (points, scale) for each file the macOS AppIcon set lists.

@@ -154,7 +154,7 @@ struct DetailView: View {
     private var commitFileList: some View {
         let showsCommit: Bool = if case .commit = store.selection { true } else { false }
         // A newly selected commit can briefly retain the previous commit's file rows.
-        let markedPath = showsCommit && store.diff.contains(where: { $0.displayPath == store.selectedPath })
+        let markedPath = showsCommit && store.detailFilesSelection == store.selection
             ? store.selectedPath : nil
         return List(store.detailFiles, selection: pathBinding) { file in
             HStack(spacing: 6) {

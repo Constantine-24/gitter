@@ -432,8 +432,10 @@ enum RemoteWording {
         switch tracking {
         case .none: return nil
         case .gone:
-            return upstream.map { "Its upstream, \"\($0)\", no longer exists on the remote." }
-                ?? "Its upstream no longer exists on the remote."
+            let subject = tracksLocalBranch ? "Its local upstream" : "Its upstream"
+            let namedUpstream = upstream.map { ", \"\($0)\"," } ?? ""
+            let location = tracksLocalBranch ? "" : " on the remote"
+            return "\(subject)\(namedUpstream) no longer exists\(location)."
         case .counts(let ahead, let behind):
             var parts: [String] = []
             if ahead > 0 { parts.append("\(commits(ahead)) ahead of") }

@@ -57,17 +57,11 @@ struct BranchMenu: View {
                 // The badge rides in the label, so it is where the eye already is for "which
                 // branch am I on" — and says nothing at all when the branch is level.
                 HStack(spacing: 6) {
-                    if let currentBranch {
-                        HStack(spacing: 3) {
-                            Text(BranchWording.checkoutPrefix)
-                            Text(verbatim: BranchWording.checkoutBranch(currentBranch, hasCommit: shortHeadSha != nil))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: 126)
-                        }
-                    } else {
-                        Text(verbatim: label)
-                    }
+                    Text(verbatim: label)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 190, alignment: .leading)
+                        .fixedSize()
                     if let branch {
                         TrackingBadge(
                             tracking: branch.tracking, tracksLocalBranch: branch.tracksLocalBranch,

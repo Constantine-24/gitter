@@ -30,7 +30,7 @@ extension RepositoryStore {
         headSha.map { String($0.prefix(7)) }
     }
 
-    /// A compact name for HEAD in the new-branch sheet and debug log.
+    /// A compact, standalone display name for HEAD.
     var headLabel: String {
         BranchWording.headLabel(branch: currentBranch, shortHeadSha: shortHeadSha)
     }

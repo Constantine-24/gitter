@@ -129,7 +129,7 @@ struct DiffView: View {
     }
 
     private func isCurrentFile(_ diff: FileDiff) -> Bool {
-        guard store.selectedPath == diff.displayPath else { return false }
+        guard store.displayedDiffSelection == store.selection, store.selectedPath == diff.displayPath else { return false }
         switch store.selection {
         case .workingCopy:
             // While the other side is loading, the diff still shows the previous side.

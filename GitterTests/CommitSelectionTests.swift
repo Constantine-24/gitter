@@ -21,6 +21,51 @@ import Testing
         CommitSelection.resolve(new, previous: previous, shown: Self.shown)
     }
 
+    @Test(.leavesTheRealDefaultsAlone, .timeLimit(.minutes(10)))
+    func detailRowsAndDiffKeepTheirOwnSelectionWhileTheOtherReadIsPending() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        let path = "notes.txt"
+        try repo.commit(path, "committed\n", "first")
+        try repo.write(path, "edited\n")
+        let backend = TestBackend()
+        let (store, cleanup) = await openedTestStore(repo, backend: backend)
+        defer { cleanup() }
+        defer { await releaseAndSettle([backend], [store]) }
+
+        await store.detailTask?.value
+        let commit = Selection.commit(try #require(store.headSha))
+        let rows = backend.hold(.commitFiles)
+        store.select(commit)
+        try #require(await waitUntil("commit files are held") { rows.waiting })
+        store.selectPath(path)
+        await store.diffTask?.value
+        try #require(store.diff.first?.displayPath == path)
+        try #require(store.detailFiles.first?.path == path)
+        #expect(store.displayedDiffSelection == commit)
+        #expect(store.detailFilesSelection == .workingCopy)
+
+        rows.release()
+        await store.detailTask?.value
+        await store.diffTask?.value
+        #expect(store.detailFilesSelection == commit)
+
+        // The fallback changes selection directly. Its rows can arrive while the
+        // old commit diff is still visible under the same path.
+        let replacement = backend.hold(.workingCopyDiff)
+        backend.fail(.commitFiles, with: GitError.commandFailed(exitCode: 1, stderr: "commit missing"))
+        store.loadDetail()
+        try #require(await waitUntil("working copy diff is held") { replacement.waiting })
+        #expect(store.selection == .workingCopy)
+        #expect(store.detailFilesSelection == .workingCopy)
+        #expect(store.displayedDiffSelection == commit)
+        try #require(store.diff.first?.displayPath == path)
+
+        replacement.release()
+        await store.diffTask?.value
+        #expect(store.displayedDiffSelection == .workingCopy)
+    }
+
     @Test func aClickOnACommitSelectsItAlone() {
         #expect(
             resolve([.commit(Self.b)], from: [.workingCopy])
