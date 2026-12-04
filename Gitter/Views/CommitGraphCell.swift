@@ -10,9 +10,12 @@ struct CommitGraphCell: View {
     /// True when the row above routes an edge into this row's lane. That edge stops at the
     /// previous row's bottom edge, so this row draws the other half, down into the node.
     var hasIncomingEdge: Bool = false
+    /// A day band has lanes that cross it and no commit node of its own.
+    var crossingLanes: [Int]?
 
     nonisolated static let laneWidth: CGFloat = 14
     static let rowHeight: CGFloat = 28
+    static let dayHeight: CGFloat = 18
     /// The vertical padding `Table` puts around a cell's content, cancelled out so the
     /// graph canvas spans the whole row and edges join up between rows.
     static let cellPadding: CGFloat = 4
@@ -36,15 +39,23 @@ struct CommitGraphCell: View {
 
     var body: some View {
         Canvas { context, size in
-            guard let row else {
+            if let crossingLanes {
+                for lane in crossingLanes {
+                    var path = Path()
+                    path.move(to: CGPoint(x: x(lane), y: 0))
+                    path.addLine(to: CGPoint(x: x(lane), y: size.height))
+                    context.stroke(path, with: .color(Self.color(forLane: lane)), lineWidth: 1.5)
+                }
+            } else if let row {
+                draw(row, in: &context, size: size)
+            } else {
                 drawWorkingCopyNode(in: &context, size: size)
-                return
             }
-            draw(row, in: &context, size: size)
         }
         .clipped()
-        .frame(minHeight: Self.rowHeight)
+        .frame(minHeight: crossingLanes == nil ? Self.rowHeight : Self.dayHeight)
         .frame(maxHeight: .infinity)
+        .background(.quaternary.opacity(0.35))
         .padding(.vertical, -Self.cellPadding)
         .accessibilityHidden(true)
     }

@@ -40,20 +40,41 @@ struct CommitComposerView: View {
             if let foreign = store.composerForeignDraft, let operation = store.operationInProgress {
                 // Written for another commit, or before this stop: not sent until the user chooses.
                 let current = store.operationProgress?.current
-                HStack(spacing: 8) {
-                    Label(
-                        ContinueWording.foreignNote(
-                            writtenFor: foreign.writtenFor, operation: operation, current: current),
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
+                let note = Label(
+                    ContinueWording.foreignNote(writtenFor: foreign.writtenFor, operation: operation, current: current),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                let use = Button(ContinueWording.useMessage(operation, current: current)) {
+                    store.useOperationMessage()
+                }
+                .font(.caption)
+                .fixedSize(horizontal: true, vertical: false)
+                let keep = Button(ContinueWording.keepMessage) { store.keepDraftMessage() }
                     .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button(ContinueWording.useMessage(operation, current: current)) { store.useOperationMessage() }
-                        .font(.caption)
-                    Button(ContinueWording.keepMessage) { store.keepDraftMessage() }
-                        .font(.caption)
+                    .fixedSize(horizontal: true, vertical: false)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        note
+                        Spacer(minLength: 4)
+                        use
+                        keep
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        note
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                use
+                                keep
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                use
+                                keep
+                            }
+                        }
+                    }
                 }
             }
 

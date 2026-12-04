@@ -15,7 +15,7 @@
     ///                    (`NSSplitViewController.toggleSidebar(_:)`), then `split`.
     ///   resize:<w>x<h>   the target's window resized, as `GITTER_DEBUG_WINDOW` resizes the first
     ///                    one at launch, then `split`.
-    ///   divider:<x>      the commit list / detail divider moved to x, as a drag moves it
+    ///   divider:<point>  moves the browser divider to x in History, or y in Working Copy
     ///                    (`NSSplitView.setPosition(_:ofDividerAt:)`, which the split view's
     ///                    delegate constrains to the panes' minimums), then `split`.
     ///   sidebarwidth:<x> the sidebar's edge dragged to x the same way (its split's delegate
@@ -38,12 +38,13 @@
                 controller.toggleSidebar(nil)
             case "resize": resize(to: rest, window: window)
             case "divider":
-                guard let x = Double(rest), let split = contentSplit(in: window) else {
-                    log("divider: no commit list / detail split, or no x in \(rest)")
+                guard let point = Double(rest), let split = contentSplit(in: window) else {
+                    log("divider: no commit list / detail split, or no coordinate in \(rest)")
                     return
                 }
-                let local = split.convert(NSPoint(x: x + window.contentLayoutRect.minX, y: 0), from: nil).x
-                split.setPosition(local, ofDividerAt: 0)
+                let content = window.contentLayoutRect
+                let local = split.convert(NSPoint(x: content.minX + point, y: content.maxY - point), from: nil)
+                split.setPosition(split.isVertical ? local.x : local.y, ofDividerAt: 0)
             case "sidebarwidth":
                 guard let x = Double(rest), let split = sidebarController(in: window)?.splitView else {
                     log("sidebarwidth: no sidebar split, or no x in \(rest)")
@@ -70,8 +71,10 @@
             }
             if let split = contentSplit(in: window), split.arrangedSubviews.count == 2 {
                 let panes = split.arrangedSubviews
-                let divider = panes[0].convert(panes[0].bounds, to: nil).maxX - content.minX
-                line += " | commit list \(span(panes[0])) | detail \(span(panes[1])) | divider x=\(Int(divider))"
+                let edge = panes[0].convert(panes[0].bounds, to: nil)
+                let axis = split.isVertical ? "x" : "y"
+                let divider = split.isVertical ? edge.maxX - content.minX : content.maxY - edge.minY
+                line += " | commit list \(span(panes[0])) | detail \(span(panes[1])) | divider \(axis)=\(Int(divider))"
                 line += " | autosave \(split.autosaveName ?? "nil")"
             } else {
                 line += " | no commit list / detail split"
@@ -85,10 +88,8 @@
                 .first { $0.splitViewItems.first?.behavior == .sidebar }
         }
 
-        /// The side-by-side split that is not the sidebar's: the commit list and the detail.
         private static func contentSplit(in window: NSWindow) -> NSSplitView? {
-            let sidebar = sidebarController(in: window)?.splitView
-            return splitViews(in: window).first { $0.isVertical && $0 !== sidebar }
+            splitViews(in: window).first { $0 is JournalSplitView.NativeSplit }
         }
 
         private static func splitViews(in window: NSWindow) -> [NSSplitView] {

@@ -4,15 +4,14 @@ import SwiftUI
 /// Renders the parsed diff of the selected file: hunk headers followed by their
 /// lines, with old/new line numbers in fixed-width gutters.
 ///
-/// Owns the line selection, because it is the one view that sees the whole loaded diff.
-/// `DiffLine.id` is an index handed out by the parser, so a selection means nothing once the
-/// diff is parsed again — which is every mutation, every path change and every side change.
+/// The inspector owns the line selection so changing its layout can re-create this scroll
+/// view without losing the user's picks in the same diff.
 struct DiffView: View {
     let diffs: [FileDiff]
     let hasSelection: Bool
 
     @Environment(RepositoryStore.self) private var store
-    @State private var selection = DiffLineSelection()
+    @Binding var selection: DiffLineSelection
 
     var body: some View {
         if store.selectedFileIsUnmerged {
@@ -61,9 +60,6 @@ struct DiffView: View {
                 }
             }
             .background(Color(nsColor: .textBackgroundColor))
-            // Every reload renumbers the lines, so a selection made against the previous parse
-            // would now point at whatever happens to sit at those indices.
-            .onChange(of: diffs, initial: true) { resetSelection() }
         }
     }
 
@@ -73,13 +69,6 @@ struct DiffView: View {
             hasSelection ? "No Changes" : "No File Selected", systemImage: "doc.text.magnifyingglass"
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func resetSelection() {
-        selection.clearAll()
-        #if DEBUG
-            DebugLaunchHooks.preselectLines(in: diffs, selection: &selection)
-        #endif
     }
 
     @ViewBuilder

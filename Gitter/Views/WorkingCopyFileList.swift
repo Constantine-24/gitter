@@ -100,30 +100,66 @@ struct WorkingCopyFileList: View {
                 }
             }
         } header: {
-            HStack(spacing: 8) {
-                Text("\(title) (\(files.count))")
-                Spacer()
-                // On the list's first header, which is the working copy's own: a stash takes
-                // both sides (and, when asked, untracked files), not only this section's.
-                if staged {
-                    Button(WorkingCopyReviewWording.reviewChanges) { store.beginWorkingCopyReview() }
-                        .buttonStyle(.borderless)
-                        .disabled(!store.canBeginWorkingCopyReview)
-                    Button("Stash…") { store.requestStash() }
-                        .buttonStyle(.borderless)
-                        .disabled(store.stashBlockedReason != nil, help: store.stashBlockedReason ?? "Stash Changes… (⌥⌘S)")
-                } else {
-                    // Tracked files restored, untracked ones to the Trash, in one sheet.
-                    let reason = store.discardAllBlockedReason
-                    Button(DiscardWording.discardAll) { store.requestDiscardAllUnstaged() }
-                        .buttonStyle(.borderless)
-                        .disabled(reason != nil, help: reason ?? DiscardWording.discardAllHelp)
-                }
-                Button(actionTitle, action: action)
+            let count = Text("\(title) (\(files.count))").fixedSize(horizontal: true, vertical: false)
+            let all = Button(actionTitle, action: action)
+                .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
+                // A disabled button still shows its tooltip, which is the only place the
+                // reason for the gate is written down next to the control itself.
+                .disabled(files.isEmpty || store.isMutating || actionDisabled, help: actionHelp)
+
+            if staged {
+                // A stash takes both sides. These stay in the first header, on their own
+                // line if the wide workspace gives the file list a narrower column.
+                let review = Button(WorkingCopyReviewWording.reviewChanges) { store.beginWorkingCopyReview() }
                     .buttonStyle(.borderless)
-                    // A disabled button still shows its tooltip, which is the only place the
-                    // reason for the gate is written down next to the control itself.
-                    .disabled(files.isEmpty || store.isMutating || actionDisabled, help: actionHelp)
+                    .disabled(!store.canBeginWorkingCopyReview)
+                let stash = Button("Stash…") { store.requestStash() }
+                    .buttonStyle(.borderless)
+                    .disabled(store.stashBlockedReason != nil, help: store.stashBlockedReason ?? "Stash Changes… (⌥⌘S)")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        count
+                        Spacer(minLength: 8)
+                        review
+                        stash
+                        all
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            count
+                            Spacer(minLength: 8)
+                            all
+                        }
+                        HStack(spacing: 8) {
+                            review
+                            stash
+                        }
+                    }
+                }
+            } else {
+                // Tracked files restored, untracked ones to the Trash, in one sheet.
+                let reason = store.discardAllBlockedReason
+                let discard = Button(DiscardWording.discardAll) { store.requestDiscardAllUnstaged() }
+                    .buttonStyle(.borderless)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(reason != nil, help: reason ?? DiscardWording.discardAllHelp)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        count
+                        Spacer(minLength: 8)
+                        discard
+                        all
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            count
+                            Spacer(minLength: 8)
+                            all
+                        }
+                        discard
+                    }
+                }
             }
         }
     }

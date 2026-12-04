@@ -14,8 +14,8 @@ struct CommitListView: View {
 
     /// The last selection the table itself made, so the scroll below can skip it.
     ///
-    /// Scrolling is for a selection made *elsewhere* — clicking a branch in the sidebar, or
-    /// landing back on the working copy after a commit — which can be anywhere in 500 rows. A
+    /// Scrolling is for a selection made *elsewhere*, such as clicking a branch in the sidebar,
+    /// which can be anywhere in 500 rows. A
     /// row the user just clicked is under the pointer by definition, and re-centring it yanks
     /// the table out from under them.
     @State private var selectedInTable: Selection?
@@ -97,7 +97,7 @@ struct CommitListView: View {
                     // scrolled the table part of the way and stopped two rows short of the
                     // selected commit, which stayed off screen. Screenshotted, twice, with the
                     // animation given 20 s to settle.
-                    withAnimation { proxy.scrollTo(newValue, anchor: UnitPoint(x: 0, y: 0.5)) }
+                    withAnimation { proxy.scrollTo(JournalRow.ID.entry(newValue), anchor: UnitPoint(x: 0, y: 0.5)) }
                 }
                 // A reveal (`RepositoryStore.reveal`, a sidebar click or Done): the selection
                 // was made before its row was loaded, so the scroll waits for the row — the deep
@@ -111,7 +111,7 @@ struct CommitListView: View {
     private func scrollToReveal(_ proxy: ScrollViewProxy) {
         guard let pending = store.pendingReveal, let row = store.historyRows.revealTarget(pending) else { return }
         // The same anchor as the selection's scroll above, for the same reasons.
-        withAnimation { proxy.scrollTo(row, anchor: UnitPoint(x: 0, y: 0.5)) }
+        withAnimation { proxy.scrollTo(JournalRow.ID.entry(row), anchor: UnitPoint(x: 0, y: 0.5)) }
         store.revealHandled(pending)
     }
 
@@ -119,20 +119,22 @@ struct CommitListView: View {
     private func table(
         _ historyRows: HistoryRows, tags: [String: [Tag]], worktreeHeads: [String: [Worktree]]
     ) -> some View {
-        let rows = historyRows.rows
+        let rows = historyRows.journal
         let graphWidth = historyRows.graphWidth
-        Table(rows, selection: selectionBinding(historyRows.shas)) {
+        Table(of: JournalRow.self, selection: selectionBinding(historyRows.shas)) {
             // On macOS, changing a fixed column's width can leave its native cell frames at
             // the old width until the window resizes. Replace just this column when more
             // lanes appear, so Summary moves and the table keeps its scroll and selection.
             TableColumnForEach([graphWidth], id: \.self) { width in
-                TableColumn("") { (row: CommitRow) in
+                TableColumn("") { (row: JournalRow) in
                     switch row {
-                    case .workingCopy:
+                    case .entry(.workingCopy):
                         CommitGraphCell(row: nil, isMerge: false)
-                    case .commit(let commit, let graphRow, let hasIncomingEdge):
+                    case .entry(.commit(let commit, let graphRow, let hasIncomingEdge)):
                         CommitGraphCell(row: graphRow, isMerge: commit.isMerge, hasIncomingEdge: hasIncomingEdge)
-                    case .end:
+                    case .day(_, _, let lanes):
+                        CommitGraphCell(row: nil, isMerge: false, crossingLanes: lanes)
+                    case .entry(.end):
                         EmptyView()
                     }
                 }
@@ -141,9 +143,9 @@ struct CommitListView: View {
 
             TableColumn("Summary") { row in
                 switch row {
-                case .workingCopy(let count):
+                case .entry(.workingCopy(let count)):
                     HStack(spacing: 6) {
-                        Text("Working Copy").fontWeight(.medium)
+                        Text(HistoryWording.workingCopy).fontWeight(.medium)
                         if count > 0 {
                             Text("\(count)")
                                 .font(.caption.monospacedDigit())
@@ -152,7 +154,7 @@ struct CommitListView: View {
                                 .background(.quaternary, in: Capsule())
                         }
                     }
-                case .commit(let commit, _, _):
+                case .entry(.commit(let commit, _, _)):
                     HStack(spacing: 4) {
                         // The log's branch decorations, then the commit's tags from the tag
                         // list: `%D`'s tag entries change with `log.decorate=full` and vanish
@@ -171,38 +173,52 @@ struct CommitListView: View {
                         }
                         Text(commit.summary).lineLimit(1)
                     }
-                case .end(let end):
+                case .day(let day, _, _):
+                    Text(HistoryWording.journalDay(day))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: CommitGraphCell.dayHeight, alignment: .leading)
+                        .background(.quaternary.opacity(0.65))
+                        .accessibilityAddTraits(.isHeader)
+                case .entry(.end(let end)):
                     EndRowCell(end: end, isLoading: { store.historyEndIsLoading }) { store.loadOlderCommits() }
                 }
             }
             .width(min: 180, ideal: 420)
 
             TableColumn("Author") { row in
-                if case .commit(let commit, _, _) = row {
+                if case .entry(.commit(let commit, _, _)) = row {
                     Text(commit.authorName).lineLimit(1)
                 }
             }
             .width(min: 90, ideal: 120)
 
-            TableColumn("Date") { row in
-                if case .commit(let commit, _, _) = row {
-                    Text(commit.authorDate.formatted(.relative(presentation: .named)))
+            TableColumn(HistoryWording.journalTimeColumn) { row in
+                if case .entry(.commit(let commit, _, _)) = row {
+                    Text(commit.authorDate.formatted(date: .omitted, time: .shortened))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
-            .width(min: 90, ideal: 130)
+            .width(min: 66, ideal: 86)
 
             TableColumn("SHA") { row in
-                if case .commit(let commit, _, _) = row {
+                if case .entry(.commit(let commit, _, _)) = row {
                     Text(commit.shortSha)
                         .font(.system(.body, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
             }
             .width(min: 64, ideal: 74)
+        } rows: {
+            ForEach(rows) { row in
+                TableRow(row).selectionDisabled(!row.isSelectable)
+            }
         }
         .tableStyle(.inset)
+        .alternatingRowBackgrounds(.disabled)
         .focused($isFocused)
         // Under the comparison the table is hidden but still in the key loop (`.disabled` does
         // not take it out, and `.focusable` either puts a stop of its own in front of the table,
@@ -228,10 +244,10 @@ struct CommitListView: View {
         //
         // `ids` is the whole selection when the click lands inside it and the clicked row
         // alone when it does not; the commits among them go to the menu in the order shown.
-        .contextMenu(forSelectionType: CommitRow.ID.self) { ids in
-            let shas = rows.compactMap { row -> String? in
-                guard case .commit(let commit, _, _) = row, ids.contains(row.id) else { return nil }
-                return commit.sha
+        .contextMenu(forSelectionType: JournalRow.ID.self) { ids in
+            let shas = historyRows.shas.compactMap { selection -> String? in
+                guard case .commit(let sha) = selection, ids.contains(.entry(selection)) else { return nil }
+                return sha
             }
             if !shas.isEmpty {
                 CommitMenu(shas: shas)
@@ -242,15 +258,15 @@ struct CommitListView: View {
     /// Commits as a set (⌘-click, ⇧-click), the working copy alone — `CommitSelection` decides,
     /// through the store. The table is handed the set the store keeps, so it can never draw a
     /// selection the detail pane is not about.
-    private func selectionBinding(_ shown: [Selection]) -> Binding<Set<Selection>> {
+    private func selectionBinding(_ shown: [Selection]) -> Binding<Set<JournalRow.ID>> {
         Binding(
-            get: { CommitSelection.table(selection: store.selection, commits: store.selectedCommits) },
+            get: { Set(CommitSelection.table(selection: store.selection, commits: store.selectedCommits).map(JournalRow.ID.entry)) },
             set: { newValue in
                 // Not while the comparison or the search results cover it: a key that reaches
                 // this table must not move the selection they own.
                 guard !store.historyIsCovered else { return }
                 let before = store.selection
-                store.selectRows(newValue, shown: shown)
+                store.selectRows(Set(newValue.compactMap(\.selection)), shown: shown)
                 if store.selection != before { selectedInTable = store.selection }
             }
         )

@@ -1,29 +1,90 @@
 import GitCore
 import SwiftUI
 
-/// Right-hand pane. For the working copy: the staged/unstaged file list and the commit box
-/// above, the diff of the selected file below. For a commit, a stash entry or a comparison's
-/// changes (B3): its header and file list above, the diff below (read-only).
+/// The detail pane. A commit, stash or comparison has its existing read-only inspector. The
+/// Working Copy uses the wide lower workspace when History is above it; opening Find restores
+/// the narrower stacked inspector beside the full-height list.
 struct DetailView: View {
     @Environment(RepositoryStore.self) private var store
+    @State private var lineSelection = DiffLineSelection()
     /// Makes the commit's file list claim keyboard focus when it is clicked, so its selection
     /// draws in the system highlight colour rather than the unemphasized grey. Defensive and
     /// undiagnosed, exactly as in `WorkingCopyFileList.isFocused` — see the reasoning there.
     @FocusState private var isFileListFocused: Bool
 
     var body: some View {
-        // One split view for both selections: switching to a commit and back replaces its
-        // top half, not the split itself, so the divider stays where the user put it.
         VStack(spacing: 0) {
             if store.keptChangesBarShown {
                 KeptChangesBar()
                 Divider()
             }
-            VSplitView {
-                top
-                DiffView(diffs: store.diff, hasSelection: store.selectedPath != nil)
-                    .frame(minHeight: 140)
+            if JournalSplitView.showsWideWorkingCopy(in: store) {
+                workingCopyWorkspace
+            } else {
+                VSplitView {
+                    top.background(SplitViewAutosave(name: "CommitDetail"))
+                    diff
+                }
             }
+        }
+        // Line ids are local to the displayed parse. A new file, side or changed payload
+        // invalidates them; rearranging the inspector or rereading an equal diff doesn't.
+        .onChange(of: DiffSource(store), initial: true) {
+            lineSelection.clearAll()
+            #if DEBUG
+                DebugLaunchHooks.preselectLines(in: store.diff, selection: &lineSelection)
+            #endif
+        }
+    }
+
+    private struct DiffSource: Equatable {
+        let selection: Selection
+        let path: String?
+        let isStaged: Bool
+        let diffs: [FileDiff]
+
+        @MainActor init(_ store: RepositoryStore) {
+            selection = store.selection
+            path = store.selectedPath
+            isStaged = store.diffIsStaged
+            diffs = store.diff
+        }
+    }
+
+    private var diff: some View {
+        DiffView(diffs: store.diff, hasSelection: store.selectedPath != nil, selection: $lineSelection)
+            .frame(minHeight: 140)
+    }
+
+    private var workingCopyWorkspace: some View {
+        VStack(spacing: 0) {
+            Text(HistoryWording.workingCopy)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(.bar)
+            Divider()
+            operationHeader
+            GeometryReader { workspace in
+                let controlsWidth = min(312, max(248, workspace.size.width * 0.26))
+                HSplitView {
+                    WorkingCopyControls(minimumListHeight: 76)
+                        .frame(minWidth: 248, maxWidth: controlsWidth)
+                    diff
+                        .frame(minWidth: 300)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var operationHeader: some View {
+        if let operation = store.operationInProgress {
+            OperationBar(operation: operation)
+        } else if let halted = store.haltedSequence {
+            HaltedSequenceBar(halted: halted)
         }
     }
 
@@ -31,28 +92,11 @@ struct DetailView: View {
     private var top: some View {
         switch store.selection {
         case .workingCopy:
-            VStack(alignment: .leading, spacing: 0) {
-                // Sits above the list rather than inside it so the list itself stays a plain
-                // `List` of sections.
-                if let operation = store.operationInProgress {
-                    OperationBar(operation: operation)
-                } else if let halted = store.haltedSequence {
-                    HaltedSequenceBar(halted: halted)
-                }
-                // The composer is sized by its content; every remaining point of the top half
-                // goes to the file list.
-                WorkingCopyFileList()
-                    .frame(minHeight: 120)
-                    .layoutPriority(1)
-                Divider()
-                CommitComposerView()
+            VStack(spacing: 0) {
+                operationHeader
+                WorkingCopyControls(minimumListHeight: 120)
             }
-            // The file list is as greedy as any `List`, and left alone it takes about three
-            // quarters of the pane — mostly empty rows — while the diff, which is where
-            // staging actually happens, gets a handful of lines. `VSplitView` places its
-            // divider by the children's limits, so capping this one is what hands the rest to
-            // the diff. `layoutPriority` on the diff was tried first and moved nothing.
-            // The minimum keeps a few file rows and the whole commit box visible.
+            // In the narrow inspector, cap the file list and composer to keep the diff visible.
             .frame(minHeight: 280, maxHeight: 460)
         case .commit(let sha):
             VStack(alignment: .leading, spacing: 0) {
@@ -185,6 +229,33 @@ struct DetailView: View {
                 store.selectPath(newValue)
             }
         )
+    }
+}
+
+/// Keep the draft and its actions in reach when the outer divider gives the lower pane
+/// less height than the file list and a long operation message need together.
+private struct WorkingCopyControls: View {
+    let minimumListHeight: CGFloat
+    @State private var composerHeight: CGFloat?
+
+    var body: some View {
+        GeometryReader { pane in
+            let listMinimum = min(minimumListHeight, pane.size.height / 2)
+            let maximumComposerHeight = max(0, pane.size.height - listMinimum - 1)
+            VStack(spacing: 0) {
+                WorkingCopyFileList()
+                    .frame(minHeight: listMinimum)
+                    .layoutPriority(1)
+                Divider()
+                ScrollView(.vertical) {
+                    CommitComposerView()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { composerHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(composerHeight ?? maximumComposerHeight, maximumComposerHeight))
+            }
+        }
     }
 }
 
