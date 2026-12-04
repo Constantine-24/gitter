@@ -19,6 +19,7 @@ struct TrackingBadge: View {
     /// The upstream's short name: the tooltip names it, and for a local upstream the badge
     /// draws it after the counts ("local" when it is missing).
     var upstream: String? = nil
+    var maxWidth: CGFloat? = nil
 
     var body: some View {
         if let text {
@@ -26,6 +27,7 @@ struct TrackingBadge: View {
                 .monospacedDigit()
                 .foregroundStyle(tracking == .gone ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
+                .frame(maxWidth: maxWidth)
                 .fixedSize()
                 .helpIfPresent(
                     RemoteWording.trackingHelp(

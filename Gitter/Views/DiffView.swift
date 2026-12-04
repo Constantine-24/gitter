@@ -49,6 +49,8 @@ struct DiffView: View {
         if diffs.isEmpty {
             placeholder
         } else {
+            // A file type change can have a deletion and an addition at the same path.
+            let markedID = diffs.first(where: isCurrentFile)?.id
             // Vertical only: a long line now wraps to the row's width and grows the row taller
             // instead of running past the pane's edge, so there is nothing left to scroll
             // sideways to. That also means the stack never needs a width wider than the pane
@@ -56,7 +58,7 @@ struct DiffView: View {
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(diffs) { diff in
-                        fileSection(diff)
+                        fileSection(diff, isCurrent: markedID == diff.id)
                     }
                 }
             }
@@ -83,7 +85,7 @@ struct DiffView: View {
     }
 
     @ViewBuilder
-    private func fileSection(_ diff: FileDiff) -> some View {
+    private func fileSection(_ diff: FileDiff, isCurrent: Bool) -> some View {
         let canCopy = store.canCopyDiff(diff)
         HStack(spacing: 8) {
             Text(diff.displayPath)
@@ -99,6 +101,7 @@ struct DiffView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .headerRow(background: .quaternary)
+        .signatureSelection(isCurrent)
 
         if diff.isBinary {
             Text("Binary file")
@@ -122,6 +125,19 @@ struct DiffView: View {
                     tokens: store.diffSyntax[diff.id],
                     selection: $selection)
             }
+        }
+    }
+
+    private func isCurrentFile(_ diff: FileDiff) -> Bool {
+        guard store.selectedPath == diff.displayPath else { return false }
+        switch store.selection {
+        case .workingCopy:
+            // While the other side is loading, the diff still shows the previous side.
+            return store.diffIsStaged == store.stagedView
+        case .commit:
+            return true
+        case .stash, .comparisonChanges, .historyEnd:
+            return false
         }
     }
 }

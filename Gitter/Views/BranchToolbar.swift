@@ -16,6 +16,16 @@ struct BranchMenu: View {
     private var blockedReason: String? { store.branchSwitchingBlockedReason }
 
     var body: some View {
+        let currentBranch = store.currentBranch
+        let shortHeadSha = store.shortHeadSha
+        let label = BranchWording.checkoutLabel(branch: currentBranch, shortHeadSha: shortHeadSha)
+        let branch = store.currentBranchRef
+        let tracking = branch.flatMap {
+            RemoteWording.trackingAccessibility($0.tracking, upstream: $0.upstream, tracksLocalBranch: $0.tracksLocalBranch)
+        }
+        let trackingHelp = branch.flatMap {
+            RemoteWording.trackingHelp($0.tracking, upstream: $0.upstream, tracksLocalBranch: $0.tracksLocalBranch)
+        }
         Menu {
             // The reason, as a disabled item rather than only as a tooltip: a disabled menu
             // item shows no tooltip of its own, and "why is this grey?" should not need a hover.
@@ -47,11 +57,21 @@ struct BranchMenu: View {
                 // The badge rides in the label, so it is where the eye already is for "which
                 // branch am I on" — and says nothing at all when the branch is level.
                 HStack(spacing: 6) {
-                    Text(store.headLabel)
-                    if let branch = store.currentBranchRef {
+                    if let currentBranch {
+                        HStack(spacing: 3) {
+                            Text(BranchWording.checkoutPrefix)
+                            Text(verbatim: BranchWording.checkoutBranch(currentBranch, hasCommit: shortHeadSha != nil))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 126)
+                        }
+                    } else {
+                        Text(verbatim: label)
+                    }
+                    if let branch {
                         TrackingBadge(
                             tracking: branch.tracking, tracksLocalBranch: branch.tracksLocalBranch,
-                            upstream: branch.upstream)
+                            upstream: branch.upstream, maxWidth: 108)
                     }
                 }
             } icon: {
@@ -64,9 +84,10 @@ struct BranchMenu: View {
         }
         .menuStyle(.button)
         .fixedSize()
+        .accessibilityLabel(tracking.map { "\(label), \($0)" } ?? label)
         // On the menu itself, which stays enabled for "New Branch…": `disabled(_:help:)` is for
         // a control that is off, and this one is not.
-        .helpIfPresent(blockedReason ?? "Current branch: \(store.headLabel)")
+        .help(BranchWording.checkoutHelp(label, blockedReason: blockedReason, tracking: trackingHelp))
     }
 
     /// Where HEAD is, for the checkmark; picking anything else switches to it.

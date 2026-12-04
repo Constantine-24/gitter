@@ -126,16 +126,17 @@ struct DetailView: View {
     }
 
     private func commitHeader(_ commit: Commit) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let prefix = Text(verbatim: commit.shortSha).fontWeight(.semibold)
+        let suffix = Text(verbatim: String(commit.sha.dropFirst(commit.shortSha.count))).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 4) {
             Text(commit.summary)
                 .font(.headline)
                 .textSelection(.enabled)
             Text("\(commit.authorName) · \(commit.authorDate.formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(commit.sha)
+            Text("\(prefix)\(suffix)")
                 .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             if !commit.parents.isEmpty {
                 Text("Parents: " + commit.parents.map { String($0.prefix(7)) }.joined(separator: ", "))
@@ -151,13 +152,20 @@ struct DetailView: View {
     // MARK: - File list
 
     private var commitFileList: some View {
-        List(store.detailFiles, selection: pathBinding) { file in
+        let showsCommit: Bool = if case .commit = store.selection { true } else { false }
+        // A newly selected commit can briefly retain the previous commit's file rows.
+        let markedPath = showsCommit && store.diff.contains(where: { $0.displayPath == store.selectedPath })
+            ? store.selectedPath : nil
+        return List(store.detailFiles, selection: pathBinding) { file in
             HStack(spacing: 6) {
                 ChangeBadge(kind: file.staged)
                 Text(file.path)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            .padding(.leading, showsCommit ? SignatureSelectionCorners.contentInset : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .signatureSelection(markedPath == file.path)
             .tag(file.path)
         }
         .listStyle(.inset)

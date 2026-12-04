@@ -162,6 +162,7 @@ struct WorkingCopyFileList: View {
 
     private func row(_ file: FileStatus, staged: Bool) -> some View {
         let blocked = isBlocked(file, staged: staged)
+        let key = RowKey.make(file.path, staged: staged)
         return HStack(spacing: 6) {
             Button {
                 toggle(file, staged: staged)
@@ -182,11 +183,13 @@ struct WorkingCopyFileList: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
+        .padding(.leading, SignatureSelectionCorners.contentInset)
         // Full width first, so the empty space to the right of a short path still belongs to
         // the row: clicking and double-clicking it hit the file, not the list's background.
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
-        .tag(RowKey.make(file.path, staged: staged))
+        .signatureSelection(key == selectedRowKey)
+        .tag(key)
     }
 
     private func label(for file: FileStatus) -> String {
@@ -286,11 +289,13 @@ struct WorkingCopyFileList: View {
 
     // MARK: - Selection
 
+    private var selectedRowKey: String? {
+        store.selectedPath.map { RowKey.make($0, staged: store.stagedView) }
+    }
+
     private var rowSelection: Binding<String?> {
         Binding(
-            get: {
-                store.selectedPath.map { RowKey.make($0, staged: store.stagedView) }
-            },
+            get: { selectedRowKey },
             set: { newValue in
                 guard store.workingCopyReview == nil else { return }
                 guard let newValue else {

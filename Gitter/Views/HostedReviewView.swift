@@ -252,6 +252,8 @@ struct HostedReviewView: View {
                             fileLeafLabel(node.name, cues: cues)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .padding(.leading, 11)
+                        .signatureSelection(session.selectedPath == id)
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
@@ -585,22 +587,26 @@ struct HostedReviewView: View {
                 revision: snapshot.revision, oldPath: file.oldPath.map { Data($0.utf8) },
                 newPath: file.newPath.map { Data($0.utf8) })
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(verbatim: WorktreeWording.displayPath(file.displayPath))
                             .font(.headline)
                             .textSelection(.enabled)
                         Text(HostedReviewWording.changeLabel(file.kind)).foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top], 10)
+                    .padding(.bottom, reanchoring == nil ? 10 : 4)
+                    .signatureSelection(true)
                     if reanchoring != nil {
                         HStack {
                             Text(HostedReviewWording.reanchorInstruction).font(.callout)
                             Spacer()
                             Button(HostedReviewWording.cancel) { reanchoring = nil }
                         }
+                        .padding([.horizontal, .bottom], 10)
                     }
                 }
-                .padding(10)
                 Divider()
                 let path = Data(file.displayPath.utf8)
                 HostedReviewDiffView(file: file, identity: identity, requestURL: snapshot.request.webURL,

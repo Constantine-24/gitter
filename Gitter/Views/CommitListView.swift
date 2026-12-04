@@ -140,40 +140,46 @@ struct CommitListView: View {
             .width(graphWidth + CommitGraphCell.cellHorizontalPadding)
 
             TableColumn("Summary") { row in
-                switch row {
-                case .workingCopy(let count):
-                    HStack(spacing: 6) {
-                        Text("Working Copy").fontWeight(.medium)
-                        if count > 0 {
-                            Text("\(count)")
-                                .font(.caption.monospacedDigit())
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(.quaternary, in: Capsule())
+                Group {
+                    switch row {
+                    case .workingCopy(let count):
+                        HStack(spacing: 6) {
+                            Text("Working Copy").fontWeight(.medium)
+                            if count > 0 {
+                                Text("\(count)")
+                                    .font(.caption.monospacedDigit())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(.quaternary, in: Capsule())
+                            }
                         }
+                    case .commit(let commit, _, _):
+                        HStack(spacing: 4) {
+                            // The log's branch decorations, then the commit's tags from the tag
+                            // list: `%D`'s tag entries change with `log.decorate=full` and vanish
+                            // under `log.excludeDecoration` (B18), the tag list does not.
+                            ForEach(
+                                Array(TagWording.branchDecorations(commit.refs).enumerated()),
+                                id: \.offset
+                            ) { _, ref in
+                                RefCapsule(ref: ref)
+                            }
+                            ForEach(tags[commit.sha] ?? []) { tag in
+                                TagCapsule(tag: tag)
+                            }
+                            ForEach(worktreeHeads[commit.sha] ?? []) { worktree in
+                                WorktreeCapsule(worktree: worktree)
+                            }
+                            Text(commit.summary).lineLimit(1)
+                        }
+                    case .end(let end):
+                        EndRowCell(end: end, isLoading: { store.historyEndIsLoading }) { store.loadOlderCommits() }
                     }
-                case .commit(let commit, _, _):
-                    HStack(spacing: 4) {
-                        // The log's branch decorations, then the commit's tags from the tag
-                        // list: `%D`'s tag entries change with `log.decorate=full` and vanish
-                        // under `log.excludeDecoration` (B18), the tag list does not.
-                        ForEach(
-                            Array(TagWording.branchDecorations(commit.refs).enumerated()),
-                            id: \.offset
-                        ) { _, ref in
-                            RefCapsule(ref: ref)
-                        }
-                        ForEach(tags[commit.sha] ?? []) { tag in
-                            TagCapsule(tag: tag)
-                        }
-                        ForEach(worktreeHeads[commit.sha] ?? []) { worktree in
-                            WorktreeCapsule(worktree: worktree)
-                        }
-                        Text(commit.summary).lineLimit(1)
-                    }
-                case .end(let end):
-                    EndRowCell(end: end, isLoading: { store.historyEndIsLoading }) { store.loadOlderCommits() }
                 }
+                .padding(.leading, row.id == .historyEnd ? 0 : SignatureSelectionCorners.contentInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // In a multi-selection, only the row supplying the detail gets corners.
+                .signatureSelection(row.id == store.selection)
             }
             .width(min: 180, ideal: 420)
 
