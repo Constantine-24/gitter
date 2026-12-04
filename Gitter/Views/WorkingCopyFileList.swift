@@ -100,9 +100,10 @@ struct WorkingCopyFileList: View {
                 }
             }
         } header: {
-            let count = Text("\(title) (\(files.count))")
+            let count = Text("\(title) (\(files.count))").fixedSize(horizontal: true, vertical: false)
             let all = Button(actionTitle, action: action)
                 .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
                 // A disabled button still shows its tooltip, which is the only place the
                 // reason for the gate is written down next to the control itself.
                 .disabled(files.isEmpty || store.isMutating || actionDisabled, help: actionHelp)
@@ -139,13 +140,25 @@ struct WorkingCopyFileList: View {
             } else {
                 // Tracked files restored, untracked ones to the Trash, in one sheet.
                 let reason = store.discardAllBlockedReason
-                HStack(spacing: 8) {
-                    count
-                    Spacer(minLength: 8)
-                    Button(DiscardWording.discardAll) { store.requestDiscardAllUnstaged() }
-                        .buttonStyle(.borderless)
-                        .disabled(reason != nil, help: reason ?? DiscardWording.discardAllHelp)
-                    all
+                let discard = Button(DiscardWording.discardAll) { store.requestDiscardAllUnstaged() }
+                    .buttonStyle(.borderless)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(reason != nil, help: reason ?? DiscardWording.discardAllHelp)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        count
+                        Spacer(minLength: 8)
+                        discard
+                        all
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            count
+                            Spacer(minLength: 8)
+                            all
+                        }
+                        discard
+                    }
                 }
             }
         }

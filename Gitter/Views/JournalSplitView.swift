@@ -54,6 +54,7 @@ struct JournalSplitView: NSViewRepresentable {
         var enabled: Bool
 
         private var journalFraction: CGFloat?
+        private var journalHorizontalOffset: CGFloat?
         private var workingCopyFraction: CGFloat?
         private var needsDividerPosition = true
 
@@ -83,7 +84,10 @@ struct JournalSplitView: NSViewRepresentable {
 
         func reorient(wideWorkingCopy: Bool) {
             let scroll = Self.historyTable(in: history)?.enclosingScrollView
-            let offset = scroll?.contentView.bounds.minY
+            let origin = scroll?.contentView.bounds.origin
+            if isVertical {
+                journalHorizontalOffset = origin?.x
+            }
             let available = length(bounds.size) - dividerThickness
             if available > 0 {
                 let fraction = length(history.frame.size) / available
@@ -103,12 +107,15 @@ struct JournalSplitView: NSViewRepresentable {
             positionDividerIfNeeded()
             history.layoutSubtreeIfNeeded()
 
-            // A resized clip view may have clamped the offset. Restore the original position
-            // where the new viewport fits it; near the end, constrain it to the last legal one.
-            if let scroll, let offset {
+            // Both layouts follow the same vertical anchor. The wider table can clamp its
+            // horizontal offset, so restore the browsing pane's position when returning to it.
+            if let scroll, let origin {
                 let clip = scroll.contentView
                 var target = clip.bounds
-                target.origin.y = offset
+                target.origin.y = origin.y
+                if isVertical, let journalHorizontalOffset {
+                    target.origin.x = journalHorizontalOffset
+                }
                 clip.scroll(to: clip.constrainBoundsRect(target).origin)
                 scroll.reflectScrolledClipView(clip)
             }

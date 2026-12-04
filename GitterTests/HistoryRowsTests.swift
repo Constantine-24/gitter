@@ -204,7 +204,7 @@ import Testing
         await waitUntilIdle(store)
 
         let host = NSHostingView(rootView: MainWindow().environment(store))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 640),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -220,22 +220,27 @@ import Testing
         let split = try #require(SplitViewAutosave.enclosingSplitView(of: table))
         let scroll = try #require(table.enclosingScrollView)
         let clip = scroll.contentView
-        let requestedOrigin = NSPoint(x: clip.bounds.minX, y: table.rect(ofRow: 30).minY + 5)
-        clip.scroll(to: requestedOrigin)
-        scroll.reflectScrolledClipView(clip)
-        let origin = clip.bounds.minY
-        #expect(origin > 0)
         #expect(split.isVertical)
-        split.setPosition(split.bounds.width * 0.53, ofDividerAt: 0)
+        split.setPosition(360, ofDividerAt: 0)
+        host.layoutSubtreeIfNeeded()
         let browsingWidth = split.arrangedSubviews[0].frame.width
+        var requested = clip.bounds
+        requested.origin = NSPoint(x: 38, y: table.rect(ofRow: 30).minY + 5)
+        clip.scroll(to: clip.constrainBoundsRect(requested).origin)
+        scroll.reflectScrolledClipView(clip)
+        let origin = clip.bounds.origin
+        let browsingViewportWidth = clip.bounds.width
+        try #require(origin.x > 0)
+        try #require(origin.y > 0)
 
         store.select(.workingCopy)
         try #require(await waitUntil("Working Copy to put the same history table above its diff") {
             host.layoutSubtreeIfNeeded()
-            return !split.isVertical
+            return !split.isVertical && clip.bounds.width > browsingViewportWidth + 400
         })
         #expect(Self.historyTable(in: host) === table)
-        #expect(abs(clip.bounds.minY - origin) < 1)
+        #expect(abs(clip.bounds.minY - origin.y) < 1)
+        #expect(clip.bounds.minX < origin.x)
         #expect(store.stagedFiles.map(\.path) == ["main.txt"])
         #expect(store.unstagedFiles.map(\.path) == ["main.txt"])
         store.select("main.txt", staged: false)
@@ -254,7 +259,7 @@ import Testing
             host.layoutSubtreeIfNeeded()
             return !split.isVertical && store.commitSearch == nil
         })
-        #expect(abs(clip.bounds.minY - origin) < 1)
+        #expect(abs(clip.bounds.minY - origin.y) < 1)
         let first = table.row(at: NSPoint(x: 20, y: table.visibleRect.minY + 1))
         let commitRow = 32 // The inspected commit follows the Working Copy row and first day band.
         #expect(first <= commitRow)
@@ -266,7 +271,8 @@ import Testing
             return split.isVertical && store.selection == .commit(inspected)
         })
         #expect(Self.historyTable(in: host) === table)
-        #expect(abs(clip.bounds.minY - origin) < 1)
+        #expect(abs(clip.bounds.minY - origin.y) < 1)
+        #expect(abs(clip.bounds.minX - origin.x) < 1)
         #expect(abs(split.arrangedSubviews[0].frame.width - browsingWidth) < 1)
         #expect(split.autosaveName == nil)
     }

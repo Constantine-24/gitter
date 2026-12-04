@@ -22,7 +22,7 @@ struct DetailView: View {
                 workingCopyWorkspace
             } else {
                 VSplitView {
-                    top
+                    top.background(SplitViewAutosave(name: "CommitDetail"))
                     diff
                 }
             }
