@@ -8,8 +8,8 @@ import SwiftUI
 /// Two columns, not three (window polish Task 2): on macOS 26 and later each column of a
 /// `NavigationSplitView` gets its own part of the toolbar and its divider runs up through the
 /// title bar, so a long branch name or title in the commit column's part was drawn across that
-/// divider. The commit list and the detail are an `HSplitView` inside the one detail column
-/// instead, starting below the toolbar, so the toolbar is a single strip no divider runs through.
+/// divider. The Journal and detail share a native split within one detail column, below the
+/// toolbar. Working Copy turns that split so the diff has the full content width.
 struct MainWindow: View {
     @Environment(RepositoryStore.self) private var store
 
@@ -214,18 +214,11 @@ struct MainWindow: View {
         ]
     }
 
-    /// The commit list and the detail side by side, with the minimums the two columns had. The
-    /// divider is kept where the user leaves it across a resize, a reload and a relaunch
-    /// (`SplitViewAutosave`); `HSplitView` honours the minimums but not the ideal widths, so a
-    /// first launch splits the space evenly (measured).
     private var commitsAndDetail: some View {
-        HSplitView {
-            CommitListView()
-                .frame(minWidth: 360, idealWidth: 520)
-                .background(SplitViewAutosave(name: "CommitListDetail"))
-            DetailView()
-                .frame(minWidth: 320, idealWidth: 440)
-        }
+        // Find and Compare need the full-height list too, including Find's empty query state.
+        JournalSplitView(wideWorkingCopy: store.selection == .workingCopy
+            && store.commitSearch == nil && store.comparison == nil)
+            .frame(minWidth: 681, minHeight: 417)
     }
 
     private var emptyState: some View {

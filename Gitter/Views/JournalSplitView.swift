@@ -1,0 +1,184 @@
+import AppKit
+import SwiftUI
+
+/// A split whose direction can change without reparenting either pane. Putting the same SwiftUI
+/// table in separate HSplitView and VSplitView branches would give it a new native scroll view.
+struct JournalSplitView: NSViewRepresentable {
+    @Environment(RepositoryStore.self) private var store
+    @Environment(\.findCommitsFocusRequest) private var findCommitsFocusRequest
+    @Environment(\.isEnabled) private var isEnabled
+
+    var wideWorkingCopy: Bool
+
+    func makeNSView(context: Context) -> NativeSplit {
+        NativeSplit(
+            history: history, detail: detail, wideWorkingCopy: wideWorkingCopy,
+            store: store, focusRequest: findCommitsFocusRequest, enabled: isEnabled)
+    }
+
+    func updateNSView(_ split: NativeSplit, context: Context) {
+        let changedStore = split.store !== store
+        let changedEnabled = split.enabled != isEnabled
+        if changedStore || changedEnabled || split.focusRequest != findCommitsFocusRequest {
+            split.history.rootView = history
+            split.focusRequest = findCommitsFocusRequest
+        }
+        let changedDirection = split.isVertical == wideWorkingCopy
+        if changedDirection {
+            split.reorient(wideWorkingCopy: wideWorkingCopy)
+        }
+        if changedDirection || changedStore || changedEnabled {
+            split.detail.rootView = detail
+        }
+        split.store = store
+        split.enabled = isEnabled
+    }
+
+    // Only the two values consumed below this hosting boundary need bridging. The nested
+    // hosts derive their appearance and window responders from the same AppKit window.
+    private var history: AnyView {
+        AnyView(CommitListView().environment(store)
+            .environment(\.findCommitsFocusRequest, findCommitsFocusRequest)
+            .disabled(!isEnabled))
+    }
+
+    private var detail: AnyView {
+        AnyView(DetailView(wideWorkingCopy: wideWorkingCopy).environment(store).disabled(!isEnabled))
+    }
+
+    final class NativeSplit: NSSplitView, NSSplitViewDelegate {
+        let history: NSHostingView<AnyView>
+        let detail: NSHostingView<AnyView>
+        var store: RepositoryStore
+        var focusRequest: Int
+        var enabled: Bool
+
+        private var journalFraction: CGFloat?
+        private var workingCopyFraction: CGFloat?
+        private var needsDividerPosition = true
+
+        init(
+            history: AnyView, detail: AnyView, wideWorkingCopy: Bool,
+            store: RepositoryStore, focusRequest: Int, enabled: Bool
+        ) {
+            self.history = NSHostingView(rootView: history)
+            self.detail = NSHostingView(rootView: detail)
+            self.store = store
+            self.focusRequest = focusRequest
+            self.enabled = enabled
+            super.init(frame: .zero)
+            dividerStyle = .thin
+            isVertical = !wideWorkingCopy
+            delegate = self
+            // AppKit sets the pane frames. A nested SwiftUI host must not impose its intrinsic
+            // size on the split, especially when the layout rotates at the minimum window width.
+            self.history.sizingOptions = []
+            self.detail.sizingOptions = []
+            addArrangedSubview(self.history)
+            addArrangedSubview(self.detail)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        func reorient(wideWorkingCopy: Bool) {
+            let scroll = Self.historyTable(in: history)?.enclosingScrollView
+            let offset = scroll?.contentView.bounds.minY
+            let available = length(bounds.size) - dividerThickness
+            if available > 0 {
+                let fraction = length(history.frame.size) / available
+                if isVertical {
+                    journalFraction = fraction
+                } else {
+                    workingCopyFraction = fraction
+                }
+            }
+
+            // AppKit keeps independent saved positions for the two divider directions.
+            // Stop saving the old frames before changing their coordinate system.
+            autosaveName = nil
+            isVertical = !wideWorkingCopy
+            needsDividerPosition = true
+            adjustSubviews()
+            positionDividerIfNeeded()
+            history.layoutSubtreeIfNeeded()
+
+            // A resized clip view may have clamped the offset. Restore the original position
+            // where the new viewport fits it; near the end, constrain it to the last legal one.
+            if let scroll, let offset {
+                let clip = scroll.contentView
+                var target = clip.bounds
+                target.origin.y = offset
+                clip.scroll(to: clip.constrainBoundsRect(target).origin)
+                scroll.reflectScrolledClipView(clip)
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            positionDividerIfNeeded()
+        }
+
+        private func positionDividerIfNeeded() {
+            let available = length(bounds.size) - dividerThickness
+            guard needsDividerPosition, available > 0 else { return }
+            needsDividerPosition = false
+            let name = isVertical ? "CommitListDetail" : "WorkingCopyJournalDetail"
+            let savedName = SplitViewAutosave.autosaveName(name, isRunningTests: TestHost.isRunningTests)
+            let remembered = isVertical ? journalFraction : workingCopyFraction
+            // Set a first-use default before attaching the AppKit autosave name, which can
+            // restore a newer position from an earlier window. Within this window, its own
+            // divider position takes precedence when moving between the layouts.
+            if remembered == nil {
+                setPosition(available * (isVertical ? 0.5 : 0.32), ofDividerAt: 0)
+            }
+            autosaveName = savedName
+            if let remembered {
+                setPosition(available * remembered, ofDividerAt: 0)
+            }
+        }
+
+        private func length(_ size: NSSize) -> CGFloat {
+            isVertical ? size.width : size.height
+        }
+
+        private var dividerRange: ClosedRange<CGFloat> {
+            let available = max(0, length(bounds.size) - dividerThickness)
+            let historyMinimum: CGFloat = isVertical ? 360 : 116
+            let detailMinimum: CGFloat = isVertical ? 320 : 300
+            let scale = min(1, available / (historyMinimum + detailMinimum))
+            let lower = historyMinimum * scale
+            return lower...max(lower, available - detailMinimum * scale)
+        }
+
+        func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
+            max(proposed, dividerRange.lowerBound)
+        }
+
+        func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
+            min(proposed, dividerRange.upperBound)
+        }
+
+        func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+            let available = max(0, length(bounds.size) - dividerThickness)
+            let range = dividerRange
+            let previous = length(oldSize) - dividerThickness
+            let fraction = previous > 0 ? length(history.frame.size) / previous : 0.5
+            let position = min(range.upperBound, max(range.lowerBound, available * fraction))
+            if isVertical {
+                history.frame = NSRect(x: 0, y: 0, width: position, height: bounds.height)
+                detail.frame = NSRect(x: position + dividerThickness, y: 0,
+                                      width: available - position, height: bounds.height)
+            } else {
+                history.frame = NSRect(x: 0, y: 0, width: bounds.width, height: position)
+                detail.frame = NSRect(x: 0, y: position + dividerThickness,
+                                      width: bounds.width, height: available - position)
+            }
+        }
+
+        private static func historyTable(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView, table.numberOfColumns == 5 { return table }
+            return view.subviews.lazy.compactMap { historyTable(in: $0) }.first
+        }
+    }
+}

@@ -89,7 +89,8 @@ import Testing
         #expect(!HistoryRows.selectionScrolls(to: .commit(Self.a), pendingReveal: Self.a))
         #expect(HistoryRows.selectionScrolls(to: .commit(Self.a), pendingReveal: nil))
         #expect(HistoryRows.selectionScrolls(to: .commit(Self.a), pendingReveal: Self.b))
-        #expect(HistoryRows.selectionScrolls(to: .workingCopy, pendingReveal: Self.a))
+        #expect(!HistoryRows.selectionScrolls(to: .workingCopy, pendingReveal: Self.a))
+        #expect(!HistoryRows.selectionScrolls(to: .workingCopy, pendingReveal: nil))
     }
 
     /// The working-copy row, the commits with their graph rows, the end row; `shas` is every
@@ -129,6 +130,152 @@ import Testing
         #expect(wider.graphWidth == first.graphWidth)
     }
 
+    @Test(.timeLimit(.minutes(1))) func adjacentDaysHaveTheirOwnRowsWithoutChangingCommitOrder() async throws {
+        func commit(_ sha: String, _ date: TimeInterval, parents: [String] = []) -> Commit {
+            Commit(sha: sha, parents: parents, authorName: "Tester", authorEmail: "t@t",
+                   authorDate: Date(timeIntervalSince1970: date), summary: sha, refs: [])
+        }
+        let commits = [
+            commit("newest", 172_800, parents: ["same-day", "older"]),
+            commit("same-day", 172_800, parents: ["clock-skew"]),
+            commit("older", 0, parents: ["clock-skew"]),
+            commit("clock-skew", 172_800),
+        ]
+        let (store, _, cleanup) = makeTestStore()
+        defer { cleanup() }
+        store.setSnapshot(Self.snapshot(commits: commits, graph: GraphLayout.layout(commits)))
+        let host = NSHostingView(rootView: CommitListView().environment(store))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        try #require(await waitUntil("the history table to mount") {
+            host.layoutSubtreeIfNeeded()
+            return Self.historyTable(in: host)?.numberOfRows ?? 0 >= commits.count
+        })
+        let table = try #require(Self.historyTable(in: host))
+        #expect(table.numberOfRows == 8) // Four commits, three day bands, and the end.
+        #expect(store.historyRows.shas == commits.map { .commit($0.sha) })
+        let dateRows = store.historyRows.journal.filter {
+            if case .day = $0 { return true }
+            return false
+        }
+        #expect(dateRows.map(\.id) == [.day(firstCommit: "newest"), .day(firstCommit: "older"), .day(firstCommit: "clock-skew")])
+        #expect(dateRows.allSatisfy { !$0.isSelectable })
+        guard case .day(_, _, let lanes) = store.historyRows.journal[3] else {
+            Issue.record("The second date band should come immediately after the second commit")
+            return
+        }
+        #expect(lanes == [0, 1])
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        NotificationCenter.default.post(name: NSTableView.selectionDidChangeNotification, object: table)
+        try #require(await waitUntil("the selectable commit before the date band to be selected") {
+            store.selection == .commit("same-day")
+        })
+        let downArrow = String(try #require(UnicodeScalar(NSDownArrowFunctionKey)))
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: downArrow, charactersIgnoringModifiers: downArrow, isARepeat: false, keyCode: 125))
+        table.keyDown(with: key)
+        #expect(table.selectedRow == 4)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func switchingToWorkingCopyKeepsTheMountedJournalAndItsScrollOrigin() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        let stream = (1...80).map { number in
+            DeepHistory.commit("main", mark: number, time: DeepHistory.time(1),
+                               message: "commit \(number)", from: number == 1 ? nil : number - 1)
+        }.joined()
+        try repo.fastImport(stream)
+        try repo.write("main.txt", "staged\n")
+        try repo.git("add", "--", "main.txt")
+        try repo.write("main.txt", "unstaged\n")
+        let (store, cleanup) = await openedTestStore(repo)
+        defer { cleanup() }
+        let commits = try #require(store.snapshot?.commits)
+        try #require(commits.count == 80)
+        let inspected = commits[30].sha
+        store.select(.commit(inspected))
+        await waitUntilIdle(store)
+
+        let host = NSHostingView(rootView: MainWindow().environment(store))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        try #require(await waitUntil("the full-height history table to mount") {
+            host.layoutSubtreeIfNeeded()
+            return Self.historyTable(in: host)?.numberOfRows ?? 0 >= commits.count
+        })
+        let table = try #require(Self.historyTable(in: host))
+        let split = try #require(SplitViewAutosave.enclosingSplitView(of: table))
+        let scroll = try #require(table.enclosingScrollView)
+        let clip = scroll.contentView
+        let requestedOrigin = NSPoint(x: clip.bounds.minX, y: table.rect(ofRow: 30).minY + 5)
+        clip.scroll(to: requestedOrigin)
+        scroll.reflectScrolledClipView(clip)
+        let origin = clip.bounds.minY
+        #expect(origin > 0)
+        #expect(split.isVertical)
+        split.setPosition(split.bounds.width * 0.53, ofDividerAt: 0)
+        let browsingWidth = split.arrangedSubviews[0].frame.width
+
+        store.select(.workingCopy)
+        try #require(await waitUntil("Working Copy to put the same history table above its diff") {
+            host.layoutSubtreeIfNeeded()
+            return !split.isVertical
+        })
+        #expect(Self.historyTable(in: host) === table)
+        #expect(abs(clip.bounds.minY - origin) < 1)
+        #expect(store.stagedFiles.map(\.path) == ["main.txt"])
+        #expect(store.unstagedFiles.map(\.path) == ["main.txt"])
+        store.select("main.txt", staged: false)
+        await waitUntilIdle(store)
+        #expect(store.diff.count == 1)
+        #expect(!store.diffIsStaged)
+
+        store.openSearch()
+        try #require(await waitUntil("Find with an empty query to use the full-height layout") {
+            host.layoutSubtreeIfNeeded()
+            return split.isVertical && store.commitSearch != nil
+        })
+        #expect(Self.historyTable(in: host) === table)
+        store.leaveSearch()
+        try #require(await waitUntil("Find to give the wide workspace back to Working Copy") {
+            host.layoutSubtreeIfNeeded()
+            return !split.isVertical && store.commitSearch == nil
+        })
+        #expect(abs(clip.bounds.minY - origin) < 1)
+        let first = table.row(at: NSPoint(x: 20, y: table.visibleRect.minY + 1))
+        let commitRow = 32 // The inspected commit follows the Working Copy row and first day band.
+        #expect(first <= commitRow)
+        table.selectRowIndexes(IndexSet(integer: commitRow), byExtendingSelection: false)
+        NotificationCenter.default.post(name: NSTableView.selectionDidChangeNotification, object: table)
+
+        try #require(await waitUntil("a commit selected in the Journal to restore the side-by-side layout") {
+            host.layoutSubtreeIfNeeded()
+            return split.isVertical && store.selection == .commit(inspected)
+        })
+        #expect(Self.historyTable(in: host) === table)
+        #expect(abs(clip.bounds.minY - origin) < 1)
+        #expect(abs(split.arrangedSubviews[0].frame.width - browsingWidth) < 1)
+        #expect(split.autosaveName == nil)
+    }
+
+    private static func historyTable(in view: NSView) -> NSTableView? {
+        if let table = view as? NSTableView, table.numberOfColumns >= 5 { return table }
+        return view.subviews.lazy.compactMap { historyTable(in: $0) }.first
+    }
+
     /// The next page can introduce many lanes below the visible rows. AppKit can update
     /// NSTableColumn.width while keeping the old cell frames until the window is resized.
     @Test(.timeLimit(.minutes(1))) func olderLanesMoveTheSummaryInTheMountedTable() async throws {
@@ -157,7 +304,7 @@ import Testing
         }
         try #require(await waitUntil("the history table to lay out its first page") {
             host.layoutSubtreeIfNeeded()
-            return historyTable(in: host)?.numberOfRows == first.count + 1
+            return historyTable(in: host)?.numberOfRows == first.count + 2
         })
         let table = try #require(historyTable(in: host))
         let firstEnd = table.rect(ofColumn: 1).minX
@@ -170,9 +317,9 @@ import Testing
         load(first + older)
         try #require(await waitUntil("the history table to lay out its older rows") {
             host.layoutSubtreeIfNeeded()
-            return table.numberOfRows == first.count + older.count + 1
+            return table.numberOfRows == first.count + older.count + 2
         })
-        let cell = table.frameOfCell(atColumn: 0, row: first.count)
+        let cell = table.frameOfCell(atColumn: 0, row: first.count + 1)
         #expect(historyTable(in: host) === table)
         #expect(table.selectedRow == 398)
         #expect(table.visibleRect.minY == offset)

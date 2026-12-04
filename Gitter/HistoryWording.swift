@@ -9,6 +9,13 @@ import GitCore
 /// escape sequence cannot rearrange a line); lists stop at three and say how many more.
 enum HistoryWording {
 
+    static let journalTimeColumn = "Time"
+    static let workingCopy = "Working Copy"
+
+    static func journalDay(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .omitted)
+    }
+
     // MARK: - Names and lists
 
     /// `1a2b3c4 Add parser`.

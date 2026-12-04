@@ -1,29 +1,78 @@
 import GitCore
 import SwiftUI
 
-/// Right-hand pane. For the working copy: the staged/unstaged file list and the commit box
-/// above, the diff of the selected file below. For a commit, a stash entry or a comparison's
-/// changes (B3): its header and file list above, the diff below (read-only).
+/// The detail pane. A commit, stash or comparison has its existing read-only inspector. The
+/// Working Copy uses the wide lower workspace when History is above it; opening Find restores
+/// the narrower stacked inspector beside the full-height list.
 struct DetailView: View {
     @Environment(RepositoryStore.self) private var store
+    var wideWorkingCopy = false
     /// Makes the commit's file list claim keyboard focus when it is clicked, so its selection
     /// draws in the system highlight colour rather than the unemphasized grey. Defensive and
     /// undiagnosed, exactly as in `WorkingCopyFileList.isFocused` — see the reasoning there.
     @FocusState private var isFileListFocused: Bool
 
     var body: some View {
-        // One split view for both selections: switching to a commit and back replaces its
-        // top half, not the split itself, so the divider stays where the user put it.
         VStack(spacing: 0) {
             if store.keptChangesBarShown {
                 KeptChangesBar()
                 Divider()
             }
-            VSplitView {
-                top
-                DiffView(diffs: store.diff, hasSelection: store.selectedPath != nil)
-                    .frame(minHeight: 140)
+            if wideWorkingCopy && store.selection == .workingCopy {
+                workingCopyWorkspace
+            } else {
+                VSplitView {
+                    top
+                    diff
+                }
             }
+        }
+    }
+
+    private var diff: some View {
+        DiffView(diffs: store.diff, hasSelection: store.selectedPath != nil)
+            .frame(minHeight: 140)
+    }
+
+    private var workingCopyWorkspace: some View {
+        VStack(spacing: 0) {
+            Text(HistoryWording.workingCopy)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(.bar)
+            Divider()
+            operationHeader
+            GeometryReader { workspace in
+                let controlsWidth = min(312, max(248, workspace.size.width * 0.26))
+                HSplitView {
+                    workingCopyControls(minimumListHeight: 76)
+                        .frame(minWidth: 248, maxWidth: controlsWidth)
+                    diff
+                        .frame(minWidth: 300)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var operationHeader: some View {
+        if let operation = store.operationInProgress {
+            OperationBar(operation: operation)
+        } else if let halted = store.haltedSequence {
+            HaltedSequenceBar(halted: halted)
+        }
+    }
+
+    private func workingCopyControls(minimumListHeight: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            WorkingCopyFileList()
+                .frame(minHeight: minimumListHeight)
+                .layoutPriority(1)
+            Divider()
+            CommitComposerView()
         }
     }
 
@@ -31,28 +80,11 @@ struct DetailView: View {
     private var top: some View {
         switch store.selection {
         case .workingCopy:
-            VStack(alignment: .leading, spacing: 0) {
-                // Sits above the list rather than inside it so the list itself stays a plain
-                // `List` of sections.
-                if let operation = store.operationInProgress {
-                    OperationBar(operation: operation)
-                } else if let halted = store.haltedSequence {
-                    HaltedSequenceBar(halted: halted)
-                }
-                // The composer is sized by its content; every remaining point of the top half
-                // goes to the file list.
-                WorkingCopyFileList()
-                    .frame(minHeight: 120)
-                    .layoutPriority(1)
-                Divider()
-                CommitComposerView()
+            VStack(spacing: 0) {
+                operationHeader
+                workingCopyControls(minimumListHeight: 120)
             }
-            // The file list is as greedy as any `List`, and left alone it takes about three
-            // quarters of the pane — mostly empty rows — while the diff, which is where
-            // staging actually happens, gets a handful of lines. `VSplitView` places its
-            // divider by the children's limits, so capping this one is what hands the rest to
-            // the diff. `layoutPriority` on the diff was tried first and moved nothing.
-            // The minimum keeps a few file rows and the whole commit box visible.
+            // In the narrow inspector, cap the file list and composer to keep the diff visible.
             .frame(minHeight: 280, maxHeight: 460)
         case .commit(let sha):
             VStack(alignment: .leading, spacing: 0) {

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import GitCore
 
 /// One line of the commit table: the synthetic working-copy row, a commit, or the end row after
@@ -39,6 +40,35 @@ enum CommitRow: Identifiable, Hashable {
     }
 }
 
+/// Presentation rows keep date breaks out of the store's selection and commit order.
+enum JournalRow: Identifiable, Hashable {
+    enum ID: Hashable {
+        case entry(Selection)
+        /// Adjacent runs can have the same date again after an out-of-order commit.
+        case day(firstCommit: String)
+
+        var selection: Selection? {
+            guard case .entry(let selection) = self else { return nil }
+            return selection
+        }
+    }
+
+    case entry(CommitRow)
+    case day(Date, firstCommit: String, crossingLanes: [Int])
+
+    var id: ID {
+        switch self {
+        case .entry(let row): .entry(row.id)
+        case .day(_, let firstCommit, _): .day(firstCommit: firstCommit)
+        }
+    }
+
+    var isSelectable: Bool {
+        guard let selection = id.selection else { return false }
+        return selection != .historyEnd
+    }
+}
+
 /// The commit table's rows for one snapshot (H1 Task 2), built once when the snapshot is set
 /// (`RepositoryStore.setSnapshot`), not on every evaluation of the table's body: at a depth of
 /// thousands, rebuilding the rows and their graph lookup per body was the cost.
@@ -46,6 +76,7 @@ struct HistoryRows: Equatable {
     /// The working-copy row (with changes), the commits with their graph rows, then the end row —
     /// none of them with no commits (the empty state, as before H1).
     let rows: [CommitRow]
+    let journal: [JournalRow]
     /// The graph column's width: what the snapshot's lanes need, and never less than the width
     /// before it (`previousWidth`), so a refresh needing fewer lanes does not narrow the column.
     let graphWidth: CGFloat
@@ -63,22 +94,29 @@ struct HistoryRows: Equatable {
     /// No snapshot: no rows.
     static let empty = HistoryRows.build(nil, previousWidth: nil)
 
-    static func build(_ snapshot: RepoSnapshot?, previousWidth: CGFloat?) -> HistoryRows {
+    static func build(
+        _ snapshot: RepoSnapshot?, previousWidth: CGFloat?, calendar: Calendar = .autoupdatingCurrent
+    ) -> HistoryRows {
         let lanesWidth = CommitGraphCell.contentWidth(for: snapshot?.graph ?? [])
         let width = max(lanesWidth, previousWidth ?? 0)
         guard let snapshot else {
-            return HistoryRows(rows: [], graphWidth: width, shas: [], loaded: [], merges: [])
+            return HistoryRows(rows: [], journal: [], graphWidth: width, shas: [], loaded: [], merges: [])
         }
         var rows: [CommitRow] = []
+        var journal: [JournalRow] = []
         rows.reserveCapacity(snapshot.commits.count + 2)
+        journal.reserveCapacity(snapshot.commits.count + 2)
         let changed = snapshot.status.files.count
         if changed > 0 {
-            rows.append(.workingCopy(changeCount: changed))
+            let workingCopy = CommitRow.workingCopy(changeCount: changed)
+            rows.append(workingCopy)
+            journal.append(.entry(workingCopy))
         }
         var graphBySha: [String: GraphRow] = [:]
         graphBySha.reserveCapacity(snapshot.graph.count)
         for row in snapshot.graph { graphBySha[row.sha] = row }
         var previous: GraphRow?
+        var previousDay: Date?
         var loaded = Set<String>(minimumCapacity: snapshot.commits.count)
         var merges = Set<String>()
         for commit in snapshot.commits {
@@ -91,14 +129,24 @@ struct HistoryRows: Equatable {
                 } else {
                     false
                 }
-            rows.append(.commit(commit, graphRow, hasIncomingEdge: hasIncomingEdge))
+            let day = calendar.startOfDay(for: commit.authorDate)
+            if day != previousDay {
+                let lanes = Set(previous?.edges.compactMap { $0.fromAbove ? nil : $0.toLane } ?? []).sorted()
+                journal.append(.day(day, firstCommit: commit.sha, crossingLanes: lanes))
+                previousDay = day
+            }
+            let row = CommitRow.commit(commit, graphRow, hasIncomingEdge: hasIncomingEdge)
+            rows.append(row)
+            journal.append(.entry(row))
             previous = graphRow
         }
         let shas = rows.map(\.id)
         if !snapshot.commits.isEmpty {
-            rows.append(.end(end(of: snapshot)))
+            let end = CommitRow.end(end(of: snapshot))
+            rows.append(end)
+            journal.append(.entry(end))
         }
-        return HistoryRows(rows: rows, graphWidth: width, shas: shas, loaded: loaded, merges: merges)
+        return HistoryRows(rows: rows, journal: journal, graphWidth: width, shas: shas, loaded: loaded, merges: merges)
     }
 
     /// The end row's state for `snapshot`: complete when git had nothing older, capped when the
@@ -117,10 +165,10 @@ struct HistoryRows: Equatable {
         return .commit(pendingReveal)
     }
 
-    /// Whether a new selection scrolls the table through the selection's own path: not for the
-    /// commit a reveal is pending for, which the reveal's path scrolls to (`revealTarget`), so a
-    /// reveal never scrolls twice.
+    /// Opening Working Copy keeps the Journal at its current position. A pending reveal also
+    /// owns its own scroll (`revealTarget`), so the selection never scrolls to that commit twice.
     static func selectionScrolls(to selection: Selection, pendingReveal: String?) -> Bool {
+        guard selection != .workingCopy else { return false }
         guard let pendingReveal else { return true }
         return selection != .commit(pendingReveal)
     }
