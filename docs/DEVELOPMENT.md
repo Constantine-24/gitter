@@ -1334,3 +1334,24 @@ If the write needs reconciliation, the recovery section offers inspection, ackno
 after a matching refresh, and any saved recovery copies. An initial read failure can still
 show reconciliation and reply recovery without a snapshot. All writes still go through
 the existing session checks and provider confirmation.
+
+### Shipped in v1.0.0
+
+- **History Journal** groups commits by day and keeps graph lanes continuous across date
+  separators. Switching to Working Copy and back preserves the Journal’s scroll position.
+- **Wide Diff** gives Working Copy a larger diff pane beside the staged and unstaged files
+  and the commit composer. Working Copy and History retain separate divider positions.
+  Opening Find keeps the lines already selected for partial staging in the same diff.
+
+See the [v1.0.0 release notes](https://github.com/Constantine-24/gitter/releases/tag/v1.0.0).
+
+### Shipped in v1.0.1
+
+- **Browse-to-stage.** Tab and Space select changed diff lines, and VoiceOver exposes them as
+  checkboxes. With Find Commits open, the Stage button keeps the full selected-line count even
+  in a narrow window. Closing Find restores keyboard focus to History. The split-view delegate
+  fix keeps arrow-key navigation from crashing.
+- **Working Copy headers.** Wrapped Staged and Unstaged actions stay above their dividers,
+  including when Staged is empty and Unstaged contains one file.
+
+See the [v1.0.1 release notes](https://github.com/Constantine-24/gitter/releases/tag/v1.0.1).
