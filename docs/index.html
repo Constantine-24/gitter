@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gitter — a simple, native Git client for macOS</title>
-<meta name="description" content="Gitter is a simple, native Git client for macOS: history with a lane graph, line-level staging, branches, remotes, conflict resolution, stash, tags and worktrees, built on your own git.">
+<meta name="description" content="Gitter is a native Git client for macOS. Browse commits by day in History Journal, stage individual lines in Wide Diff, and resolve conflicts using your own Git.">
 <meta property="og:title" content="Gitter — a simple, native Git client for macOS">
-<meta property="og:description" content="History, staging, branches, remotes and conflicts, without the feature bloat. Built on your own git.">
-<meta property="og:image" content="screenshots/branches.png">
+<meta property="og:description" content="Browse commits in History Journal and stage individual lines in Wide Diff. Built on your own Git.">
+<meta property="og:image" content="https://constantine-24.github.io/gitter/screenshots/history-journal.png">
 <style>
   :root {
     --bg: #fbfbfd;
@@ -96,6 +96,7 @@
     margin: 48px auto 0; max-width: 1040px; border-radius: 12px; overflow: hidden;
     box-shadow: var(--shadow); border: 1px solid var(--line);
   }
+  .shot img, .gallery-feature img { width: 100%; height: auto; }
   .meta { color: var(--muted); font-size: 14px; margin-top: 14px; }
 
   /* Sections */
@@ -123,6 +124,7 @@
   .two div p { margin: 4px 0 0; color: var(--muted); font-size: 15.5px; }
 
   /* Gallery */
+  .gallery-feature { max-width: 1040px; margin: 0 0 28px; }
   .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 22px; }
   figure { margin: 0; }
   figure img { border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 8px 24px -14px rgba(0,0,0,.35); }
@@ -183,17 +185,19 @@
   <div class="wrap">
     <img class="icon" src="icon.png" alt="The Gitter app icon">
     <h1>Git, without the bloat.</h1>
-    <p class="lead">Gitter is a simple, native Git client for macOS. It shows your branches, your commit graph
-      and your diffs. Git operations run through your own <code>git</code> and use your configured SSH agent,
+    <p class="lead">Gitter is a native Git client for macOS. Browse commits by day in History Journal and stage
+      individual lines in Wide Diff. Git operations run through your own <code>git</code> and use your configured SSH agent,
       credential helpers, hooks and commit signing.</p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/Constantine-24/gitter/releases/latest">Download</a>
       <a class="btn" href="#guide">Read the guide</a>
       <a class="btn" href="https://github.com/Constantine-24/gitter">View on GitHub</a>
     </div>
-    <p class="meta">macOS 26 or later · Apple Silicon · Free and open source (MIT)</p>
+    <p class="meta">macOS 26 or later · Apple silicon · Free and open source (MIT) ·
+      <a href="https://github.com/Constantine-24/gitter/releases/tag/v1.0.1">What’s new in 1.0.1</a></p>
     <div class="shot">
-      <img src="screenshots/branches.png" alt="Gitter's main window: the branch button, the sidebar with branches and tags, the commit list with its lane graph, and a diff">
+      <img src="screenshots/history-journal.png" width="1180" height="648"
+        alt="History Journal with date groups and graph lanes alongside the selected commit’s Swift diff">
     </div>
   </div>
 </header>
@@ -204,13 +208,12 @@
     <p class="sub">Gitter covers everyday Git work, from staging single lines to tidying remotes. Nothing
       is there just to fill a menu.</p>
     <div class="grid">
-      <div class="card"><div class="glyph">⎇</div><h3>History with a lane graph</h3>
-        <p>A gitk-style graph that goes back to the very first commit. Older commits load as you scroll, and
-          clicking an old branch or tag jumps straight to it.</p></div>
-      <div class="card"><div class="glyph">±</div><h3>Stage files, hunks or lines</h3>
-        <p>Stage a whole file, a single hunk, or just the lines you pick. Commit, amend the last commit, or
-          commit every tracked change in one step. <a href="#review">Review Changes</a> shows staged and
-          unstaged edits together.</p></div>
+      <div class="card"><div class="glyph">⎇</div><h3>History Journal</h3>
+        <p>Browse commits grouped by day, with graph lanes that continue through date separators. Older commits
+          load as you scroll, and clicking an old branch or tag jumps straight to it.</p></div>
+      <div class="card"><div class="glyph">±</div><h3>Wide Diff in Working Copy</h3>
+        <p>Stage files, hunks or individual lines in a wide patch pane beside your file lists and commit composer.
+          Switch back to History at the same scroll position. <a href="#commit">Learn how to stage with the keyboard</a>.</p></div>
       <div class="card"><div class="glyph" aria-hidden="true">✎</div><h3>Hosted Review</h3>
         <p>Browse GitHub pull requests and GitLab merge requests, read inline discussions, and write formatted
           drafts. <a href="#hosted-review">Start a hosted review</a>.</p></div>
@@ -282,9 +285,12 @@
 <section id="gallery" class="alt">
   <div class="wrap">
     <h2>A closer look</h2>
-    <p class="sub">A few of the screens you'll use most.</p>
+    <figure class="gallery-feature">
+      <img loading="lazy" src="screenshots/wide-diff.png" width="1180" height="648"
+        alt="Wide Diff below the compact Journal, with two selected lines and a Stage 2 Lines button beside the file lists and composer">
+      <figcaption>Wide Diff keeps the patch, staged and unstaged files, and commit composer in view together.</figcaption>
+    </figure>
     <div class="gallery">
-      <figure><img loading="lazy" src="screenshots/main.png" alt="Line-level staging in dark mode"><figcaption>Staging single lines, in dark mode.</figcaption></figure>
       <figure><img loading="lazy" src="screenshots/remotes.png" alt="The toolbar with Fetch, Pull and Push and their counts"><figcaption>Fetch, Pull and Push, with ahead/behind counts.</figcaption></figure>
       <figure><img loading="lazy" src="screenshots/conflict.png" alt="Ours, the Result and theirs side by side, with one conflict waiting for a choice"><figcaption>Resolving a file: ours, the Result and theirs, row for row.</figcaption></figure>
       <figure><img loading="lazy" src="screenshots/operation-bar.png" alt="The operation bar during a stopped rebase"><figcaption>Continue, skip or abort a stopped rebase.</figcaption></figure>
@@ -357,14 +363,15 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         <article id="history">
           <h3><span class="n">03</span> Browse history and find commits</h3>
           <ul>
-            <li>Click a commit to see its changes. The row at the top of the list is your working copy: the
-              changes you haven't committed yet.</li>
+            <li>Click a commit in <b>History Journal</b> to see its changed files and diff. Date separators
+              group the commits. The <b>Working Copy</b> row at the top opens your local changes.</li>
             <li>Keep scrolling and older commits load 500 at a time. <kbd>⌥↓</kbd> jumps to the end of what has
               loaded. The last row says <i>Start of history</i> when you reach the first commit.</li>
             <li>Choose <b>Edit › Find Commits…</b> (<kbd>⌥⌘F</kbd>) to search history. <b>Message, Author or ID</b>
               matches a phrase in the message or author details, or a commit ID prefix. <b>File</b> finds commits
               that changed a matching path. <b>Code</b> finds commits where the number of occurrences of your
-              text in a file changed. Select a result to read its diff.</li>
+              text in a file changed. Select a result to read its diff. Press <kbd>Esc</kbd> to close Find
+              and return keyboard focus to History.</li>
             <li>Click a branch or a tag in the sidebar to select its commit. If that commit is older than what has
               loaded, Gitter loads down to it and scrolls there.</li>
             <li>Diffs are in syntax colours for 18 languages, from Swift and Python to Rust and Kotlin, and the
@@ -376,9 +383,13 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         <article id="commit">
           <h3><span class="n">04</span> Stage and commit</h3>
           <ul>
-            <li>Select the working-copy row to see your changes, unstaged and staged, file by file.</li>
-            <li>Stage a whole file, a single hunk, or select lines in the diff and stage just those. Unstaging
-              works the same way.</li>
+            <li>Select <b>Working Copy</b> to open Wide Diff. The compact Journal stays above the patch, file
+              lists and commit composer. In a narrow window, the Staged and Unstaged actions wrap within their sections.</li>
+            <li>Stage a whole file, a hunk or individual lines. To pick a line with the keyboard, press
+              <kbd>Tab</kbd> to reach it, then <kbd>Space</kbd> to toggle it. VoiceOver reads added and removed
+              lines as checkboxes. Choose <b>Stage N Lines</b> when your selection is ready.</li>
+            <li>Open <b>Find Commits…</b> to search history while you stage. Your line picks stay selected,
+              and the Stage button keeps the full count visible in a narrow pane.</li>
             <li>Write a message in the composer and commit. Turn on <b>Amend</b> to rewrite the last commit. With
               nothing staged, the button becomes <b>Commit All Tracked</b>.</li>
             <li>Your hooks and commit signing run as configured, because the commit is made by your own git.</li>
@@ -568,6 +579,8 @@ open Gitter.xcodeproj      # then press Run; Xcode resolves the packages again f
         <tr><td><kbd>⌘N</kbd></td><td>New window</td></tr>
         <tr><td><kbd>⌘F</kbd></td><td>Filter the sidebar</td></tr>
         <tr><td><kbd>⌥⌘F</kbd></td><td>Find commits</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>Close Find and focus History</td></tr>
+        <tr><td><kbd>Tab</kbd>, <kbd>Space</kbd></td><td>Focus and toggle a changed diff line</td></tr>
         <tr><td><kbd>⌥⌘V</kbd></td><td>Preview a patch from the clipboard</td></tr>
         <tr><td><kbd>⇧⌘F</kbd></td><td>Fetch</td></tr>
         <tr><td><kbd>⇧⌘L</kbd></td><td>Pull</td></tr>
