@@ -8,6 +8,23 @@ struct DiffLineCommentAction {
     let perform: () -> Void
 }
 
+private enum DiffSelectionWording {
+    static func linesAction(_ count: Int, staged: Bool) -> String {
+        let verb = staged ? "Unstage" : "Stage"
+        return "\(verb) \(count) \(count == 1 ? "Line" : "Lines")"
+    }
+
+    static func changedLine(_ line: DiffLine) -> String {
+        if let number = line.newNumber {
+            return "Added line \(number): \(line.displayText)"
+        }
+        if let number = line.oldNumber {
+            return "Removed line \(number): \(line.displayText)"
+        }
+        return line.displayText
+    }
+}
+
 /// One hunk: the `@@` header with its stage/unstage buttons, then the hunk's lines.
 ///
 /// Deliberately *not* wrapped in a stack of its own — the header and the `ForEach` over the
@@ -77,38 +94,52 @@ struct DiffHunkView: View {
 
     // MARK: - Header
 
-    /// The `@@` line, with the buttons at the trailing edge of the row.
-    ///
-    /// Filled to the pane's width so the buttons sit at its trailing edge rather than right
-    /// after the header text. The header text itself stays single-line: hunk headers are short
-    /// in practice, and it is only the *body* lines that wrap now.
+    /// The range shares a row with the actions when there is room. At a narrow width, the
+    /// actions have their own row so the full Stage or Unstage title stays visible.
     private func header(selectedCount: Int) -> some View {
-        HStack(spacing: 8) {
-            Text(hunk.header)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            if canCopy || canStage { Spacer(minLength: 12) }
-            if canCopy {
-                Button {
-                    store.copyDiff(file, hunkID: hunk.id)
-                } label: {
-                    Label(ClipboardPatchWording.copyHunk, systemImage: "doc.on.doc")
-                        .labelStyle(.iconOnly)
-                }
-                .accessibilityLabel(ClipboardPatchWording.copyHunk)
-                .help(ClipboardPatchWording.copyHunk)
-                .controlSize(.small)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                rangeTitle
+                if canCopy || canStage { Spacer(minLength: 12) }
+                copyButton
+                if canStage { buttons(selectedCount: selectedCount) }
             }
-            if canStage {
-                buttons(selectedCount: selectedCount)
-                    .controlSize(.small)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    rangeTitle
+                    Spacer(minLength: 8)
+                    copyButton
+                }
+                if canStage {
+                    buttons(selectedCount: selectedCount)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
+        .controlSize(.small)
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
         .headerRow(background: .quinary)
+    }
+
+    private var rangeTitle: some View {
+        Text(hunk.header)
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
+
+    @ViewBuilder private var copyButton: some View {
+        if canCopy {
+            Button {
+                store.copyDiff(file, hunkID: hunk.id)
+            } label: {
+                Label(ClipboardPatchWording.copyHunk, systemImage: "doc.on.doc")
+                    .labelStyle(.iconOnly)
+            }
+            .accessibilityLabel(ClipboardPatchWording.copyHunk)
+            .help(ClipboardPatchWording.copyHunk)
+        }
     }
 
     private func buttons(selectedCount: Int) -> some View {
@@ -125,6 +156,7 @@ struct DiffHunkView: View {
                 // `blocked` is the other reason: this selection covers a whole added file, so
                 // it would run `git restore --staged` rather than a patch — see
                 // `operationBlocksApplying`.
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(
                     store.isMutating || blocked,
                     help: blocked ? store.operationInProgress?.unstagingBlockedHelp : nil)
@@ -132,9 +164,10 @@ struct DiffHunkView: View {
             } else {
                 let ids = selection.ids(for: hunk)
                 let blocked = store.operationBlocksApplying(file, hunkIDs: [hunk.id], lineIDs: ids)
-                Button(lineButtonTitle(selectedCount)) {
+                Button(DiffSelectionWording.linesAction(selectedCount, staged: store.diffIsStaged)) {
                     store.applyLines(ids, of: hunk, in: file)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(
                     store.isMutating || blocked,
                     help: blocked ? store.operationInProgress?.unstagingBlockedHelp : nil)
@@ -143,6 +176,7 @@ struct DiffHunkView: View {
                 // refuse it — dropping a selection is exactly what a user does while waiting.
                 Button("Clear") { selection.clear(hunk) }
                     .buttonStyle(.borderless)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
     }
@@ -160,11 +194,6 @@ struct DiffHunkView: View {
                 .disabled(reason != nil, help: reason)
         }
     }
-
-    private func lineButtonTitle(_ count: Int) -> String {
-        let verb = store.diffIsStaged ? "Unstage" : "Stage"
-        return "\(verb) \(count) \(count == 1 ? "Line" : "Lines")"
-    }
 }
 
 /// One diff line: a clickable gutter (numbers, selection bar, +/- marker) and the text.
@@ -180,8 +209,8 @@ private struct DiffLineRow: View {
     /// Called with `true` for a shift-click, which extends the range instead of toggling.
     let onTap: (Bool) -> Void
 
-    /// The only per-row state there is; a hover flag costs one `Bool` and no measuring.
     @State private var isHovering = false
+    @FocusState private var isGutterFocused: Bool
 
     var body: some View {
         // Top-aligned so a line that wraps to several visual rows still keeps its line numbers
@@ -219,9 +248,7 @@ private struct DiffLineRow: View {
         .background(background)
     }
 
-    /// The part that takes clicks. `NSEvent.modifierFlags` is the only way to see the shift
-    /// key here: SwiftUI's tap gesture carries no modifier information, and the class property
-    /// reports the flags as they are right now, which inside the handler is the click's own.
+    /// The gutter owns line selection. The adjacent code text stays available for text selection.
     @ViewBuilder
     private var gutter: some View {
         // Top-aligned so the numbers and marker — each one line tall — sit on the wrapped
@@ -245,7 +272,30 @@ private struct DiffLineRow: View {
             content
                 .background(isHovering ? Color.accentColor.opacity(0.18) : Color.clear)
                 .contentShape(.rect)
-                .onTapGesture { onTap(NSEvent.modifierFlags.contains(.shift)) }
+                .onTapGesture {
+                    isGutterFocused = true
+                    onTap(NSEvent.modifierFlags.contains(.shift))
+                }
+                .focusable()
+                .focused($isGutterFocused)
+                .focusEffectDisabled()
+                .overlay {
+                    if isGutterFocused {
+                        Rectangle().strokeBorder(Color.accentColor, lineWidth: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onKeyPress(.space, phases: .down) { press in
+                    onTap(press.modifiers.contains(.shift))
+                    return .handled
+                }
+                .accessibilityRepresentation {
+                    Toggle(DiffSelectionWording.changedLine(line), isOn: Binding(
+                        get: { isSelected },
+                        set: { if $0 != isSelected { onTap(false) } }
+                    ))
+                    .toggleStyle(.checkbox)
+                }
                 #if DEBUG
                     .harnessButton("Toggle diff line \(line.id)") { onTap(false) }
                 #endif

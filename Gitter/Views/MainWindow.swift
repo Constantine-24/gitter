@@ -215,7 +215,8 @@ struct MainWindow: View {
     }
 
     private var commitsAndDetail: some View {
-        JournalSplitView(wideWorkingCopy: JournalSplitView.showsWideWorkingCopy(in: store))
+        JournalSplitView(wideWorkingCopy: JournalSplitView.showsWideWorkingCopy(in: store),
+                         historyFocusRequest: store.historyFocusRequest)
             .frame(minWidth: 681, minHeight: 417)
     }
 

@@ -9,6 +9,7 @@ struct JournalSplitView: NSViewRepresentable {
     @Environment(\.isEnabled) private var isEnabled
 
     var wideWorkingCopy: Bool
+    let historyFocusRequest: UUID?
 
     /// Find and Compare need the full-height list, including while Find's query is blank.
     static func showsWideWorkingCopy(in store: RepositoryStore) -> Bool {
@@ -18,7 +19,8 @@ struct JournalSplitView: NSViewRepresentable {
     func makeNSView(context: Context) -> NativeSplit {
         NativeSplit(
             history: history, detail: detail, wideWorkingCopy: wideWorkingCopy,
-            store: store, focusRequest: findCommitsFocusRequest, enabled: isEnabled)
+            store: store, focusRequest: findCommitsFocusRequest,
+            historyFocusRequest: historyFocusRequest, enabled: isEnabled)
     }
 
     func updateNSView(_ split: NativeSplit, context: Context) {
@@ -37,6 +39,7 @@ struct JournalSplitView: NSViewRepresentable {
         }
         split.store = store
         split.enabled = isEnabled
+        split.updateHistoryFocus(historyFocusRequest)
     }
 
     // Only the two values consumed below this hosting boundary need bridging. The nested
@@ -51,33 +54,38 @@ struct JournalSplitView: NSViewRepresentable {
         AnyView(DetailView().environment(store).disabled(!isEnabled))
     }
 
-    final class NativeSplit: NSSplitView, NSSplitViewDelegate {
+    final class NativeSplit: NSSplitView {
         let history: NSHostingView<AnyView>
         let detail: NSHostingView<AnyView>
         var store: RepositoryStore
         var focusRequest: Int
         var enabled: Bool
 
+        private var historyFocusRequest: UUID?
         private var repositoryRoot: URL?
         private var journalFraction: CGFloat?
         private var journalHorizontalOffset: CGFloat?
         private var workingCopyFraction: CGFloat?
         private var needsDividerPosition = true
+        private let dividerDelegate = DividerDelegate()
 
         init(
             history: AnyView, detail: AnyView, wideWorkingCopy: Bool,
-            store: RepositoryStore, focusRequest: Int, enabled: Bool
+            store: RepositoryStore, focusRequest: Int, historyFocusRequest: UUID?, enabled: Bool
         ) {
             self.history = NSHostingView(rootView: history)
             self.detail = NSHostingView(rootView: detail)
             self.store = store
             repositoryRoot = store.root
             self.focusRequest = focusRequest
+            self.historyFocusRequest = historyFocusRequest
             self.enabled = enabled
             super.init(frame: .zero)
             dividerStyle = .thin
             isVertical = !wideWorkingCopy
-            delegate = self
+            // AppKit consults the split delegate from respondsToSelector during keyboard
+            // menu validation. Keep the delegate separate to avoid recursive forwarding.
+            delegate = dividerDelegate
             // AppKit sets the pane frames. A nested SwiftUI host must not impose its intrinsic
             // size on the split, especially when the layout rotates at the minimum window width.
             self.history.sizingOptions = []
@@ -88,6 +96,24 @@ struct JournalSplitView: NSViewRepresentable {
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        func updateHistoryFocus(_ request: UUID?) {
+            guard historyFocusRequest != request else { return }
+            historyFocusRequest = request
+            guard let request else { return }
+            let store = store
+            // Let SwiftUI remove Find's field editor and uncover History before focusing the table.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.store === store, store.historyFocusRequest == request,
+                      self.enabled, !store.isClosed, !store.isTerminating,
+                      store.commitSearch == nil, !store.historyIsCovered, store.searchBlockedReason == nil,
+                      store.workingCopyReview == nil, store.hostedReview == nil,
+                      let window = self.window, window.isKeyWindow, window.attachedSheet == nil,
+                      let table = Self.historyTable(in: self.history), table.acceptsFirstResponder,
+                      !table.isHiddenOrHasHiddenAncestor else { return }
+                window.makeFirstResponder(table)
+            }
+        }
 
         /// The sidebar can reuse one store and window to open another worktree. Its Journal
         /// starts with no horizontal offset saved by the previous repository's browsing pane.
@@ -174,15 +200,7 @@ struct JournalSplitView: NSViewRepresentable {
             return lower...max(lower, available - detailMinimum * scale)
         }
 
-        func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
-            max(proposed, dividerRange.lowerBound)
-        }
-
-        func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
-            min(proposed, dividerRange.upperBound)
-        }
-
-        func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+        private func resizePanes(from oldSize: NSSize) {
             let available = max(0, length(bounds.size) - dividerThickness)
             let range = dividerRange
             let previous = length(oldSize) - dividerThickness
@@ -196,6 +214,26 @@ struct JournalSplitView: NSViewRepresentable {
                 history.frame = NSRect(x: 0, y: 0, width: bounds.width, height: position)
                 detail.frame = NSRect(x: 0, y: position + dividerThickness,
                                       width: bounds.width, height: available - position)
+            }
+        }
+
+        private final class DividerDelegate: NSObject, NSSplitViewDelegate {
+            func splitView(
+                _ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int
+            ) -> CGFloat {
+                guard let split = splitView as? NativeSplit else { return proposed }
+                return max(proposed, split.dividerRange.lowerBound)
+            }
+
+            func splitView(
+                _ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int
+            ) -> CGFloat {
+                guard let split = splitView as? NativeSplit else { return proposed }
+                return min(proposed, split.dividerRange.upperBound)
+            }
+
+            func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+                (splitView as? NativeSplit)?.resizePanes(from: oldSize)
             }
         }
 

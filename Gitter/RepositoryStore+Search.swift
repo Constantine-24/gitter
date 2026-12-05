@@ -318,13 +318,13 @@ extension RepositoryStore {
     /// a comparison). A selection from before the search, never changed, is left where it was
     /// (Ruling P10).
     func leaveSearch() {
-        endSearch(revealingSelection: true)
+        endSearch(revealingSelection: true, requestingHistoryFocus: true)
     }
 
     /// A result's Show in History: leaves search and reveals `sha` (H1), past the cap with the
     /// cap's notice, as a sidebar click does.
     func showInHistory(_ sha: String) {
-        endSearch(revealingSelection: false)
+        endSearch(revealingSelection: false, requestingHistoryFocus: true)
         reveal(sha)
     }
 
@@ -332,12 +332,12 @@ extension RepositoryStore {
     /// commit History hasn't loaded is revealed — not when the caller replaces the selection
     /// itself (a sidebar click, a comparison, Show in History).
     // internal (not private): used by +Compare.swift's `compare` and `selectFromSidebar`
-    func endSearch(revealingSelection: Bool) {
+    func endSearch(revealingSelection: Bool, requestingHistoryFocus: Bool = false) {
         cancelSearch()
         guard let state = commitSearch else { return }
         // Cleared before the reveal, so its detail load reads the commit on its own
         // (`commitForDetail` no longer finds it among the results).
-        setCommitSearch(nil)
+        setCommitSearch(nil, requestingHistoryFocus: requestingHistoryFocus)
         guard revealingSelection, case .commit(let sha) = selection else { return }
         let loaded = historyRows.isLoaded(sha)
         if state.pickedResult == sha, loaded {
