@@ -126,15 +126,24 @@ Everything Gitter does, and how it keeps your work safe. The short version is in
   whether to quit. Quit also asks what to do about a running push (see "Windows and quitting"
   below).
 
-Most of the pictures below, and the compare and worktree ones further down, were taken before the
-window became two columns (2026-10-11): what each shows is current, but around it the window is the
-old one, three columns with the commit list's divider running up through the toolbar. The picture
-at the top is the window as it is now, and so is the conflict picture, which shows Resolve
-Conflicts without its toolbar and sidebar; the rest still show the older layout.
+### History Journal and Wide Diff
+
+Select a commit in **History Journal** to inspect its changed files and diff. Date separators
+group the commits while the graph keeps branch lanes continuous across those separators.
+
+![History Journal with date groups on the left and the selected commit’s files and diff on the right](screenshots/history-journal.png)
+
+Select **Working Copy** for **Wide Diff**. The Journal keeps its scroll position above the
+workspace, where staged and unstaged files and the commit composer sit beside the diff. Tab to
+an added or removed line and press Space to select it, then choose **Stage N Lines**. Find
+Commits (⌥⌘F) keeps your line selection and shows the count on the Stage button.
+
+![Wide Diff under the compact Journal, with the file lists and commit composer beside the patch and a Stage 2 Lines button](screenshots/wide-diff.png)
+
+Most of the remaining screenshots show earlier window layouts around the feature being
+illustrated. The Resolve Conflicts screenshot shows the editor with its toolbar and sidebar cropped.
 
 ![The remote toolbar: Fetch, "Pull ↓2" and "Push ↑2", with "main ↑2 ↓2" on the branch button](screenshots/remotes.png)
-
-![Line-level staging, in dark mode, with a long line wrapped](screenshots/main.png)
 
 ![A stash selected in the sidebar, with its tracked and untracked files, read-only diff and recovery notice](screenshots/stash.png)
 

@@ -8,7 +8,13 @@ as the working copy changes. You can stage, commit, branch, merge and sync witho
 window. Every Git command runs through your own `/usr/bin/git`, so your SSH agent, credential helpers,
 hooks and commit signing all work exactly as they do in the terminal.
 
-![Gitter's main window: the branch button, the sidebar, the lane graph and a diff](docs/screenshots/branches.png)
+**History Journal** groups commits by day alongside the selected commit’s diff.
+
+![History Journal with date separators, coloured graph lanes and the selected commit’s Swift diff](docs/screenshots/history-journal.png)
+
+In **Working Copy**, **Wide Diff** puts the patch beside the file lists and commit composer, with a compact Journal above.
+
+![Wide Diff with staged and unstaged files beside a patch with two lines selected](docs/screenshots/wide-diff.png)
 
 ## Highlights
 
