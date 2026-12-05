@@ -277,6 +277,71 @@ import Testing
         #expect(split.autosaveName == nil)
     }
 
+    @Test(.timeLimit(.minutes(1))) func closingFindReturnsTheKeyboardToTheMountedHistoryTable() async throws {
+        let repo = try ScratchRepo()
+        defer { repo.remove() }
+        try repo.commit("a.txt", "a\n", "first commit")
+        try repo.commit("b.txt", "b\n", "second commit")
+        let (store, cleanup) = await openedTestStore(repo)
+        defer { cleanup() }
+        let commit = try #require(store.snapshot?.commits.first?.sha)
+        store.select(.commit(commit))
+        await waitUntilIdle(store)
+
+        let host = NSHostingView(rootView: MainWindow().environment(store))
+        let window = HistoryFocusTestWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+                                            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+
+        try #require(await waitUntil("the original History table to mount") {
+            host.layoutSubtreeIfNeeded()
+            return Self.historyTable(in: host)?.numberOfRows ?? 0 >= 4
+        })
+        let table = try #require(Self.historyTable(in: host))
+        let originalRows = table.selectedRowIndexes
+        try #require(!originalRows.isEmpty)
+        try #require(window.makeFirstResponder(table) && window.firstResponder === table)
+        let split = try #require(SplitViewAutosave.enclosingSplitView(of: table))
+        // AppKit's sidebar selector lookup asks the split's delegate. Catch accidental
+        // self-delegation here before the menu can recursively query the split.
+        try #require(split.delegate !== split)
+        #expect(!split.responds(to: #selector(NSSplitViewController.toggleSidebar(_:))))
+
+        for query in ["", "first"] {
+            store.openSearch()
+            try #require(await waitUntil("the Find query to take keyboard focus") {
+                host.layoutSubtreeIfNeeded()
+                return (window.firstResponder as? NSTextView)?.isFieldEditor == true
+            })
+            store.setSearchQuery(query)
+            await waitUntilIdle(store)
+            host.layoutSubtreeIfNeeded()
+            #expect(store.showsSearchResults == !query.isEmpty)
+            try #require(window.firstResponder !== table)
+            store.leaveSearch()
+            try #require(await waitUntil("the existing History table to take back keyboard focus") {
+                host.layoutSubtreeIfNeeded()
+                return window.firstResponder === table
+            })
+            #expect(Self.historyTable(in: host) === table)
+            #expect(table.selectedRowIndexes == originalRows)
+            #expect(store.selection == .commit(commit))
+        }
+    }
+
+    /// Xcode's app test host is inactive. Supply key-window eligibility while letting AppKit
+    /// handle the real field editor and table first responders.
+    private final class HistoryFocusTestWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
     @Test(.timeLimit(.minutes(1))) func linePicksSurviveFindAndIdenticalReadsButResetWhenTheDisplayedDiffChanges() async throws {
         let repo = try ScratchRepo()
         defer { repo.remove() }

@@ -478,6 +478,8 @@ final class RepositoryStore {
     /// by Esc, the close button, Find Commits with an empty field, Show in History, a sidebar
     /// click, a comparison, `open()` and `close()`. Nil: History shows.
     private(set) var commitSearch: CommitSearchState?
+    /// An explicit dismissal of Find hands the keyboard back to the mounted History table.
+    private(set) var historyFocusRequest: UUID?
     /// How long typing waits before it searches (F1): a new key in that time replaces the search.
     /// Tests set it to zero.
     var searchDebounce: Duration = .milliseconds(250)
@@ -800,6 +802,7 @@ final class RepositoryStore {
         compareFailureBanner = nil
         // So is a commit search, of this repository's history (F1).
         commitSearch = nil
+        historyFocusRequest = nil
         // The automatic fetch belongs to the repository it fetches: the old one's schedule
         // stops here, and its mark says nothing about this one. This one's starts once its first
         // snapshot is in (below), so the first tick can see whether it has a remote at all.
@@ -1049,8 +1052,9 @@ final class RepositoryStore {
 
     /// Opens, changes or (nil) ends the commit search (F1).
     /// internal (not private(set) write): used by +Search.swift
-    func setCommitSearch(_ state: CommitSearchState?) {
+    func setCommitSearch(_ state: CommitSearchState?, requestingHistoryFocus: Bool = false) {
         commitSearch = state
+        if requestingHistoryFocus { historyFocusRequest = UUID() }
     }
 
     /// internal (not private(set) write): used by +Detail.swift, with the files read for
